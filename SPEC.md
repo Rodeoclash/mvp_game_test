@@ -1,0 +1,262 @@
+# Time-Slice FPS: Prototype Spec
+
+Working title: none yet. This spec covers the browser prototype only. Its single purpose is to find out whether the mechanics can be tuned into something fun before a rebuild in a real game engine.
+
+## 1. Concept
+
+A multiplayer first-person shooter played in simultaneous turns. Every player plans one short slice of game time (1 second to start), then all plans resolve at once. Nobody aims and clicks at enemies. Instead each player marks a zone to watch, and their character fires automatically at any enemy who enters it.
+
+Goals:
+
+- Positioning and prediction decide fights, not reaction speed. Playable at any age.
+- Latency has no effect on outcomes, because all plans are locked before anything resolves.
+- Fully deterministic, so any match can be recorded and replayed exactly (Quake demos are the reference).
+
+## 2. Core loop
+
+A match is a sequence of slices. Each slice has two phases.
+
+```mermaid
+flowchart LR
+  P[Planning phase<br/>up to 10 s wall clock] -->|all Ready, or timer expires| R[Server resolves slice]
+  R --> A[Action phase<br/>1 s game time, shown at 0.5x]
+  A --> P
+```
+
+### 2.1 Planning phase
+
+- The world is frozen at the end of the previous slice.
+- Each player ghost-walks their next slice: they control a preview of themselves with normal FPS controls, and a time budget drains as they act.
+- Each player places one overwatch zone (section 4).
+- The phase ends when every player has pressed Ready, or when `PLANNING_SECONDS` runs out, whichever comes first.
+- The client sends its draft plan to the server every time it changes. If the timer expires before a player presses Ready, the server uses their latest draft as it stands. Unplanned time is spent standing still.
+- The player can re-watch the previous action phase at any point during planning. The planning timer keeps running.
+
+What a player sees while planning:
+
+- Enemies in line of sight, frozen where the last slice ended, each with an indicator of the direction and speed they were moving at that moment.
+- Bullets in flight, frozen (section 5).
+- Nothing about any other player's plan.
+
+### 2.2 Action phase
+
+- The server resolves all plans together on a fixed timestep and sends each player the result.
+- Each client plays the result back in first person at `PLAYBACK_SPEED` (0.5x, so a 1 s slice takes 2 s to watch).
+- When playback finishes, the next planning phase begins.
+
+### 2.3 Time budget
+
+The budget is the slice itself: `ACTION_SECONDS` of game time.
+
+- Moving advances the clock.
+- Turning advances the clock, limited by a maximum turn rate (`TURN_RATE_DEG_PER_S`, 360 to start). Moving and turning overlap: 0.5 s of walking allows up to 0.5 s worth of turning at no extra cost. Turning on the spot spends time by itself.
+- Holding the Wait key advances the clock with no movement, for plans such as "hold, then step out".
+- Time reserved for the overwatch zone is unavailable for movement (section 4.2).
+- Any time left at the end is spent standing still.
+
+A large, prominent budget bar is always on screen during planning. It is drawn as a timeline of the slice, with segments for movement, standing turns, waiting, zone reservation, and any period in which firing is blocked. The timeline design must leave room for later blocking actions such as reloading and weapon switching.
+
+## 3. Controls
+
+Desktop browser, mouse and keyboard, pointer lock.
+
+| Input | Planning phase | Action phase |
+| --- | --- | --- |
+| W A S D | Move the ghost; drains budget | None |
+| Mouse | Turn the ghost's view; drains budget at the turn-rate cap | None (view follows the planned path) |
+| Space | Jump | None |
+| F (hold) | Wait: advance the clock without moving | None |
+| Left click | Place the overwatch zone anchor on the world point under the crosshair | None |
+| Mouse wheel | Resize the zone; larger reserves more budget | None |
+| Right click | Remove the zone | None |
+| E | Re-use the previous slice's zone anchor, if it is still visible | None |
+| R | Rewind the ghost to the start of the slice and clear the plan | None |
+| Enter | Ready (locks the plan; pressing again unlocks while the phase is open) | None |
+| V | Re-watch the previous action phase | Restart playback |
+| Tab (hold) | Scoreboard | Scoreboard |
+
+## 4. Overwatch zone
+
+### 4.1 Behaviour
+
+The starting variant is world-anchored:
+
+- The player marks a point in the world. A cone runs from the player's eye to a circle around that point.
+- During the action phase the zone is live whenever the anchor is inside the player's field of view and not blocked by level geometry. It follows the anchor as the player moves and turns.
+- When an enemy is inside the live cone and in line of sight, the player fires automatically at the weapon's fire rate.
+- The zone lasts one slice. Carrying it over costs one key press (E), not nothing, so that holding a position is a choice made every slice.
+
+Two other variants are built behind the `ZONE_MODE` constant so they can be compared in playtests:
+
+| `ZONE_MODE` | Behaviour |
+| --- | --- |
+| `world_anchored` (default) | As above |
+| `screen_fixed` | The circle is fixed to the screen and sweeps with the view for the whole slice |
+| `after_move` | The zone only becomes live once the player has stopped moving |
+
+### 4.2 The trade-off
+
+Movement is sacrificed for shooting. The zone radius is paid for with budget:
+
+- A zone of radius r reserves a share of the slice, from `ZONE_MIN_RADIUS` (costs nothing) up to `ZONE_MAX_RADIUS` (costs `ZONE_MAX_RESERVE_FRACTION` of the slice).
+- Reserved time cannot be used to move or turn.
+
+### 4.3 Accuracy
+
+Each shot gets an accuracy value computed from:
+
+- the target's speed,
+- the shooter's own speed at the moment of firing,
+- the angle between the centre of the shooter's view and the zone axis (watching something out of the corner of your eye is less accurate),
+- optionally, the zone radius (larger is less accurate). This is off to start (`ZONE_RADIUS_ACCURACY_WEIGHT = 0`) and exists to be tried.
+
+Accuracy sets the width of a spread cone. A seeded random roll picks the shot's deviation inside that cone. All randomness comes from one generator seeded per match on the server.
+
+## 5. Bullets and damage
+
+- Bullets are entities in the world, not hitscan. They travel at `BULLET_SPEED`, obey the same fixed timestep as everything else, and hit whatever they physically reach.
+- A bullet still in flight when a slice ends stays in the world, frozen, and continues in the next slice. Players can see frozen bullets while planning.
+- Shots are aimed at the target's position with lead for its current velocity, then deviated by the spread roll. A shot hits or misses because of where the bullet goes.
+- If two players enter each other's zones in the same slice, both fire. Mutual kills are possible. A player killed mid-slice stops firing; bullets already in flight continue.
+- One weapon: a submachine gun. Unlimited ammunition, no reloading.
+- `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 25: four hits to kill.
+
+## 6. Match rules, win and lose
+
+- Free-for-all deathmatch, 2 to 6 players, Quake deathmatch rules.
+- A kill scores one frag for the shooter. A death by falling out of the level costs one frag.
+- A dead player respawns at the start of the next slice with full health, at the spawn point farthest from all living enemies (chosen deterministically).
+- The match lasts `MATCH_SECONDS` (600) of wall-clock time and ends at the first slice boundary after that.
+- Win: the most frags when the match ends. A tie for first is a shared win. Everyone else loses.
+- No anti-turtling rule to start. Whether turtling happens is one of the things the playtest is meant to show.
+- A player who disconnects stays in the world, standing still, until they reconnect or the match ends. Their slot in the room is kept.
+
+## 7. Level
+
+- One hand-built greybox arena with two floors, ramps, cover, and jumping. Quake's DM1 is the reference for layout and flow.
+- Defined in a data file, with a global `ARENA_SCALE` so the overall size can be tuned without editing the level. The right size is unknown.
+- Players use one simple rigged model with idle, run, jump, fire, and death animations, tinted per player. Bare capsules would make the action phase too hard to read.
+
+## 8. Tunable constants
+
+Every value below lives in one config file, is passed into the simulation at match start, and is stored in the demo. Changing a value must not require touching code.
+
+| Constant | Start value | Meaning |
+| --- | --- | --- |
+| `ACTION_SECONDS` | 1.0 | Game time per slice |
+| `PLANNING_SECONDS` | 10 | Upper bound on the planning phase |
+| `PLAYBACK_SPEED` | 0.5 | Speed of action-phase playback |
+| `TICK_RATE` | 60 | Simulation steps per second of game time |
+| `MATCH_SECONDS` | 600 | Wall-clock match length |
+| `MAX_PLAYERS` | 6 | Room capacity |
+| `TURN_RATE_DEG_PER_S` | 360 | Maximum view turn rate |
+| `MOVE_SPEED` | 7 m/s | Run speed |
+| `JUMP_VELOCITY`, `GRAVITY` | 6 m/s, 20 m/s² | Jump arc |
+| `ARENA_SCALE` | 1.0 | Multiplier on level dimensions |
+| `ZONE_MODE` | `world_anchored` | Zone variant (section 4.1) |
+| `ZONE_MIN_RADIUS`, `ZONE_MAX_RADIUS` | 0.5 m, 4 m | Zone size range at the anchor |
+| `ZONE_MAX_RESERVE_FRACTION` | 0.8 | Share of the slice the largest zone reserves |
+| `ZONE_RADIUS_ACCURACY_WEIGHT` | 0 | How much a larger zone reduces accuracy |
+| `SPREAD_BASE_DEG` | 1 | Spread with everything in the shooter's favour |
+| `SPREAD_TARGET_SPEED_WEIGHT`, `SPREAD_SELF_SPEED_WEIGHT`, `SPREAD_OFF_CENTRE_WEIGHT` | to be tuned | Accuracy inputs |
+| `FIRE_INTERVAL_TICKS` | 6 | Ticks between shots (10 shots per second) |
+| `BULLET_SPEED` | 60 m/s | Bullet travel speed |
+| `BULLET_DAMAGE` | 25 | Damage per hit |
+| `PLAYER_HEALTH` | 100 | Starting health |
+
+## 9. Technical shape
+
+### 9.1 Simulation core
+
+- Written in Rust, compiled to a single WASM module.
+- The same binary runs in two places: in Elixir through Wasmex, where it is the authority, and in the browser, where it drives the ghost-walk preview and demo playback. One binary means the preview and the server result cannot drift apart.
+- Fixed timestep, no wall-clock input, no host randomness. Trigonometry comes from a pure-Rust maths library compiled into the module, not from the host.
+- Kinematic character movement written by hand against boxes and ramps. No physics engine.
+- Input: config, map, seed, world state, and each player's plan. A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone.
+- Output: the new world state, a per-tick trace for playback, and a state hash.
+
+### 9.2 Server
+
+- Elixir and Phoenix, following the conventions used in `~/Sites/code/super_api`: tool versions pinned with mise, tasks in a justfile, Biome for JavaScript, domain logic in contexts reached only through their top-level module, no compile-time xref cycles, no renamed aliases.
+- One process per room under a dynamic supervisor, registered by room id. It owns the phase timers, the plans, the seed, and the world state.
+- Clients connect over Phoenix Channels.
+- No database. Rooms live in memory. Demos are written to disk.
+
+### 9.3 Anti-cheat
+
+- The server is the only authority. Clients submit plans and nothing else. The server validates each plan against the budget and turn-rate rules before resolving.
+- No client receives another player's plan.
+- Each client receives a trace filtered to what its player could see: enemy positions are included only for the ticks where that enemy was in line of sight. This rules out wallhacks.
+
+### 9.4 Client
+
+- Three.js for rendering.
+- Planning runs the WASM module locally for the ghost walk. The action phase plays back the trace sent by the server.
+
+### 9.5 Rooms
+
+- A room is created at `/r/<uuid>` and shared by link. No accounts; a player enters a display name.
+- `robots.txt` disallows everything, and every response carries a noindex header.
+
+### 9.6 Demos
+
+- A demo is the config, map id, seed, and every player's plan for every slice, plus the server's state hash per slice.
+- Every match is recorded and saved when it ends.
+- A demo page lists all finished matches. It sits behind a shared secret set in the server environment, since it exposes every room's games.
+- The viewer re-simulates the match in the browser with the WASM module and checks each slice against the stored hash. It offers slice-by-slice scrubbing, variable speed, a free camera, and following any player's first-person view.
+
+## 10. Out of scope
+
+- Accounts, login, persistence of player identity, statistics.
+- Matchmaking and a public room list.
+- More than one weapon, weapon switching, pickups, armour.
+- Ammunition and reloading.
+- Sound and music.
+- Art beyond greybox geometry and one basic animated player model.
+- Teams and any mode other than free-for-all deathmatch.
+- Bots.
+- Touch, mobile, and gamepad controls.
+- Spectating a live match.
+- More than one map, and any map editor.
+- The real-engine version.
+
+## 11. Smallest version that tests whether it is fun
+
+The test: up to six people join a room by link and play a full 10-minute match. Afterwards the designer reads their feedback, watches the demo, and plays it himself. There is no numeric pass mark; the judgement is the designer's. The build has to make that judgement possible, which means it needs the full loop, readable playback, tunable constants, and demo review. It does not need anything in section 10.
+
+Build order, riskiest first. Each step is usable for testing before the next begins.
+
+1. **Single-player sandbox.** Rust core and WASM build, the greybox arena, ghost walk with the budget timeline, zone placement, and local resolve against stationary and scripted moving dummies. This answers the first question (is planning a slice in first person pleasant?) with no networking at all. If this step does not feel good, stop and rework it before building anything else.
+2. **Networked loop.** Phoenix rooms, channels, phase timers, server-side resolve through Wasmex, plan validation, filtered traces, action-phase playback, re-watch.
+3. **Deathmatch rules.** Health, bullets, frags, respawn, scoreboard, match timer, end screen.
+4. **Demos.** Recording, the protected list page, the viewer.
+5. **Readability pass.** Player model and animations, velocity indicators, bullet tracers, hit and death feedback.
+6. **Zone variants.** `screen_fixed` and `after_move`, selectable per room.
+
+A playtest needs steps 1 to 5. Step 6 follows the first playtest.
+
+## 12. Risks and open questions
+
+- **Very little game time per match.** With 10 s of planning and 2 s of playback, a 10-minute match is 50 to 100 slices, which is 50 to 100 seconds of game time. At four hits per kill across a DM1-sized arena, scores may be very low. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, and `ARENA_SCALE`. Check this in the first playtest.
+- **Turtling.** Standing still buys the largest zone, and a zone can be re-used with one key. If camping dominates, the candidates are a slice limit on re-use, an objective, or an accuracy penalty on large zones.
+- **Zone mode.** Which of the three variants is fun is unknown. World-anchored is the starting guess.
+- **Planning load.** Ten seconds to ghost-walk, place a zone, and press Ready may be too tight for new players or too slow for experienced ones.
+- **Reading the action phase.** One second of action seen once at half speed may not be enough to understand what happened, even with re-watch.
+- **Arena size.** Unknown; tied to move speed and slice length.
+- **Six players.** A single slow player sets the pace for the room up to the timer.
+
+## 13. Decisions made while writing this spec
+
+These were not asked in the interview. Each is a starting position and can be changed.
+
+- A Wait key exists, so a player can delay movement inside a slice.
+- Zone radius is paid for by reserving budget, as the concrete form of "sacrifice movement for shooting".
+- The zone expires each slice and can be re-used with one key.
+- The hit-or-miss roll is a spread deviation applied to a physical bullet, which reconciles the seeded roll with bullets as entities.
+- Pitch and yaw share one turn-rate cap.
+- Respawn is at the start of the next slice, at the spawn point farthest from enemies.
+- A tie for first place is a shared win.
+- Disconnected players stay in the world standing still; they are not removed.
+- Demos are files on disk and there is no database.
+- The demo list is protected by a shared secret.
+- Simulation runs at 60 ticks per second of game time.
