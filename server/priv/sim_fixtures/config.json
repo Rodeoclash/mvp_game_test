@@ -1,0 +1,13 @@
+{
+  "action_seconds": 1.0,
+  "tick_rate": 60,
+  "turn_rate_deg_per_s": 360.0,
+  "move_speed": 7.0,
+  "jump_velocity": 6.0,
+  "gravity": 20.0,
+  "arena_scale": 1.0,
+  "player_radius": 0.4,
+  "player_height": 1.8,
+  "step_height": 0.3,
+  "max_slope_deg": 45.0
+}

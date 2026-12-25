@@ -7,14 +7,24 @@
 
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
-use std::ptr;
+use std::{ptr, slice};
 
+use crate::Sim;
 use crate::error::SimError;
 
 const ABI_VERSION: u32 = 1;
 
 thread_local! {
+    static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn status(result: Result<(), SimError>) -> u32 {
+    result.map_or_else(SimError::code, |()| 0)
+}
+
+fn with_sim<T>(call: impl FnOnce(&Sim) -> Result<T, SimError>) -> Result<T, SimError> {
+    SIM.with_borrow(|sim| call(sim.as_ref().ok_or(SimError::NotInitialised)?))
 }
 
 #[unsafe(no_mangle)]
@@ -39,30 +49,43 @@ pub unsafe extern "C" fn sim_free(ptr: *mut u8, len: usize) {
     drop(unsafe { Box::from_raw(slice) });
 }
 
+/// Loads the config and map. On failure an earlier successful init stays in
+/// effect.
+///
 /// # Safety
 ///
 /// Each pointer must be valid for reads of its length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_init(
-    _config_ptr: *const u8,
-    _config_len: usize,
-    _map_ptr: *const u8,
-    _map_len: usize,
+    config_ptr: *const u8,
+    config_len: usize,
+    map_ptr: *const u8,
+    map_len: usize,
 ) -> u32 {
-    SimError::NotInitialised.code()
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (config, map) = unsafe {
+        (
+            slice::from_raw_parts(config_ptr, config_len),
+            slice::from_raw_parts(map_ptr, map_len),
+        )
+    };
+    status(Sim::new(config, map).map(|sim| SIM.set(Some(sim))))
 }
 
+/// Outputs the encoded state at match start.
 #[unsafe(no_mangle)]
-pub extern "C" fn sim_initial_state(_player_count: u32) -> u32 {
-    SimError::NotInitialised.code()
+pub extern "C" fn sim_initial_state(player_count: u32) -> u32 {
+    status(with_sim(|sim| sim.initial_state(player_count)).map(|state| OUTPUT.set(state)))
 }
 
 /// # Safety
 ///
 /// `plan_ptr` must be valid for reads of `plan_len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_validate_plan(_plan_ptr: *const u8, _plan_len: usize) -> u32 {
-    SimError::NotInitialised.code()
+pub unsafe extern "C" fn sim_validate_plan(plan_ptr: *const u8, plan_len: usize) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let plan = unsafe { slice::from_raw_parts(plan_ptr, plan_len) };
+    status(with_sim(|sim| sim.validate_plan(plan)))
 }
 
 /// # Safety
@@ -91,6 +114,7 @@ pub extern "C" fn sim_out_len() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{CONFIG, MAP};
 
     #[test]
     fn allocations_hold_their_full_length() {
@@ -107,16 +131,77 @@ mod tests {
         }
     }
 
+    /// Runs `test` on its own thread, so it starts with no context or output
+    /// however the test runner schedules tests.
+    fn with_fresh_instance(test: fn()) {
+        std::thread::spawn(test).join().unwrap();
+    }
+
+    fn init(config: &[u8], map: &[u8]) -> u32 {
+        // SAFETY: both slices are readable.
+        unsafe { sim_init(config.as_ptr(), config.len(), map.as_ptr(), map.len()) }
+    }
+
+    fn validate_plan(plan: &[u8]) -> u32 {
+        // SAFETY: the slice is readable.
+        unsafe { sim_validate_plan(plan.as_ptr(), plan.len()) }
+    }
+
+    fn output() -> Vec<u8> {
+        // SAFETY: the output buffer is untouched since the last call.
+        unsafe { slice::from_raw_parts(sim_out_ptr(), sim_out_len()) }.to_vec()
+    }
+
     #[test]
     fn calls_before_init_report_not_initialised() {
-        let bytes = [0u8; 2];
-        let (ptr, len) = (bytes.as_ptr(), bytes.len());
-        assert_eq!(sim_initial_state(1), 1);
-        // SAFETY: `ptr` is valid for `len` bytes.
-        unsafe {
-            assert_eq!(sim_validate_plan(ptr, len), 1);
-            assert_eq!(sim_resolve(ptr, len, ptr, len), 1);
-        }
-        assert_eq!(sim_out_len(), 0);
+        with_fresh_instance(|| {
+            let bytes = [0u8; 2];
+            let (ptr, len) = (bytes.as_ptr(), bytes.len());
+            assert_eq!(sim_initial_state(1), 1);
+            assert_eq!(validate_plan(&bytes), 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_resolve(ptr, len, ptr, len) }, 1);
+            assert_eq!(sim_out_len(), 0);
+        });
+    }
+
+    #[test]
+    fn failed_init_leaves_the_instance_uninitialised() {
+        with_fresh_instance(|| {
+            assert_eq!(init(b"{}", MAP), 2);
+            assert_eq!(init(CONFIG, b"{}"), 3);
+            assert_eq!(sim_initial_state(1), 1);
+        });
+    }
+
+    #[test]
+    fn initial_state_fills_the_output() {
+        with_fresh_instance(|| {
+            assert_eq!(init(CONFIG, MAP), 0);
+            assert_eq!(sim_out_len(), 0);
+            assert_eq!(sim_initial_state(6), 0);
+            let state = output();
+            let expected = Sim::new(CONFIG, MAP).unwrap().initial_state(6).unwrap();
+            assert_eq!(state, expected);
+
+            assert_eq!(sim_initial_state(9), 6);
+            assert_eq!(sim_initial_state(1), 0);
+            assert_eq!(sim_out_len(), 7 + 25);
+        });
+    }
+
+    #[test]
+    fn validate_plan_returns_the_plan_error_code() {
+        with_fresh_instance(|| {
+            assert_eq!(init(CONFIG, MAP), 0);
+            let mut too_long = vec![61, 0];
+            too_long.resize(2 + 7 * 61, 0);
+            assert_eq!(validate_plan(&[0, 0]), 0);
+            assert_eq!(validate_plan(&[1, 0]), 5);
+            assert_eq!(validate_plan(&too_long), 7);
+            assert_eq!(validate_plan(&[1, 0, 2, 0, 0, 0, 0, 0, 0]), 8);
+            assert_eq!(validate_plan(&[1, 0, 0, 0, 2, 0, 0, 0, 0]), 9);
+            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 0xff, 0x7f, 0, 0]), 10);
+        });
     }
 }
