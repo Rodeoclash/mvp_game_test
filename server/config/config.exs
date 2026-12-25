@@ -1,0 +1,65 @@
+# This file is responsible for configuring your application
+# and its dependencies with the aid of the Config module.
+#
+# This configuration file is loaded before any dependency and
+# is restricted to this project.
+
+# General application configuration
+import Config
+
+# Configure esbuild (the version is required)
+config :esbuild,
+  version: "0.25.4",
+  fps_game: [
+    args:
+      ~w(js/src/app.ts --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+    cd: Path.expand("../assets", __DIR__),
+    env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
+  ]
+
+# Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
+config :fps_game, FpsGame.Sim,
+  constants: [
+    action_seconds: 1.0,
+    tick_rate: 60,
+    turn_rate_deg_per_s: 360.0,
+    move_speed: 7.0,
+    jump_velocity: 6.0,
+    gravity: 20.0,
+    arena_scale: 1.0,
+    player_radius: 0.4,
+    player_height: 1.8,
+    step_height: 0.3,
+    max_slope_deg: 45.0
+  ]
+
+# Configure the endpoint
+config :fps_game, FpsGameWeb.Endpoint,
+  url: [host: "localhost"],
+  adapter: Bandit.PhoenixAdapter,
+  render_errors: [
+    formats: [html: FpsGameWeb.ErrorHTML, json: FpsGameWeb.ErrorJSON],
+    layout: false
+  ],
+  pubsub_server: FpsGame.PubSub,
+  live_view: [signing_salt: "HHF99TZZ"]
+
+config :fps_game,
+  generators: [timestamp_type: :utc_datetime]
+
+# Configure Elixir's Logger
+config :logger, :default_formatter,
+  format: "$time $metadata[$level] $message\n",
+  metadata: [:request_id]
+
+# Use Jason for JSON parsing in Phoenix
+config :phoenix, :json_library, Jason
+
+# Configure LiveView
+config :phoenix_live_view,
+  # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.
+  root_tag_attribute: "phx-r"
+
+# Import environment specific config. This must remain at the bottom
+# of this file so it overrides the configuration defined above.
+import_config "#{config_env()}.exs"

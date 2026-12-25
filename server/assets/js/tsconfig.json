@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "*": ["../../deps/*"]
+    },
+    "target": "es2022", // match the esbuild bundle target in config.exs
+    "module": "esnext", // allows for ES6+ module syntax (import/export)
+    "moduleResolution": "bundler",
+    "esModuleInterop": true, // enables more compatible module interop patterns
+    "strict": true, // enables stricter type-checking for better type-safety
+    "forceConsistentCasingInFileNames": true, // ensures case-sensitive file imports
+    "skipLibCheck": true, // skips checking .d.ts files which can speed up the compiler
+    "lib": ["dom", "esnext"], // include DOM library and ESNext features
+    "types": ["node"],
+    "isolatedModules": true, // ensures every file can be safely transpiled without referencing other files
+    "noEmit": true // do not emit outputs (handled by esbuild)
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "exclude": ["node_modules"]
+}

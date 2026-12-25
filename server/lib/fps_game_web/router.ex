@@ -1,0 +1,32 @@
+defmodule FpsGameWeb.Router do
+  use FpsGameWeb, :router
+
+  pipeline :browser do
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :fetch_live_flash
+    plug :put_root_layout, html: {FpsGameWeb.Layouts, :root}
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+    plug :put_noindex
+  end
+
+  pipeline :api do
+    plug :accepts, ["json"]
+    plug :put_noindex
+  end
+
+  scope "/", FpsGameWeb do
+    pipe_through :browser
+
+    get "/", PageController, :home
+  end
+
+  scope "/health", FpsGameWeb do
+    get "/live", HealthController, :live
+  end
+
+  defp put_noindex(conn, _opts) do
+    put_resp_header(conn, "x-robots-tag", "noindex")
+  end
+end
