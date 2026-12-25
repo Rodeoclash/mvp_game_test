@@ -1,0 +1,10 @@
+server/_build/
+server/deps/
+server/cover/
+server/priv/static/sim/
+**/node_modules/
+sim/target/
+demos/
+playwright/test-results/
+playwright/playwright-report/
+erl_crash.dump

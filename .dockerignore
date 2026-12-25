@@ -1,0 +1,8 @@
+.git
+**/node_modules
+server/_build
+server/deps
+server/cover
+sim/target
+playwright
+demos

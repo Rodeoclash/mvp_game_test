@@ -1,0 +1,33 @@
+services:
+  sim:
+    build:
+      context: .
+      dockerfile: docker/sim.dev.Dockerfile
+    image: fps-game-sim-dev
+    working_dir: /work/sim
+    volumes:
+      - .:/work
+      - sim-target:/work/sim/target
+      - cargo-registry:/usr/local/cargo/registry
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/server.dev.Dockerfile
+    image: fps-game-server-dev
+    working_dir: /work/server
+    command: mix phx.server
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - .:/work
+      - server-deps:/work/server/deps
+      - server-build:/work/server/_build
+      - server-node-modules:/work/server/assets/js/node_modules
+
+volumes:
+  sim-target:
+  cargo-registry:
+  server-deps:
+  server-build:
+  server-node-modules:
