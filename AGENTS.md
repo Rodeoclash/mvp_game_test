@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** it contains `SPEC.md` and this file. No code exists yet. Everything below that names a path, command, or module is the agreed target, taken from `SPEC.md` and from the conventions of the reference project at `~/Sites/code/super_api`. Create things to match; update this file when reality differs.
+> **State of the repo:** the movement-only simulation core, its Elixir and browser wrappers, a self-check page, the test suites, and the production image exist. Zones, bullets, damage, respawn, rooms, channels, rendering, the ghost walk, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -14,9 +14,11 @@ Three parts, one authority:
 
 | Part | Tech | Role |
 | --- | --- | --- |
-| Simulation core | Rust, compiled to one WASM module | All game rules: movement, zones, bullets, damage, respawn. Pure and deterministic |
+| Simulation core | Rust with Rapier, compiled to one WASM module | All game rules: movement, zones, bullets, damage, respawn. Pure and deterministic |
 | Server | Elixir, Phoenix Channels, Wasmex | Rooms, phase timers, plan validation, authoritative resolve, per-player trace filtering, demo recording |
 | Client | TypeScript, Three.js, the same WASM module | Rendering, input, ghost-walk preview, trace playback, demo viewer |
+
+The target flow of one slice:
 
 ```mermaid
 sequenceDiagram
@@ -36,57 +38,72 @@ sequenceDiagram
 Architectural rules that must hold:
 
 - **One binary.** The server and the browser load the same `.wasm` file. Never reimplement a game rule in Elixir or TypeScript; add it to the Rust core and call it.
-- **Determinism.** The core takes no wall-clock time and no host randomness. Fixed timestep (`TICK_RATE`). All randomness comes from one generator seeded per match. Trigonometry comes from a pure-Rust library compiled into the module, not from the host. Iterate collections in a defined order.
+- **Determinism.** The core takes no wall-clock time and no host randomness. Fixed timestep (`TICK_RATE`). All randomness comes from one generator seeded per match. Trigonometry comes from `libm`, compiled into the module, not from the host. Iterate collections in a defined order.
 - **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan, and traces include an enemy only for ticks where it was in line of sight.
 - **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
-- **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file, is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
+- **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
+- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` output are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex` and `server/assets/js/src/sim.ts`.
 - **No database.** Rooms live in memory. Demos are files on disk.
 
 ## Key Directories
 
-Planned layout:
-
 ```
+docker/                 Development images: sim.dev.Dockerfile, server.dev.Dockerfile
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
+  src/                  ABI, formats, movement, slice resolve
+  tests/                Movement, property, golden demo, and WASM import tests
 server/                 Mix project (Phoenix)
-  lib/fps_game/         Domain contexts: rooms, sim (Wasmex wrapper), demos, maps
-  lib/fps_game_web/     Endpoint, router, channels, controllers
-  assets/js/            TypeScript client (Three.js), npm project
-  config/               config.exs, dev.exs, test.exs, runtime.exs
-  priv/maps/            Level data files
-  priv/static/          Built client assets and the .wasm module
+  lib/fps_game/         Domain contexts: sim (Wasmex wrapper), selfcheck
+  lib/fps_game_web/     Endpoint, router, controllers, components
+  assets/js/            TypeScript client, npm project: src/ and test/
+  config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
+  priv/sim_fixtures/    Test config and golden demos, shared by every test suite
+  priv/static/maps/     Level data files
+  priv/static/sim/      Built .wasm module (gitignored)
+  rel/                  Release scripts
   test/                 Mirrors lib/; shared helpers in test/support/
-demos/                  Recorded matches (gitignored)
+playwright/             End-to-end browser tests, npm project
 ```
 
 ## Development Commands
 
-Task runner is `just`; put recipes in a root `justfile`. Target recipes:
+Every command goes through `just`, which runs it in Docker. The host runs only `git`, `just`, and `docker`; never run `cargo`, `mix`, `node`, or `npm` on it. Put new commands in the root `justfile`.
 
 ```sh
-mise install            # install pinned toolchains
-just install            # mix deps.get, npm install, build the wasm module
-just start              # run the Phoenix server
-just sim-build          # cargo build --release --target wasm32-unknown-unknown, copy to server/priv/static
-just test server/test/fps_game/rooms_test.exs:42   # one file or one test
-just test-all           # mix test, cargo test, client tests
+mise install            # install just
+just install            # build the dev images, fetch dependencies, build the WASM module
+just start              # run the Phoenix server on http://localhost:4000
+just build              # rebuild the dev images, after a change under docker/
+just sim-build          # build the WASM module, copy it to server/priv/static/sim
+just sim-test           # simulation tests with coverage
+just sim-bless          # rewrite the golden demos
+just server-test        # server tests with coverage
+just client-test        # TypeScript client tests
+just e2e                # Playwright against the production image
+just test server/test/fps_game/sim_test.exs:42   # one server test file or one test
+just test-all           # sim-test, server-test, client-test, e2e
 just check              # every static check below
+just shell server       # shell in a dev container (sim or server)
 ```
 
-Static checks, all of which must pass before work is finished:
+For a one-off command, use the same containers: `docker compose run --rm server mix format`, `docker compose run --rm sim cargo fmt`.
+
+`just check` runs these, all of which must pass before work is finished:
 
 ```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 mix format --check-formatted
 mix compile --warnings-as-errors --all-warnings
 mix xref graph --format cycles --label compile-connected --fail-above 0
 mix credo
 mix dialyzer
-cargo fmt --check && cargo clippy -- -D warnings
-biome check
-tsc --noEmit
+npm run check           # biome check, tsc --noEmit
 ```
 
-Rebuild the WASM module after any change under `sim/`; both the server and the client read the built file.
+Both the server and the client read the built WASM file. `just start` and the test suites rebuild it first; `just test` does not, so run `just sim-build` before it after a change under `sim/`.
+
+Image builds that fail with `UnknownIssuer` or another certificate error mean TLS inspection (Cloudflare Gateway/WARP) is active: OrbStack does not pass its CA into builds. Turn the inspection off for the build; do not disable certificate checks in a Dockerfile.
 
 ## Code Conventions & Common Patterns
 
@@ -115,9 +132,15 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 
 ### Elixir: configuration and dependency injection
 
-- Config keys are `config :fps_game, Module, key: value`. Every key has a default in `config/config.exs`; environments override it. Secrets and environment variables are read in `config/runtime.exs` only.
+- Config keys are `config :fps_game, Module, key: value`. Every key has a default in `server/config/config.exs`; environments override it. Secrets and environment variables are read in `server/config/runtime.exs` only.
 - Read config with `Application.fetch_env!`-style access: no defaults at the call site, no `||`. Read it at the top of the call stack and pass values down. Prefer function arguments to config.
-- Swappable dependencies are behaviours. The behaviour module is the config key, with `impl:` naming the implementation; `config.exs` sets the real one and `test.exs` sets the Mox mock.
+- Swappable dependencies are behaviours. The behaviour module is the config key, with `impl:` naming the implementation; `config.exs` sets the real one and `test.exs` sets the Mox mock. None exists yet; add Mox with the first one.
+
+### Elixir: running the simulation
+
+- `FpsGame.Sim` is the only caller of Wasmex. States, plans, and traces are opaque binaries outside it.
+- An instance handles one call at a time; give each process that needs one its own.
+- Release an instance with `FpsGame.Sim.close/1`. It is linked to the process that opened it, but outlives that process when it exits normally.
 
 ### Elixir: types and docs
 
@@ -129,9 +152,12 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 ### Rust (simulation core)
 
 - No I/O, no clocks, no threads, no host imports beyond memory. Inputs in, outputs out.
-- No `HashMap` iteration in simulation paths; use ordered containers or sorted indices.
+- No `HashMap` or `HashSet` in simulation paths; use ordered containers or sorted indices.
 - Fixed timestep only. Never scale by a variable delta.
-- Any change that alters simulation results invalidates existing demos. Bump a sim version stored in the demo and say so in the change description.
+- Every transcendental function goes through `libm` (`libm::sinf`, `libm::cosf`, `libm::sqrtf`), never `f32::sin` and the like.
+- Use Rapier for collision, character movement, and ray casts. Keep `enhanced-determinism` on, and never enable `parallel`, `simd8`, or `profiler`.
+- Rapier's character controller moves the players, but its capsule shape casts go through `sim/src/cast.rs`. Parry's own `f32` cast misses the 40 m floor at the 0.02 m gap the controller keeps. Do not switch back to the default query dispatcher.
+- A change that alters simulation results requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos, so once those exist, bump a sim version stored in the demo.
 
 ### TypeScript (client)
 
@@ -141,7 +167,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 
 ### Dependencies
 
-- Pin exactly: `==` for Mix tooling deps, exact versions in `package.json`, a committed lockfile for each ecosystem.
+- Pin exactly: `==` for Wasmex and Mix tooling deps, `=` in `sim/Cargo.toml`, exact versions in `package.json`, tag and digest for Docker images, a committed lockfile for each ecosystem.
 - No `curl ... | sh` installers.
 
 ## Important Files
@@ -149,41 +175,52 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | File | Purpose |
 | --- | --- |
 | `SPEC.md` | Game rules, controls, constants, scope, build order, open risks |
-| `mise.toml` | Pinned toolchain versions |
 | `justfile` | Every development command |
+| `mise.toml` | Pinned `just` version |
+| `docker/sim.dev.Dockerfile`, `docker/server.dev.Dockerfile` | Pinned toolchains for development |
+| `docker-compose.yml` | Development containers |
+| `docker-compose.e2e.yml` | Production image plus Playwright, for `just e2e` |
+| `Dockerfile` | Production image, deployed by Coolify |
+| `README.md` | Quick start and Coolify settings |
 | `server/config/config.exs` | Defaults for all config keys, including the game constants |
-| `server/config/runtime.exs` | Environment-derived values (demo-list secret, port, demo directory) |
+| `server/config/runtime.exs` | Environment-derived values (port, host, secret key base) |
 | `server/lib/fps_game/application.ex` | Supervision tree |
-| `sim/src/lib.rs` | WASM entry points of the simulation core |
-| `server/assets/js/app.ts` | Client entry point |
+| `server/lib/fps_game/sim.ex` | Elixir wrapper around the WASM module |
+| `sim/src/lib.rs` | Rust API of the simulation core |
+| `sim/src/abi.rs` | WASM entry points of the simulation core |
+| `server/assets/js/src/app.ts` | Client entry point |
+| `server/assets/js/src/sim.ts` | Browser wrapper around the WASM module |
+| `server/priv/sim_fixtures/golden.json` | Golden demos; written only by `just sim-bless` |
+| `server/priv/static/maps/arena01.json` | The arena |
 | `server/priv/static/robots.txt` | Must disallow everything; rooms are found by link only |
 
 ## Runtime/Tooling Preferences
 
-- **Versions via mise.** Match the reference project: Elixir `1.20.5-otp-29`, Erlang `29.2`. Pin Rust and Node in the same `mise.toml`.
+- **Versions via pinned images.** Rust, Elixir, Erlang, and Node versions are pinned by tag and digest in the Dockerfiles. `mise.toml` pins only `just`. The root `Dockerfile` and `docker/` repeat the Rust and Elixir pins; change them together. The Playwright image in `docker-compose.e2e.yml` must match `@playwright/test` in `playwright/package.json`.
 - **JavaScript:** npm with `package-lock.json`. Not Bun, not Yarn, not pnpm.
-- **Biome:** run the `biome` binary installed by mise. Never `npx biome`.
+- **Biome and TypeScript:** npm devDependencies, run through `npm run check` (part of `just check`).
 - **Bundling:** esbuild through Mix aliases (`assets.build`, `assets.deploy`). No Vite or webpack.
 - **WASM host on the server:** Wasmex. No Rustler NIF for the simulation; a native build can drift from the browser's WASM build.
 - **Rust target:** `wasm32-unknown-unknown`.
-- **Git hooks:** lefthook, mirroring the reference repo (format, compile with warnings as errors, Credo, xref cycles, Biome). Do not commit with `--no-verify`.
+- **Deploy:** Coolify builds the root `Dockerfile` on every push to `main`. Settings are in `README.md`.
+- **No CI and no git hooks.** Nothing runs the checks for you; follow the testing rule below.
 
 ## Testing & QA
 
-Frameworks: ExUnit with Mox and `stream_data` on the server, `cargo test` for the core, Playwright for end-to-end browser tests if they are added.
+After any change, run the suite for the area touched (`just sim-test`, `just server-test`, `just client-test`, `just e2e`). Before every commit run `just check` and `just test-all`. A change under `sim/` requires all four suites.
 
-```sh
-mix test --warnings-as-errors                 # server suite
-mix test test/fps_game/rooms_test.exs:42      # one test
-mix test --cover                              # coverage
-cargo test                                    # simulation core
-```
+| Suite | Frameworks | Line coverage required |
+| --- | --- | --- |
+| `just sim-test` | `cargo test`, `proptest` | 90% |
+| `just server-test` | ExUnit, `stream_data` | 85% |
+| `just client-test` | Vitest | none |
+| `just e2e` | Playwright in Chromium, Firefox, and WebKit, against the production image | none |
 
 Rules:
 
-- Test files mirror `lib/` and end in `_test.exs`. Shared helpers, case templates, and stubs live in `test/support/`.
+- Server test files mirror `server/lib/` and end in `_test.exs`. Shared helpers, case templates, and stubs live in `server/test/support/`.
 - Default to `async: true`. A test that changes application env must be `async: false` and restore the value in `on_exit`.
-- Define mocks once in `test/test_helper.exs` with `Mox.defmock(Mock, for: Behaviour)`. Never change `impl:` config inside a test; use `Mox.stub_with/2` or `expect/3`.
+- Define mocks once in `server/test/test_helper.exs` with `Mox.defmock(Mock, for: Behaviour)`. Never change `impl:` config inside a test; use `Mox.stub_with/2` or `expect/3`.
 - A test waits for every process it set to work before it ends.
 - Inject failures through function arguments or behaviour mocks, never by breaking the environment.
 - Do not hardcode values that must be unique (room ids, player ids); generate them.
@@ -191,9 +228,8 @@ Rules:
 
 Determinism is the property most worth testing here:
 
-- **Golden demos.** Keep a few recorded demos in the test fixtures. Replaying each must reproduce every stored per-slice state hash. Run this in `cargo test` and through Wasmex in `mix test`.
+- **Golden demos.** `server/priv/sim_fixtures/golden.json` holds plans and per-slice state hashes. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
+- **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
 - **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position.
 - **Plan validation.** Property tests that plans exceeding the time budget or the turn-rate cap are rejected.
 - **Trace filtering.** An enemy never in line of sight never appears in a player's trace.
-
-No coverage threshold is set yet. The reference project enforces one in `mix.exs` (`test_coverage: [summary: [threshold: ...]]`); add one once the server suite exists.

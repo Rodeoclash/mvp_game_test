@@ -170,14 +170,14 @@ Every value below lives in one config file, is passed into the simulation at mat
 
 - Written in Rust, compiled to a single WASM module.
 - The same binary runs in two places: in Elixir through Wasmex, where it is the authority, and in the browser, where it drives the ghost-walk preview and demo playback. One binary means the preview and the server result cannot drift apart.
-- Fixed timestep, no wall-clock input, no host randomness. Trigonometry comes from a pure-Rust maths library compiled into the module, not from the host.
-- Kinematic character movement written by hand against boxes and ramps. No physics engine.
+- Fixed timestep, no wall-clock input, no host randomness. Trigonometry comes from `libm`, compiled into the module, not from the host.
+- Collision, character movement and ray casts use Rapier (with its `enhanced-determinism` feature), owned by the Rust core. The slice loop, the budget, and the rules are our code. So is the shape cast of the player's capsule, because Rapier's own is not precise enough next to large floors.
 - Input: config, map, seed, world state, and each player's plan. A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone.
 - Output: the new world state, a per-tick trace for playback, and a state hash.
 
 ### 9.2 Server
 
-- Elixir and Phoenix, following the conventions used in `~/Sites/code/super_api`: tool versions pinned with mise, tasks in a justfile, Biome for JavaScript, domain logic in contexts reached only through their top-level module, no compile-time xref cycles, no renamed aliases.
+- Elixir and Phoenix, following the conventions used in `~/Sites/code/super_api`: tasks in a justfile, Biome for JavaScript, domain logic in contexts reached only through their top-level module, no compile-time xref cycles, no renamed aliases. Tool versions are pinned in Docker images, and mise pins only `just`.
 - One process per room under a dynamic supervisor, registered by room id. It owns the phase timers, the plans, the seed, and the world state.
 - Clients connect over Phoenix Channels.
 - No database. Rooms live in memory. Demos are written to disk.
@@ -260,3 +260,7 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Demos are files on disk and there is no database.
 - The demo list is protected by a shared secret.
 - Simulation runs at 60 ticks per second of game time.
+- Players do not collide with each other yet.
+- Full air control, no inertia.
+- View deltas are integers in hundredths of a degree.
+- Rapier's character controller moves the players, with our own capsule shape cast underneath it.
