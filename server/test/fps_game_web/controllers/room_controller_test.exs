@@ -5,6 +5,14 @@ defmodule FpsGameWeb.RoomControllerTest do
 
   alias FpsGame.Rooms
 
+  # The elements that the client looks up, see assets/js/src/room.
+  @page_testids ~w(room-message room-name-form room-name room-join room-refused room-lobby room-game
+                   room-result result-continue)
+  @lobby_testids ~w(lobby-link lobby-copy lobby-players lobby-need lobby-ready lobby-leave
+                    lobby-last-result)
+  @match_testids ~w(view players own-name countdown ready-state match-clock scoreboard
+                    scoreboard-rows)
+
   # The elements that the constructor of Hud looks up, see assets/js/src/game/hud.ts.
   @hud_testids ~w(phase slice-index ticks-used ticks-usable ticks-reserved ticks-per-slice
                   seconds-used seconds-usable seconds-reserved ghost-position timeline-segments
@@ -34,11 +42,19 @@ defmodule FpsGameWeb.RoomControllerTest do
       assert LazyHTML.attribute(root, "data-room") == [room_id]
       assert LazyHTML.attribute(root, "data-bootstrap-url") == [~p"/api/room"]
 
-      for id <- ~w(room-message room-name-form room-name room-join room-lobby room-game) do
+      for id <- @page_testids do
         assert {id, count(root, "[data-testid=#{id}]")} == {id, 1}
       end
 
-      for id <- ~w(view players) ++ @hud_testids do
+      for id <- @lobby_testids do
+        assert {id, count(root, "[data-testid=room-lobby] [data-testid=#{id}]")} == {id, 1}
+      end
+
+      for section <- ~w(room-result lobby-last-result), id <- ~w(result-winners result-scores) do
+        assert {id, count(root, "[data-testid=#{section}] [data-testid=#{id}]")} == {id, 1}
+      end
+
+      for id <- @match_testids ++ @hud_testids do
         assert {id, count(root, "[data-testid=room-game] [data-testid=#{id}]")} == {id, 1}
       end
     end

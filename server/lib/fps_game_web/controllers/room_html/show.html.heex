@@ -1,18 +1,70 @@
 <%!-- The client shows one of these sections at a time. --%>
-<div data-room={@room_id} data-bootstrap-url={~p"/api/room"}>
-  <p data-testid="room-message" role="status">Loading…</p>
+<div class="room" data-room={@room_id} data-bootstrap-url={~p"/api/room"}>
+  <p class="room-message" data-testid="room-message" role="status">Loading…</p>
 
-  <form data-testid="room-name-form" hidden>
+  <form class="room-name-form" data-testid="room-name-form" hidden>
     <label>
       Your name
       <input type="text" name="name" data-testid="room-name" autocomplete="nickname" required />
     </label>
-    <button type="submit" data-testid="room-join">Join</button>
+    <button class="room-primary" type="submit" data-testid="room-join">Join</button>
   </form>
 
-  <section data-testid="room-lobby" hidden></section>
+  <section data-testid="room-refused" hidden>
+    <p><a href={~p"/r/#{@room_id}"}>Try this room again</a></p>
+    <.create_room_button />
+  </section>
+
+  <section data-testid="room-lobby" hidden>
+    <h1>Lobby</h1>
+    <div class="room-row">
+      <label>
+        Link to invite others with <input type="text" data-testid="lobby-link" readonly />
+      </label>
+      <button type="button" data-testid="lobby-copy">Copy link</button>
+    </div>
+    <ul class="room-list" data-testid="lobby-players"></ul>
+    <p data-testid="lobby-need"></p>
+    <button class="room-primary" type="button" data-testid="lobby-ready">Ready</button>
+    <button type="button" data-testid="lobby-leave">Leave the room</button>
+    <div class="room-last-result" data-testid="lobby-last-result" hidden>
+      <h2>Last match: <span data-testid="result-winners"></span></h2>
+      <ol class="room-list" data-testid="result-scores"></ol>
+    </div>
+  </section>
+
+  <section data-testid="room-result" hidden>
+    <h1 data-testid="result-winners"></h1>
+    <ol class="room-list" data-testid="result-scores"></ol>
+    <button class="room-primary" type="button" data-testid="result-continue">
+      Back to the lobby
+    </button>
+  </section>
 
   <div class="sandbox" data-testid="room-game" hidden>
-    <.hud players_testid="players" enter_help="Ready, or not ready yet" />
+    <.hud players_testid="players" enter_help="Ready, or not ready yet">
+      <:status>
+        <div class="room-countdown" data-testid="countdown"></div>
+        <div class="room-ready-state" data-testid="ready-state"></div>
+        <div>Match ends in <span data-testid="match-clock"></span></div>
+        <div>You are <strong class="room-you" data-testid="own-name"></strong></div>
+      </:status>
+      <:help>
+        <dt>Tab (hold)</dt>
+        <dd>Scoreboard</dd>
+      </:help>
+      <div class="room-scoreboard" data-testid="scoreboard" hidden>
+        <table>
+          <thead>
+            <tr>
+              <th>Player</th>
+              <th>Frags</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody data-testid="scoreboard-rows"></tbody>
+        </table>
+      </div>
+    </.hud>
   </div>
 </div>

@@ -7,3 +7,8 @@ export function byTestId<T extends HTMLElement = HTMLElement>(
   if (!element) throw new Error(`no element with data-testid ${id}`);
   return element;
 }
+
+/** Sets the text of `element`, touching the page only if it changes. */
+export function setText(element: HTMLElement, text: string): void {
+  if (element.textContent !== text) element.textContent = text;
+}

@@ -60,8 +60,8 @@ export class Keyboard {
 }
 
 export interface InputOptions {
-  /** The session that the input goes to. */
-  session(): Session;
+  /** The session that the input goes to, if there is one right now. */
+  session(): Session | null;
   /** Whether the keys belong to something else, such as a form. */
   isPaused(): boolean;
   /** Centidegrees for each pixel that the mouse moves. */
@@ -77,16 +77,16 @@ export function listen(
   options: InputOptions,
 ): void {
   const { session } = options;
-  const report = (refusal: ZoneRefusal | null) => {
+  const report = (refusal: ZoneRefusal | null | undefined) => {
     if (refusal) options.onRefusal(refusal);
   };
 
   // Each clears the keys, so one held down has to be pressed again and does
   // not spend time from the new plan.
   const commands: Record<string, () => void> = {
-    KeyR: () => session().rewind(),
+    KeyR: () => session()?.rewind(),
     Enter: () => options.onEnter(),
-    KeyV: () => session().replay(),
+    KeyV: () => session()?.replay(),
   };
 
   window.addEventListener("keydown", (event) => {
@@ -95,7 +95,7 @@ export function listen(
     // Leaves the held keys alone, as the mouse buttons do.
     if (event.code === "KeyE") {
       event.preventDefault();
-      if (!event.repeat) report(session().reuseZone());
+      if (!event.repeat) report(session()?.reuseZone());
       return;
     }
     const command = commands[event.code];
@@ -120,8 +120,8 @@ export function listen(
   // The press that takes the lock comes before it, so it places no zone.
   canvas.addEventListener("mousedown", (event) => {
     if (!isPointerLocked(canvas)) return;
-    if (event.button === LEFT_BUTTON) report(session().placeZone());
-    else if (event.button === RIGHT_BUTTON) session().removeZone();
+    if (event.button === LEFT_BUTTON) report(session()?.placeZone());
+    else if (event.button === RIGHT_BUTTON) session()?.removeZone();
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   let lastWheelStep = Number.NEGATIVE_INFINITY;
@@ -133,7 +133,7 @@ export function listen(
       if (event.deltaY === 0) return;
       if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
       lastWheelStep = event.timeStamp;
-      report(session().resizeZone(event.deltaY < 0 ? 1 : -1));
+      report(session()?.resizeZone(event.deltaY < 0 ? 1 : -1));
     },
     { passive: false },
   );
@@ -144,7 +144,7 @@ export function listen(
   document.addEventListener("mousemove", (event) => {
     if (!isPointerLocked(canvas)) return;
     const scale = options.mouseSensitivity();
-    session().turn(-event.movementX * scale, -event.movementY * scale);
+    session()?.turn(-event.movementX * scale, -event.movementY * scale);
   });
 }
 

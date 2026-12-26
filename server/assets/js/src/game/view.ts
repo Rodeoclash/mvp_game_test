@@ -45,7 +45,8 @@ export interface ViewOptions extends BodyOptions {
   ticksPerSlice: number;
   /** The index of the user, who is never seen. */
   player: number;
-  playerCount: number;
+  /** By player index, for everyone in the match. */
+  names: readonly string[];
 }
 
 /** Draws the session in first person. */
@@ -98,9 +99,9 @@ export class View {
       model.dispose();
     }
     this.#bodies.clear();
-    for (let player = 0; player < options.playerCount; player++) {
+    for (const [player, name] of options.names.entries()) {
       if (player === options.player) continue;
-      const model = new BodyModel(player, options);
+      const model = new BodyModel(player, name, options);
       this.#bodies.set(player, model);
       this.#scene.add(model.group);
     }

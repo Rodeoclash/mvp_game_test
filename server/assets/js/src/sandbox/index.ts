@@ -20,6 +20,8 @@ import {
 
 interface Game {
   session: Session;
+  /** By player index. */
+  names: readonly string[];
   tuning: Tuning;
 }
 
@@ -54,11 +56,10 @@ async function start(root: HTMLElement): Promise<void> {
   const hud = new Hud(root, {
     feedLines,
     parts: [
-      new PlayerRows(
-        byTestId(root, "dummies"),
-        "dummy",
-        (player) => `Dummy ${player}`,
-      ),
+      new PlayerRows(byTestId(root, "dummies"), {
+        testId: "dummy",
+        names: () => game.names,
+      }),
     ],
   });
   const keyboard = new Keyboard();
@@ -83,8 +84,9 @@ async function start(root: HTMLElement): Promise<void> {
       if (running) initSim(running.tuning.sim);
       throw error;
     }
-    view.load(viewOptions(constants, session));
-    return { session, tuning: current };
+    const names = ["You", ...dummies.map((_, i) => `Dummy ${i + 1}`)];
+    view.load(viewOptions(constants, session, names));
+    return { session, names, tuning: current };
   };
 
   let current = loadTuning(tuning);

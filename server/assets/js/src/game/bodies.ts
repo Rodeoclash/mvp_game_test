@@ -25,10 +25,11 @@ const ARROW_COLOR = 0x10151c;
 // The arrow of a moving player reaches to where it would be this much later.
 const ARROW_SECONDS = 0.3;
 const MIN_ARROW_SPEED = 0.2;
-const LABEL_WIDTH = 160;
-const LABEL_HEIGHT = 44;
+const LABEL_WIDTH = 256;
+const LABEL_HEIGHT = 72;
+const LABEL_PADDING = 8;
 // Share of half the screen's width, at any distance.
-const LABEL_SCALE = 0.1;
+const LABEL_SCALE = 0.14;
 
 export interface BodyOptions {
   playerRadius: number;
@@ -37,14 +38,14 @@ export interface BodyOptions {
   eyeHeight: number;
 }
 
-/** Another player: a tinted capsule with a visor, a number and a health bar. */
+/** Another player: a tinted capsule with a visor, a name and a health bar. */
 export class BodyModel {
   readonly group = new Group();
   readonly #turning = new Group();
   readonly #label: Label;
   readonly #arrow: Arrow;
 
-  constructor(player: number, options: BodyOptions) {
+  constructor(player: number, name: string, options: BodyOptions) {
     const { playerRadius: radius, playerHeight: height, eyeHeight } = options;
     const tint = tintOf(player);
     const capsule = new Mesh(
@@ -67,17 +68,21 @@ export class BodyModel {
     pointer.position.set(0, 0.04, -1.7 * radius);
     this.#turning.add(capsule, visor, pointer);
 
-    this.#label = new Label(player, options.playerHealth);
+    this.#label = new Label(name, options.playerHealth);
     this.#label.sprite.position.y = height + 0.15;
     this.#arrow = new Arrow(radius);
     this.#arrow.group.position.y = height / 2;
     this.group.add(this.#turning, this.#label.sprite, this.#arrow.group);
   }
 
-  /** `velocity` is only given for a frozen player, to say where it was going. */
-  update({ pose, health, alive }: Body, velocity: Vec3 | null): void {
-    this.group.visible = alive;
-    if (!alive) return;
+  /**
+   * A player without a `body` is not drawn. `velocity` is only given for a
+   * frozen one, to say where it was going.
+   */
+  update(body: Body | undefined, velocity: Vec3 | null): void {
+    this.group.visible = body?.alive ?? false;
+    if (!body?.alive) return;
+    const { pose, health } = body;
     this.group.position.set(pose.x, pose.y, pose.z);
     this.#turning.rotation.y = pose.yaw * RADIANS_PER_CENTIDEGREE;
     this.#label.update(health);
@@ -134,17 +139,17 @@ class Arrow {
   }
 }
 
-/** The number and health of a body, the same size at any distance. */
+/** The name and health of a body, the same size at any distance. */
 class Label {
   readonly sprite: Sprite;
   readonly #texture: CanvasTexture;
   readonly #context: CanvasRenderingContext2D;
-  readonly #player: number;
+  readonly #name: string;
   readonly #fullHealth: number;
   #drawnHealth: number | null = null;
 
-  constructor(player: number, fullHealth: number) {
-    this.#player = player;
+  constructor(name: string, fullHealth: number) {
+    this.#name = name;
     this.#fullHealth = fullHealth;
     const canvas = document.createElement("canvas");
     canvas.width = LABEL_WIDTH;
@@ -179,13 +184,14 @@ class Label {
     context.font = "bold 36px sans-serif";
     context.textAlign = "center";
     context.textBaseline = "middle";
-    context.fillText(String(this.#player), 20, LABEL_HEIGHT / 2 + 2);
+    const width = LABEL_WIDTH - 2 * LABEL_PADDING;
+    // Squeezes a long name.
+    context.fillText(this.#name, LABEL_WIDTH / 2, 25, width);
     const share = health / this.#fullHealth;
-    const width = LABEL_WIDTH - 46;
     context.fillStyle = "#5a2020";
-    context.fillRect(40, 8, width, LABEL_HEIGHT - 16);
+    context.fillRect(LABEL_PADDING, 48, width, 16);
     context.fillStyle = share > 0.5 ? "#3fe06f" : "#ffb02e";
-    context.fillRect(40, 8, width * share, LABEL_HEIGHT - 16);
+    context.fillRect(LABEL_PADDING, 48, width * share, 16);
     this.#texture.needsUpdate = true;
   }
 

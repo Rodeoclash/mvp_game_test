@@ -6,6 +6,8 @@ import { hooks as colocatedHooks } from "phoenix-colocated/fps_game";
 import topbar from "../../vendor/topbar";
 import { runSandbox } from "./sandbox";
 import "./sandbox/sandbox.css";
+import { runRoom } from "./room";
+import "./room/room.css";
 import { runSelfcheck } from "./selfcheck";
 
 interface LiveReloader {
@@ -49,6 +51,9 @@ if (selfcheckRoot) runSelfcheck(selfcheckRoot);
 
 const sandboxRoot = document.querySelector<HTMLElement>("[data-sandbox]");
 if (sandboxRoot) runSandbox(sandboxRoot);
+
+const roomRoot = document.querySelector<HTMLElement>("[data-room]");
+if (roomRoot) runRoom(roomRoot);
 
 // phoenix_live_reload development features:
 //

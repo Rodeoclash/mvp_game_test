@@ -380,9 +380,9 @@ test("the zone of the last slice can be used again if it is visible", () => {
 
 test("a zoned dummy is shot, dies and respawns", () => {
   watchDummy();
-  const spawn = session.bodies[2].pose;
+  const spawn = session.bodies[2]?.pose;
   session.commit();
-  expect(session.bodies[2].health).toBe(100);
+  expect(session.bodies[2]?.health).toBe(100);
   expect(session.zone?.live).toBe(true);
   // 20 ticks in: one hit, and the later bullets still on their way.
   session.update(40 / TICK_RATE, () => IDLE);
@@ -395,7 +395,7 @@ test("a zoned dummy is shot, dies and respawns", () => {
   finishPlayback();
   expect(session.slice.start.players[0].frags).toBe(1);
   expect(session.bodies[2]).toMatchObject({ health: 100, alive: true });
-  expect(session.bodies[2].pose).not.toEqual(spawn);
+  expect(session.bodies[2]?.pose).not.toEqual(spawn);
   const kills = session.events.filter(
     ({ event }) => event.kind === "hit" && event.killed,
   );
@@ -404,14 +404,14 @@ test("a zoned dummy is shot, dies and respawns", () => {
 
 test("while planning, dummies are frozen and show where they were going", () => {
   session = new Session(sim, { ...OPTIONS, dummies: ["strafe"] });
-  const { pose } = session.bodies[1];
+  const { pose } = session.slice.start.players[1];
   expect(session.velocities?.[1]).toEqual({ x: 0, y: 0, z: 0 });
   plan(10, FORWARD);
-  expect(session.bodies[1].pose).toEqual(pose);
+  expect(session.bodies[1]?.pose).toEqual(pose);
   session.commit();
   expect(session.velocities).toBeNull();
   finishPlayback();
-  expect(session.bodies[1].pose.x).toBeCloseTo(pose.x - 7, 0);
+  expect(session.bodies[1]?.pose.x).toBeCloseTo(pose.x - 7, 0);
   // The test's clock runs at 64 ticks per second, the simulation at 60.
   expect(session.velocities?.[1].x).toBeCloseTo((-7 * TICK_RATE) / 60, 1);
 });

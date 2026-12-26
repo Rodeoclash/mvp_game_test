@@ -13,9 +13,15 @@ const HALF_TURN = FULL_TURN / 2;
 /** A player as far as others can see it. */
 export type Body = Pick<TracePlayer, "pose" | "health" | "alive">;
 
+/**
+ * Players by index. Those that the user knows nothing about are missing. The
+ * user itself never is.
+ */
+export type Bodies = readonly (Body | undefined)[];
+
 /** The world at one instant: the state a slice starts from, or a tick. */
 export interface Snapshot {
-  players: readonly Body[];
+  players: Bodies;
   bullets: readonly Bullet[];
 }
 
@@ -66,14 +72,15 @@ export function poseAt(poses: readonly Pose[], tick: number): Pose {
  * Every player at a fractional tick before the last snapshot, where
  * `snapshots[n]` is the world at tick `n`.
  */
-export function bodiesAt(snapshots: readonly Snapshot[], tick: number): Body[] {
+export function bodiesAt(snapshots: readonly Snapshot[], tick: number): Bodies {
   const index = Math.floor(tick);
   const next = snapshots[index + 1].players;
-  return snapshots[index].players.map(({ pose, health, alive }, player) => ({
-    pose: interpolate(pose, next[player].pose, tick - index),
-    health,
-    alive,
-  }));
+  return snapshots[index].players.map((body, player) => {
+    const to = next[player];
+    if (!body || !to) return body;
+    const { pose, health, alive } = body;
+    return { pose: interpolate(pose, to.pose, tick - index), health, alive };
+  });
 }
 
 /**
@@ -108,15 +115,19 @@ export function eventsUntil(ticks: readonly Tick[], tick: number): PastEvent[] {
     );
 }
 
-/** Metres per second of every player in the last tick. The dead are at rest. */
+/**
+ * Metres per second of every player in the last tick. The dead are at rest, and
+ * so is who was not there for the whole tick.
+ */
 export function finalVelocities(
   snapshots: readonly Snapshot[],
   tickRate: number,
 ): Vec3[] {
   const [before, after] = snapshots.slice(-2);
-  return after.players.map(({ pose, alive }, player) => {
-    if (!alive) return { x: 0, y: 0, z: 0 };
-    const { x, y, z } = sub(pose, before.players[player].pose);
+  return after.players.map((body, player) => {
+    const from = before.players[player];
+    if (!body?.alive || !from) return { x: 0, y: 0, z: 0 };
+    const { x, y, z } = sub(body.pose, from.pose);
     return { x: x * tickRate, y: y * tickRate, z: z * tickRate };
   });
 }

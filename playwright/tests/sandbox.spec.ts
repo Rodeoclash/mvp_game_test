@@ -1,18 +1,18 @@
 import { expect, type Page, test } from "@playwright/test";
-
-// Software rendering is slow, and time in the sandbox slows down with it.
-const PHASE_TIMEOUT_MS = 30_000;
+import {
+  expectPhase,
+  moveMouse,
+  PHASE_TIMEOUT_MS,
+  waitForFrames,
+  watchProblems,
+} from "./helpers";
 
 test.describe.configure({ timeout: 90_000 });
 
 let problems: string[];
 
 test.beforeEach(async ({ page }) => {
-  problems = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") problems.push(message.text());
-  });
-  page.on("pageerror", (error) => problems.push(error.message));
+  problems = watchProblems(page);
   await page.goto("/sandbox");
   await expectPhase(page, "PLANNING");
 });
@@ -20,12 +20,6 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(() => {
   expect(problems).toEqual([]);
 });
-
-async function expectPhase(page: Page, phase: string): Promise<void> {
-  await expect(page.getByTestId("phase")).toHaveText(phase, {
-    timeout: PHASE_TIMEOUT_MS,
-  });
-}
 
 async function ticksUsed(page: Page): Promise<number> {
   return Number(await page.getByTestId("ticks-used").textContent());
@@ -43,45 +37,6 @@ async function holdUntil(page: Page, key: string, ticks: number) {
     .poll(() => ticksUsed(page), { timeout: PHASE_TIMEOUT_MS })
     .toBeGreaterThanOrEqual(ticks);
   await page.keyboard.up(key);
-}
-
-/**
- * Makes the page believe that the canvas has the pointer lock. The real mouse
- * must not move after this, or the view turns.
- */
-async function fakeLock(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const canvas = document.querySelector("canvas");
-    Object.defineProperty(document, "pointerLockElement", {
-      configurable: true,
-      get: () => canvas,
-    });
-    document.dispatchEvent(new Event("pointerlockchange"));
-  });
-}
-
-/** Moves the mouse as if the canvas had the pointer lock. */
-async function moveMouse(page: Page, movementX: number, movementY = 0) {
-  await fakeLock(page);
-  await page.evaluate(
-    ([x, y]) => {
-      const event = new MouseEvent("mousemove", { bubbles: true });
-      Object.defineProperties(event, {
-        movementX: { value: x },
-        movementY: { value: y },
-      });
-      document.dispatchEvent(event);
-    },
-    [movementX, movementY],
-  );
-}
-
-async function waitForFrames(page: Page, count: number): Promise<void> {
-  await page.evaluate(async (frames) => {
-    for (let i = 0; i < frames; i++) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
-  }, count);
 }
 
 test("no input spends no time", async ({ page }) => {

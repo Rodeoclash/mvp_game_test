@@ -24,7 +24,7 @@ import {
   tickKind,
 } from "./planning";
 import {
-  type Body,
+  type Bodies,
   bodiesAt,
   eventsUntil,
   finalVelocities,
@@ -226,7 +226,7 @@ export class Session {
   }
 
   /** Every player. While planning, as they stood when the slice began. */
-  get bodies(): readonly Body[] {
+  get bodies(): Bodies {
     const watched = this.#watched;
     return watched
       ? bodiesAt(watched.snapshots, this.#clock)

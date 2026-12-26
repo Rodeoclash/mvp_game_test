@@ -21,6 +21,7 @@ defmodule FpsGameWeb.GameComponents do
   """
   attr :players_testid, :string, required: true, doc: "for the list of the other players"
   attr :enter_help, :string, required: true, doc: "what the Enter key does"
+  slot :status, doc: "more lines under the phase"
   slot :help, doc: "more keys, as pairs of dt and dd"
   slot :inner_block, doc: "panels that only this page has"
 
@@ -32,6 +33,7 @@ defmodule FpsGameWeb.GameComponents do
 
     <div class="sandbox-status">
       <div class="sandbox-phase" data-testid="phase">LOADING</div>
+      {render_slot(@status)}
       <div>Slice <span data-testid="slice-index"></span></div>
       <div>Position <span data-testid="ghost-position"></span></div>
       <div class="sandbox-zone" data-testid="zone">

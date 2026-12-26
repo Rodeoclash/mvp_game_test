@@ -1,4 +1,4 @@
-import { byTestId } from "./dom";
+import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
 import type { Session, ZoneRefusal } from "./session";
@@ -111,7 +111,7 @@ export class Hud {
 
     this.#updateZone(session);
     const { bodies, events } = session;
-    setText(this.#health, String(bodies[player].health));
+    setText(this.#health, String(bodies[player]?.health ?? ""));
     setText(this.#frags, String(slice.start.players[player].frags));
     setText(this.#bulletCount, String(session.tracers.length));
     this.#updateFeed(events);
@@ -181,36 +181,44 @@ export class Hud {
   }
 }
 
+export interface PlayerRowsOptions {
+  /** Given to every row. */
+  testId: string;
+  /** The names of all players by index. A new match has a new array. */
+  names(): readonly string[];
+  /** Something to add about a player, or an empty string. */
+  note?(player: number): string;
+}
+
 /** Lists every player but the user, with a bar for the health. */
 export class PlayerRows implements HudPart {
   readonly #list: HTMLElement;
-  readonly #testId: string;
-  readonly #nameOf: (player: number) => string;
+  readonly #options: PlayerRowsOptions;
+  #names: readonly string[] = [];
 
-  /** `testId` is given to every row. */
-  constructor(
-    list: HTMLElement,
-    testId: string,
-    nameOf: (player: number) => string,
-  ) {
+  constructor(list: HTMLElement, options: PlayerRowsOptions) {
     this.#list = list;
-    this.#testId = testId;
-    this.#nameOf = nameOf;
+    this.#options = options;
   }
 
   update({ bodies, player: user }: Session, constants: Constants): void {
-    if (this.#list.childElementCount !== bodies.length - 1) {
-      const players = [...bodies.keys()].filter((player) => player !== user);
+    const names = this.#options.names();
+    if (names !== this.#names) {
+      this.#names = names;
+      const players = [...names.keys()].filter((player) => player !== user);
       this.#list.replaceChildren(...players.map((player) => this.#row(player)));
     }
     for (const row of this.#list.children as HTMLCollectionOf<HTMLElement>) {
       const player = Number(row.dataset.player);
-      const { health, alive } = bodies[player];
-      const text = `${this.#nameOf(player)}: ${alive ? health : "dead"}`;
+      const body = bodies[player];
+      const status = body ? (body.alive ? body.health : "dead") : "unseen";
+      const note = this.#options.note?.(player);
+      const text = `${names[player]}: ${status}${note ? `, ${note}` : ""}`;
       if (row.textContent === text) continue;
       row.textContent = text;
-      row.dataset.health = String(health);
-      row.dataset.alive = String(alive);
+      const health = body?.health ?? 0;
+      row.dataset.health = body ? String(health) : "";
+      row.dataset.alive = body ? String(body.alive) : "";
       const share = `${(100 * health) / constants.player_health}%`;
       row.style.setProperty("--health", share);
     }
@@ -218,13 +226,9 @@ export class PlayerRows implements HudPart {
 
   #row(player: number): HTMLElement {
     const row = document.createElement("li");
-    row.dataset.testid = this.#testId;
+    row.dataset.testid = this.#options.testId;
     row.dataset.player = String(player);
     row.style.setProperty("--tint", tintOf(player));
     return row;
   }
-}
-
-function setText(element: HTMLElement, text: string): void {
-  if (element.textContent !== text) element.textContent = text;
 }

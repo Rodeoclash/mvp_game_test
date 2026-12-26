@@ -29,10 +29,11 @@ export function sessionOptions(
   };
 }
 
-/** The options to draw `session` with. */
+/** The options to draw `session` with. `names` are those of all players. */
 export function viewOptions(
   constants: Constants,
   session: Session,
+  names: readonly string[],
 ): ViewOptions {
   return {
     arenaScale: constants.arena_scale,
@@ -43,6 +44,6 @@ export function viewOptions(
     playerHealth: constants.player_health,
     ticksPerSlice: session.ticksPerSlice,
     player: session.player,
-    playerCount: session.bodies.length,
+    names,
   };
 }
