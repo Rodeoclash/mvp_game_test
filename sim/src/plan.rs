@@ -49,22 +49,40 @@ impl Frame {
     }
 }
 
-/// Checks that `bytes` is exactly one valid plan.
-pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
+/// Splits the encoded frames of the plan at the start of `bytes` from the bytes
+/// after it. The frames are not validated.
+pub fn split_first(bytes: &[u8]) -> Result<(&[[u8; FRAME_LEN]], &[u8]), SimError> {
     let (header, body) = bytes
         .split_first_chunk::<HEADER_LEN>()
         .ok_or(SimError::BadPlanEncoding)?;
-    let frame_count = u16::from_le_bytes(*header);
-    let (frames, rest) = body.as_chunks::<FRAME_LEN>();
-    if !rest.is_empty() || frames.len() != usize::from(frame_count) {
-        return Err(SimError::BadPlanEncoding);
-    }
-    if frame_count > config.ticks_per_slice {
+    let frames_len = FRAME_LEN * usize::from(u16::from_le_bytes(*header));
+    let (frames, rest) = body
+        .split_at_checked(frames_len)
+        .ok_or(SimError::BadPlanEncoding)?;
+    Ok((frames.as_chunks().0, rest))
+}
+
+/// Decodes and validates the frames of one plan.
+pub fn decode_frames(
+    frames: &[[u8; FRAME_LEN]],
+    config: &Config,
+) -> Result<impl Iterator<Item = Result<Frame, SimError>>, SimError> {
+    if frames.len() > usize::from(config.ticks_per_slice) {
         return Err(SimError::PlanTooLong);
     }
-    frames
+    let turn_cap = config.turn_cap;
+    Ok(frames
         .iter()
-        .try_for_each(|frame| Frame::decode(frame, config.turn_cap).map(drop))
+        .map(move |frame| Frame::decode(frame, turn_cap)))
+}
+
+/// Checks that `bytes` is exactly one valid plan.
+pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
+    let (frames, rest) = split_first(bytes)?;
+    if !rest.is_empty() {
+        return Err(SimError::BadPlanEncoding);
+    }
+    decode_frames(frames, config)?.try_for_each(|frame| frame.map(drop))
 }
 
 #[cfg(test)]

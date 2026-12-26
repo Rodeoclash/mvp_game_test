@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::mem::MaybeUninit;
 use std::{ptr, slice};
 
-use crate::Sim;
 use crate::error::SimError;
+use crate::{Resolved, Sim};
 
 const ABI_VERSION: u32 = 1;
 
@@ -88,17 +88,35 @@ pub unsafe extern "C" fn sim_validate_plan(plan_ptr: *const u8, plan_len: usize)
     status(with_sim(|sim| sim.validate_plan(plan)))
 }
 
+/// Plays one slice. Outputs, little-endian: `u64 hash`, `u32 state_len`, the
+/// encoded state, then the trace.
+///
 /// # Safety
 ///
 /// Each pointer must be valid for reads of its length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_resolve(
-    _state_ptr: *const u8,
-    _state_len: usize,
-    _plans_ptr: *const u8,
-    _plans_len: usize,
+    state_ptr: *const u8,
+    state_len: usize,
+    plans_ptr: *const u8,
+    plans_len: usize,
 ) -> u32 {
-    SimError::NotInitialised.code()
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, plans) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(plans_ptr, plans_len),
+        )
+    };
+    status(with_sim(|sim| sim.resolve(state, plans)).map(|resolved| {
+        let Resolved { state, trace, hash } = resolved;
+        let mut output = Vec::with_capacity(8 + 4 + state.len() + trace.len());
+        output.extend(hash.to_le_bytes());
+        output.extend((state.len() as u32).to_le_bytes());
+        output.extend(state);
+        output.extend(trace);
+        OUTPUT.set(output);
+    }))
 }
 
 #[unsafe(no_mangle)]
@@ -187,6 +205,35 @@ mod tests {
             assert_eq!(sim_initial_state(9), 6);
             assert_eq!(sim_initial_state(1), 0);
             assert_eq!(sim_out_len(), 7 + 25);
+        });
+    }
+
+    #[test]
+    fn resolve_outputs_hash_state_and_trace() {
+        with_fresh_instance(|| {
+            let resolve = |state: &[u8], plans: &[u8]| {
+                // SAFETY: both slices are readable.
+                unsafe { sim_resolve(state.as_ptr(), state.len(), plans.as_ptr(), plans.len()) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(2).unwrap();
+            // Player 0 moves forward for one tick, player 1 idles.
+            let plans = [1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+            assert_eq!(resolve(&state, &plans), 0);
+
+            let expected = sim.resolve(&state, &plans).unwrap();
+            let output = output();
+            let state_end = 12 + 7 + 25 * 2;
+            assert_eq!(output[..8], expected.hash.to_le_bytes());
+            assert_eq!(output[8..12], (7 + 25 * 2u32).to_le_bytes());
+            assert_eq!(output[12..state_end], expected.state);
+            assert_eq!(output[state_end..], expected.trace);
+            assert_eq!(expected.trace.len(), 3 + 21 * 2 * 60);
+            assert_eq!(expected.trace[..3], [2, 60, 0]);
+
+            assert_eq!(resolve(&state[1..], &plans), 4);
+            assert_eq!(resolve(&state, &plans[..9]), 5);
         });
     }
 

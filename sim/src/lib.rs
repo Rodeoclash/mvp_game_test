@@ -3,27 +3,29 @@
 
 pub mod abi;
 pub mod angle;
+mod cast;
 pub mod config;
 pub mod error;
 #[cfg(test)]
 mod fixtures;
 pub mod map;
+mod movement;
 pub mod plan;
+pub mod resolve;
 pub mod state;
-
-use rapier3d::prelude::ColliderSet;
 
 use crate::config::Config;
 pub use crate::error::SimError;
 use crate::map::{Map, Spawn};
+use crate::movement::Mover;
+pub use crate::resolve::Resolved;
 use crate::state::{Player, State};
 
 /// A match's constants and level, ready to simulate slices.
 pub struct Sim {
     config: Config,
     spawns: Vec<Spawn>,
-    #[expect(dead_code, reason = "read by movement, which does not exist yet")]
-    colliders: ColliderSet,
+    mover: Mover,
 }
 
 impl Sim {
@@ -31,7 +33,7 @@ impl Sim {
         let config = Config::parse(config_json)?;
         let map = Map::parse(map_json, config.arena_scale)?;
         Ok(Sim {
-            colliders: map.colliders()?,
+            mover: Mover::new(&config, map.colliders()?),
             spawns: map.spawns,
             config,
         })
@@ -65,6 +67,12 @@ impl Sim {
     /// Checks one player's encoded plan.
     pub fn validate_plan(&self, plan: &[u8]) -> Result<(), SimError> {
         plan::validate(plan, &self.config)
+    }
+
+    /// Plays one slice from an encoded `state`. `plans` holds every player's
+    /// encoded plan back to back, in player order.
+    pub fn resolve(&self, state: &[u8], plans: &[u8]) -> Result<Resolved, SimError> {
+        resolve::resolve(self, state, plans)
     }
 }
 
