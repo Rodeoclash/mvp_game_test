@@ -18,7 +18,7 @@ export const IDLE: Readonly<Controls> = {
 /** What a tick of the slice was spent on. */
 export type TickKind = "moving" | "turning" | "waiting" | "airborne";
 
-export type SegmentKind = TickKind | "unspent";
+export type SegmentKind = TickKind | "unspent" | "reserved";
 
 /** A run of ticks of the same kind. */
 export interface Segment {
@@ -68,9 +68,24 @@ export function tickKind(controls: Controls, grounded: boolean): TickKind {
   return controls.wait ? "waiting" : "turning";
 }
 
-/** The timeline of a slice of `ticksPerSlice` ticks, in order. */
+/** The radius of a zone after `steps` turns of the wheel, within its limits. */
+export function resizeRadius(
+  radius: number,
+  steps: number,
+  limits: { minRadius: number; maxRadius: number; resizeStep: number },
+): number {
+  const { minRadius, maxRadius, resizeStep } = limits;
+  const resized = radius + steps * resizeStep;
+  return Math.max(minRadius, Math.min(maxRadius, resized));
+}
+
+/**
+ * The timeline of a slice of `ticksPerSlice` ticks, in order. The last
+ * `reserved` of them belong to the zone.
+ */
 export function buildTimeline(
   kinds: readonly TickKind[],
+  reserved: number,
   ticksPerSlice: number,
 ): Segment[] {
   const segments: Segment[] = [];
@@ -79,7 +94,8 @@ export function buildTimeline(
     if (last?.kind === kind) last.ticks += 1;
     else segments.push({ kind, ticks: 1 });
   }
-  const unspent = ticksPerSlice - kinds.length;
+  const unspent = ticksPerSlice - reserved - kinds.length;
   if (unspent > 0) segments.push({ kind: "unspent", ticks: unspent });
+  if (reserved > 0) segments.push({ kind: "reserved", ticks: reserved });
   return segments;
 }

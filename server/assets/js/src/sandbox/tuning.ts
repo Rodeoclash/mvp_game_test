@@ -1,5 +1,6 @@
 import { SimError } from "../sim";
 import { byTestId } from "./dom";
+import { DUMMY_KINDS, type DummyKind, isDummyKind } from "./dummies";
 
 const STORAGE_KEY = "fps_game.sandbox.tuning";
 
@@ -11,40 +12,77 @@ export interface Tuning {
   presentation: {
     playback_speed: number;
     mouse_sensitivity_cdeg_per_px: number;
+    zone_resize_step_m: number;
   };
+  /** The kind of each player after the user. */
+  dummies: string[];
 }
 
-/** A presentation constant that cannot be used. `name` says which. */
-export class PresentationError extends Error {
-  constructor(key: string) {
-    super(`${key} is out of range`);
-    this.name = `bad_presentation: ${key}`;
+type ConstantGroup = "sim" | "presentation";
+
+// Constants that match nothing here end up in a group of their own.
+const SIM_SECTIONS: [string, RegExp][] = [
+  ["Time and level", /^(action_seconds|tick_rate|arena_scale)$/],
+  ["Movement", /^(turn|move|jump|gravity|step|max_slope)/],
+  ["Player and view", /^(player|eye|fov)/],
+  ["Zone", /^zone/],
+  ["Weapon", /^(spread|fire|bullet)/],
+];
+
+/** A setting of the sandbox that cannot be used. `name` says which. */
+export class TuningError extends Error {
+  constructor(name: string) {
+    super(name);
+    this.name = name;
   }
 }
 
 /** The simulation checks its own constants. Nothing else checks these. */
 export function checkPresentation(presentation: Tuning["presentation"]): void {
   for (const [key, value] of Object.entries(presentation)) {
-    if (!Number.isFinite(value) || value <= 0) throw new PresentationError(key);
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new TuningError(`bad_presentation: ${key}`);
+    }
   }
+}
+
+/** The dummies to play against. How many fit is up to the simulation. */
+export function parseDummies(kinds: readonly string[]): DummyKind[] {
+  return kinds.map((kind) => {
+    if (!isDummyKind(kind)) throw new TuningError(`bad_dummy: ${kind}`);
+    return kind;
+  });
+}
+
+/** Whether `error` says that a tuning was refused. */
+export function isRefusal(error: unknown): error is SimError | TuningError {
+  return error instanceof SimError || error instanceof TuningError;
 }
 
 /** The defaults with this browser's saved edits applied. */
 export function loadTuning(defaults: Tuning): Tuning {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved === null) return defaults;
-  const edits: Partial<Record<keyof Tuning, Constants>> = JSON.parse(saved);
-  return mapGroups(
-    defaults,
-    (group, key, value) => edits[group]?.[key] ?? value,
-  );
+  const edits: Partial<Record<ConstantGroup, Constants>> & {
+    dummies?: string[];
+  } = JSON.parse(saved);
+  return {
+    ...mapConstants(
+      defaults,
+      (group, key, value) => edits[group]?.[key] ?? value,
+    ),
+    dummies: edits.dummies ?? defaults.dummies,
+  };
 }
 
 // Saves only what differs, so that new server defaults still come through.
 function saveTuning(tuning: Tuning, defaults: Tuning): void {
+  const sameDummies = tuning.dummies.join() === defaults.dummies.join();
   const edits = {
     sim: changed(tuning.sim, defaults.sim),
     presentation: changed(tuning.presentation, defaults.presentation),
+    // Left out of the JSON if undefined.
+    dummies: sameDummies ? undefined : tuning.dummies,
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(edits));
 }
@@ -59,11 +97,11 @@ function changed(values: Constants, defaults: Constants): Constants {
   );
 }
 
-function mapGroups(
+function mapConstants(
   tuning: Tuning,
-  value: (group: keyof Tuning, key: string, value: number) => number,
-): Tuning {
-  const map = <T extends Constants>(group: keyof Tuning, constants: T) =>
+  value: (group: ConstantGroup, key: string, value: number) => number,
+): Pick<Tuning, ConstantGroup> {
+  const map = <T extends Constants>(group: ConstantGroup, constants: T) =>
     Object.fromEntries(
       Object.entries(constants).map(([key, old]) => [
         key,
@@ -101,14 +139,18 @@ export class TuningPanel {
 
     byTestId(root, "tuning-form").addEventListener("submit", (event) => {
       event.preventDefault();
-      this.#apply(
-        mapGroups(
+      this.#apply({
+        ...mapConstants(
           this.#current,
           (group, key) =>
             // An empty field becomes NaN, which is refused like any bad value.
-            this.#input(group, key).valueAsNumber,
+            this.#input(`${group}.${key}`).valueAsNumber,
         ),
-      );
+        dummies: this.#input("dummies")
+          .value.split(",")
+          .map((kind) => kind.trim())
+          .filter((kind) => kind !== ""),
+      });
     });
     byTestId(root, "tuning-reset").addEventListener("click", () => {
       this.#render(options.defaults);
@@ -137,9 +179,7 @@ export class TuningPanel {
     try {
       this.#options.apply(tuning);
     } catch (error) {
-      if (!(error instanceof SimError || error instanceof PresentationError)) {
-        throw error;
-      }
+      if (!isRefusal(error)) throw error;
       this.showStatus(error.name, true);
       return;
     }
@@ -158,31 +198,61 @@ export class TuningPanel {
     }
   }
 
-  #render(tuning: Tuning): void {
-    const groups = Object.entries(tuning).map(([group, constants]) => {
-      const fieldset = document.createElement("fieldset");
-      const legend = document.createElement("legend");
-      legend.textContent = group;
-      fieldset.append(legend);
-      for (const [key, value] of Object.entries<number>(constants)) {
-        const label = document.createElement("label");
-        const input = document.createElement("input");
-        input.type = "number";
-        input.step = "any";
-        input.name = `${group}.${key}`;
-        input.value = String(value);
-        label.append(key, input);
-        fieldset.append(label);
-      }
-      return fieldset;
-    });
-    this.#fields.replaceChildren(...groups);
+  #render({ sim, presentation, dummies }: Tuning): void {
+    const sections = new Map<string, HTMLElement[]>(
+      SIM_SECTIONS.map(([title]) => [title, []]),
+    );
+    for (const [key, value] of Object.entries(sim)) {
+      const section = SIM_SECTIONS.find(([, keys]) => keys.test(key));
+      const title = section?.[0] ?? "Other";
+      const fields = sections.get(title) ?? [];
+      fields.push(numberField("sim", key, value));
+      sections.set(title, fields);
+    }
+    const kinds = document.createElement("input");
+    kinds.type = "text";
+    kinds.name = "dummies";
+    kinds.value = dummies.join(", ");
+    kinds.title = `Any of: ${DUMMY_KINDS.join(", ")}`;
+    this.#fields.replaceChildren(
+      ...Array.from(sections, ([title, fields]) => fieldset(title, fields)),
+      fieldset(
+        "Presentation",
+        Object.entries(presentation).map(([key, value]) =>
+          numberField("presentation", key, value),
+        ),
+      ),
+      fieldset(`Dummies (${DUMMY_KINDS.join(", ")})`, [kinds]),
+    );
   }
 
-  #input(group: string, key: string): HTMLInputElement {
-    const selector = `input[name="${group}.${key}"]`;
+  #input(name: string): HTMLInputElement {
+    const selector = `input[name="${name}"]`;
     const input = this.#fields.querySelector<HTMLInputElement>(selector);
-    if (!input) throw new Error(`no field for ${group}.${key}`);
+    if (!input) throw new Error(`no field for ${name}`);
     return input;
   }
+}
+
+function fieldset(title: string, fields: HTMLElement[]): HTMLElement {
+  const element = document.createElement("fieldset");
+  const legend = document.createElement("legend");
+  legend.textContent = title;
+  element.append(legend, ...fields);
+  return element;
+}
+
+function numberField(
+  group: ConstantGroup,
+  key: string,
+  value: number,
+): HTMLElement {
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "number";
+  input.step = "any";
+  input.name = `${group}.${key}`;
+  input.value = String(value);
+  label.append(key, input);
+  return label;
 }

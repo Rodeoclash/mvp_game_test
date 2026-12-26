@@ -4,6 +4,9 @@
   --waiting: #f2b632;
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
+  --reserved: #ff6a3d;
+  --zone-live: #35ff7a;
+  --zone-dead: #ff6b61;
 
   position: fixed;
   inset: 0;
@@ -29,6 +32,8 @@
 .sandbox-status,
 .sandbox-help,
 .sandbox-hint,
+.sandbox-notice,
+.sandbox-combat,
 .sandbox-budget,
 .sandbox-panel,
 .sandbox-error {
@@ -41,6 +46,9 @@
 .sandbox-help,
 .sandbox-hint,
 .sandbox-crosshair,
+.sandbox-hit-marker,
+.sandbox-notice,
+.sandbox-combat,
 .sandbox-budget {
   pointer-events: none;
 }
@@ -65,6 +73,18 @@
 
 .sandbox[data-phase="replay"] .sandbox-phase {
   color: #6fd3ff;
+}
+
+.sandbox-zone strong {
+  text-transform: uppercase;
+}
+
+.sandbox-zone[data-zone="live"] {
+  color: var(--zone-live);
+}
+
+.sandbox-zone[data-zone="not live"] {
+  color: var(--zone-dead);
 }
 
 .sandbox-help {
@@ -97,6 +117,80 @@
   transform: translate(-50%, -50%);
 }
 
+/* Four strokes pointing at the crosshair. */
+.sandbox-hit-marker {
+  --stroke: #fff;
+
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  background:
+    linear-gradient(var(--stroke) 0 0) top / 4px 14px,
+    linear-gradient(var(--stroke) 0 0) bottom / 4px 14px,
+    linear-gradient(var(--stroke) 0 0) left / 14px 4px,
+    linear-gradient(var(--stroke) 0 0) right / 14px 4px;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 0 1px #000);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.sandbox-hit-marker[data-hit="kill"] {
+  --stroke: #ff2a2a;
+
+  width: 68px;
+  height: 68px;
+}
+
+.sandbox-notice {
+  top: 64%;
+  left: 50%;
+  padding: 6px 16px;
+  color: #ffd0a8;
+  font-weight: 700;
+  transform: translateX(-50%);
+}
+
+.sandbox-combat {
+  top: 16px;
+  right: 16px;
+  width: 220px;
+  padding: 12px 16px;
+}
+
+/* Both want the same corner. */
+.sandbox-panel:not([hidden]) ~ .sandbox-combat {
+  display: none;
+}
+
+.sandbox-score {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.sandbox-combat ul {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sandbox-combat li {
+  margin: 4px 0;
+  padding: 0 8px;
+  border-left: 8px solid var(--tint);
+  background:
+    linear-gradient(rgb(63 224 111 / 45%) 0 0) no-repeat left / var(--health)
+    100%,
+    rgb(255 255 255 / 10%);
+}
+
+.sandbox-events {
+  min-height: 1.4em;
+  white-space: pre-line;
+}
+
 .sandbox-hint {
   top: 58%;
   left: 50%;
@@ -126,6 +220,11 @@ body[data-pointer-locked] .sandbox-hint,
   font-size: 24px;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
+}
+
+.sandbox-readout small {
+  color: var(--reserved);
+  font-size: 16px;
 }
 
 .sandbox-timeline {
@@ -160,6 +259,14 @@ body[data-pointer-locked] .sandbox-hint,
 
 .sandbox [data-kind="unspent"] {
   background: var(--unspent);
+}
+
+.sandbox [data-kind="reserved"] {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--reserved) 0 8px,
+    #b8421d 8px 12px
+  );
 }
 
 .sandbox-playhead {
@@ -207,8 +314,13 @@ body[data-pointer-locked] .sandbox-hint,
   margin: 2px 0;
 }
 
-.sandbox-panel input {
+.sandbox-panel input[type="number"] {
   width: 90px;
+}
+
+.sandbox-panel input[type="text"] {
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .sandbox-panel output {

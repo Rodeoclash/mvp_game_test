@@ -3,6 +3,7 @@ import {
   buildTimeline,
   type Controls,
   IDLE,
+  resizeRadius,
   type TickKind,
   takeTurn,
   tickKind,
@@ -59,19 +60,28 @@ test.each<[TickKind, Partial<Controls>, boolean]>([
 });
 
 describe("buildTimeline", () => {
-  test("joins runs and ends with the unspent time", () => {
+  test("joins runs and ends with the unspent and the reserved time", () => {
     const kinds: TickKind[] = ["moving", "moving", "turning", "moving"];
-    expect(buildTimeline(kinds, 10)).toEqual([
+    expect(buildTimeline(kinds, 3, 10)).toEqual([
       { kind: "moving", ticks: 2 },
       { kind: "turning", ticks: 1 },
       { kind: "moving", ticks: 1 },
-      { kind: "unspent", ticks: 6 },
+      { kind: "unspent", ticks: 3 },
+      { kind: "reserved", ticks: 3 },
     ]);
   });
 
   test("a full slice has no unspent segment", () => {
-    expect(buildTimeline(["waiting", "waiting"], 2)).toEqual([
+    expect(buildTimeline(["waiting", "waiting"], 0, 2)).toEqual([
       { kind: "waiting", ticks: 2 },
     ]);
   });
+});
+
+test("the wheel resizes a zone in steps, up to its limits", () => {
+  const limits = { minRadius: 0.5, maxRadius: 4, resizeStep: 0.3 };
+  expect(resizeRadius(1, 1, limits)).toBeCloseTo(1.3);
+  expect(resizeRadius(1, -1, limits)).toBeCloseTo(0.7);
+  expect(resizeRadius(3.9, 1, limits)).toBe(4);
+  expect(resizeRadius(0.6, -1, limits)).toBe(0.5);
 });

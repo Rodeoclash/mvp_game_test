@@ -45,15 +45,26 @@ async function holdUntil(page: Page, key: string, ticks: number) {
   await page.keyboard.up(key);
 }
 
+/**
+ * Makes the page believe that the canvas has the pointer lock. The real mouse
+ * must not move after this, or the view turns.
+ */
+async function fakeLock(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const canvas = document.querySelector("canvas");
+    Object.defineProperty(document, "pointerLockElement", {
+      configurable: true,
+      get: () => canvas,
+    });
+    document.dispatchEvent(new Event("pointerlockchange"));
+  });
+}
+
 /** Moves the mouse as if the canvas had the pointer lock. */
 async function moveMouse(page: Page, movementX: number, movementY = 0) {
+  await fakeLock(page);
   await page.evaluate(
     ([x, y]) => {
-      const canvas = document.querySelector("canvas");
-      Object.defineProperty(document, "pointerLockElement", {
-        configurable: true,
-        get: () => canvas,
-      });
       const event = new MouseEvent("mousemove", { bubbles: true });
       Object.defineProperties(event, {
         movementX: { value: x },
@@ -201,9 +212,18 @@ test("the tuning panel applies, refuses and resets", async ({ page }) => {
   await field("presentation.playback_speed").fill("0");
   await page.getByTestId("tuning-apply").click();
   await expect(status).toHaveText("bad_presentation: playback_speed");
+  await field("presentation.playback_speed").fill("1");
+  const dummies = await field("dummies").inputValue();
+  await field("dummies").fill("still, ogre");
+  await page.getByTestId("tuning-apply").click();
+  await expect(status).toHaveText("bad_dummy: ogre");
+  // More than the map has spawns for.
+  await field("dummies").fill(Array(20).fill("still").join());
+  await page.getByTestId("tuning-apply").click();
+  await expect(status).toHaveText("bad_player_count");
   expect(await ticksUsed(page)).toBe(used);
 
-  await field("presentation.playback_speed").fill("1");
+  await field("dummies").fill(dummies);
   await field("sim.action_seconds").fill("0.5");
   await page.keyboard.press("Enter");
   await expect(status).toContainText("Applied");
@@ -240,4 +260,166 @@ test("screenshots", async ({ page, request }, testInfo) => {
   await page.keyboard.press("Backquote");
   await expect(page.getByTestId("tuning-panel")).toBeVisible();
   await shoot("tuning");
+});
+
+// Dummy 2 stands 14 m straight ahead of the user, whose eye is 0.7 m above the
+// middle of its body.
+const WATCHED = '[data-testid="dummy"][data-player="2"]';
+const DEGREES_DOWN_TO_DUMMY = 2.86;
+
+async function getTuning(page: Page) {
+  const response = await page.request.get("/api/sandbox");
+  return (await response.json()).tuning;
+}
+
+/** Starts over with some constants changed, as the tuning panel would. */
+async function retune(page: Page, edits: object): Promise<void> {
+  await page.evaluate((json) => {
+    localStorage.setItem("fps_game.sandbox.tuning", json);
+  }, JSON.stringify(edits));
+  await page.reload();
+  await expectPhase(page, "PLANNING");
+}
+
+async function look(page: Page, right: number, down: number): Promise<void> {
+  const { presentation } = await getTuning(page);
+  const pixelsPerDegree = 100 / presentation.mouse_sensitivity_cdeg_per_px;
+  await moveMouse(page, right * pixelsPerDegree, down * pixelsPerDegree);
+}
+
+/** Puts the smallest zone on dummy 2. */
+async function zoneDummy(page: Page): Promise<void> {
+  await page.mouse.move(640, 360);
+  await look(page, 0, DEGREES_DOWN_TO_DUMMY);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.getByTestId("zone-status")).toHaveText("live");
+}
+
+/** Turns the wheel, away from the user to grow the zone, until it is `radius`. */
+async function resizeTo(page: Page, radius: string, direction: "up" | "down") {
+  await expect(async () => {
+    const text = await page.getByTestId("zone-radius").textContent();
+    if (text !== radius) {
+      await page.mouse.wheel(0, direction === "up" ? -100 : 100);
+      await waitForFrames(page, 2);
+    }
+    await expect(page.getByTestId("zone-radius")).toHaveText(radius, {
+      timeout: 1,
+    });
+  }).toPass({ intervals: [50], timeout: PHASE_TIMEOUT_MS });
+}
+
+test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
+  await retune(page, { presentation: { playback_speed: 0.2 } });
+  const dummy = page.locator(WATCHED);
+  const health = async () => Number(await dummy.getAttribute("data-health"));
+  const fullHealth = await health();
+  await expect(page.getByTestId("frags")).toHaveText("0");
+  await zoneDummy(page);
+
+  for (let slice = 0; slice < 4; slice++) {
+    await page.keyboard.press("Enter");
+    await expectPhase(page, "ACTION");
+    await expect.poll(health).toBeLessThan(fullHealth);
+    await expect(page.getByTestId("events")).toContainText("hit dummy 2");
+    await expectPhase(page, "PLANNING");
+    if ((await page.getByTestId("frags").textContent()) === "1") break;
+    await page.keyboard.press("e");
+  }
+  await expect(page.getByTestId("frags")).toHaveText("1");
+  await expect(page.getByTestId("events")).toContainText("killed dummy 2");
+  await expect(dummy).toHaveAttribute("data-alive", "true");
+  expect(await health()).toBe(fullHealth);
+});
+
+test("a zone takes its time from the walk", async ({ page }) => {
+  await zoneDummy(page);
+  await resizeTo(page, "2.00 m", "up");
+  const reserved = Number(
+    await page.getByTestId("ticks-reserved").textContent(),
+  );
+  const usable = Number(await page.getByTestId("ticks-usable").textContent());
+  expect(reserved).toBeGreaterThan(0);
+  expect(usable + reserved).toBe(60);
+  await expect(page.getByTestId("timeline-segment").last()).toHaveAttribute(
+    "data-kind",
+    "reserved",
+  );
+
+  await holdUntil(page, "w", usable);
+  await page.keyboard.down("w");
+  await waitForFrames(page, 5);
+  await page.keyboard.up("w");
+  expect(await ticksUsed(page)).toBe(usable);
+
+  const notice = page.getByTestId("zone-notice");
+  await page.mouse.wheel(0, -100);
+  await expect(notice).toHaveText("Not enough time left for that zone");
+  await expect(page.getByTestId("zone-radius")).toHaveText("2.00 m");
+  await expect(notice).toBeHidden();
+  await resizeTo(page, "1.50 m", "down");
+  expect(await ticksUsed(page)).toBe(usable);
+});
+
+test("a zone is removed, used again and turned away from", async ({ page }) => {
+  await retune(page, { presentation: { playback_speed: 2 } });
+  const status = page.getByTestId("zone-status");
+  await zoneDummy(page);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await expect(status).toHaveText("none");
+
+  await page.mouse.down();
+  await page.mouse.up();
+  await resizeTo(page, "1.00 m", "up");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("slice-index")).toHaveText("1", {
+    timeout: PHASE_TIMEOUT_MS,
+  });
+  await expect(status).toHaveText("none");
+  await page.keyboard.press("e");
+  await expect(status).toHaveText("live");
+  await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
+
+  const { sim } = await getTuning(page);
+  await look(page, sim.fov_deg / 2 + 10, 0);
+  await expect(status).toHaveText("not live");
+  await page.keyboard.press("r");
+  await expect(status).toHaveText("live");
+});
+
+test("combat screenshots", async ({ page }, testInfo) => {
+  const shoot = (name: string) =>
+    page.screenshot({
+      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
+    });
+  const bullets = async () =>
+    Number(await page.getByTestId("bullet-count").textContent());
+
+  // Half a slice ends with bullets still in the air.
+  await retune(page, {
+    sim: { action_seconds: 0.5 },
+    presentation: { playback_speed: 0.05 },
+    dummies: ["jump", "still", "still", "strafe"],
+  });
+  await zoneDummy(page);
+  await resizeTo(page, "1.50 m", "up");
+  await waitForFrames(page, 5);
+  await shoot("zone");
+
+  await page.keyboard.press("Enter");
+  await expect(page.locator(WATCHED)).toHaveAttribute("data-health", "75", {
+    timeout: PHASE_TIMEOUT_MS,
+  });
+  await expect.poll(bullets).toBeGreaterThan(1);
+  await shoot("playback");
+
+  await expectPhase(page, "PLANNING");
+  const frozen = await bullets();
+  expect(frozen).toBeGreaterThan(0);
+  await look(page, 30, 0);
+  await waitForFrames(page, 30);
+  expect(await bullets()).toBe(frozen);
+  await shoot("frozen");
 });

@@ -1,18 +1,30 @@
 import { fetchOk } from "../http";
-import { loadSim, SimError } from "../sim";
+import { loadSim } from "../sim";
 import { byTestId } from "./dom";
 import { Hud } from "./hud";
 import { Keyboard } from "./input";
-import { Session } from "./session";
+import { Session, type ZoneRefusal } from "./session";
 import {
   checkPresentation,
   clearTuning,
+  isRefusal,
   loadTuning,
-  PresentationError,
+  parseDummies,
   type Tuning,
   TuningPanel,
 } from "./tuning";
 import { View } from "./view";
+
+// Trackpads send a stream of wheel events, a mouse one for each notch.
+const WHEEL_STEP_MS = 40;
+
+const LEFT_BUTTON = 0;
+const RIGHT_BUTTON = 2;
+
+interface Game {
+  session: Session;
+  tuning: Tuning;
+}
 
 interface SandboxResponse {
   wasm_path: string;
@@ -45,33 +57,53 @@ async function start(root: HTMLElement): Promise<void> {
   const hud = new Hud(root);
   const keyboard = new Keyboard();
 
-  // A failure leaves the running session and its constants untouched.
-  const begin = (current: Tuning) => {
-    checkPresentation(current.presentation);
-    sim.init(new TextEncoder().encode(JSON.stringify(current.sim)), map);
-    const session = new Session(sim, {
-      tickRate: current.sim.tick_rate,
-      playbackSpeed: current.presentation.playback_speed,
-    });
+  const initSim = (constants: Tuning["sim"]) =>
+    sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
+
+  // A failure leaves the game in `running` and its constants untouched.
+  const begin = (current: Tuning, running?: Game): Game => {
+    const { sim: constants, presentation } = current;
+    checkPresentation(presentation);
+    const dummies = parseDummies(current.dummies);
+    initSim(constants);
+    let session: Session;
+    try {
+      session = new Session(sim, {
+        tickRate: constants.tick_rate,
+        playbackSpeed: presentation.playback_speed,
+        zone: {
+          minRadius: constants.zone_min_radius,
+          maxRadius: constants.zone_max_radius,
+          resizeStep: presentation.zone_resize_step_m,
+        },
+        dummies,
+      });
+    } catch (error) {
+      // There can be more dummies than places for them.
+      if (running) initSim(running.tuning.sim);
+      throw error;
+    }
     view.load({
-      arenaScale: current.sim.arena_scale,
-      eyeHeight: current.sim.eye_height,
-      fov: current.sim.fov_deg,
+      arenaScale: constants.arena_scale,
+      eyeHeight: constants.eye_height,
+      fov: constants.fov_deg,
+      playerRadius: constants.player_radius,
+      playerHeight: constants.player_height,
+      playerHealth: constants.player_health,
       ticksPerSlice: session.ticksPerSlice,
+      playerCount: session.bodies.length,
     });
     return { session, tuning: current };
   };
 
   let current = loadTuning(tuning);
   let refused = "";
-  let game: ReturnType<typeof begin>;
+  let game: Game;
   try {
     game = begin(current);
   } catch (error) {
     // Saved edits can stop being valid when the simulation changes.
-    if (!(error instanceof SimError || error instanceof PresentationError)) {
-      throw error;
-    }
+    if (!isRefusal(error)) throw error;
     refused = `Dropped the saved values: ${error.name}`;
     clearTuning();
     current = tuning;
@@ -82,7 +114,7 @@ async function start(root: HTMLElement): Promise<void> {
     defaults: tuning,
     current,
     apply: (edited) => {
-      game = begin(edited);
+      game = begin(edited, game);
       keyboard.clear();
     },
   });
@@ -91,7 +123,7 @@ async function start(root: HTMLElement): Promise<void> {
     panel.showStatus(refused, true);
   }
 
-  listen(canvas, panel, keyboard, () => game);
+  listen(canvas, panel, keyboard, hud, () => game);
 
   let previousTime = performance.now();
   const onFrame = (time: number) => {
@@ -104,7 +136,8 @@ async function start(root: HTMLElement): Promise<void> {
       if (session.phase !== "planning") keyboard.clearTaps();
     }
     view.draw(session);
-    hud.update(session, game.tuning.sim.tick_rate);
+    const { tick_rate, player_health } = game.tuning.sim;
+    hud.update(session, tick_rate, player_health);
     requestAnimationFrame(onFrame);
   };
   requestAnimationFrame(onFrame);
@@ -114,10 +147,14 @@ function listen(
   canvas: HTMLCanvasElement,
   panel: TuningPanel,
   keyboard: Keyboard,
-  game: () => { session: Session; tuning: Tuning },
+  hud: Hud,
+  game: () => Game,
 ): void {
   let wasLocked = false;
   const isLocked = () => document.pointerLockElement === canvas;
+  const report = (refusal: ZoneRefusal | null) => {
+    if (refusal) hud.refuse(refusal);
+  };
 
   const togglePanel = () => {
     keyboard.clear();
@@ -150,6 +187,12 @@ function listen(
       return;
     }
     if (panel.isOpen) return;
+    // Leaves the held keys alone, as the mouse buttons do.
+    if (event.code === "KeyE") {
+      event.preventDefault();
+      if (!event.repeat) report(game().session.reuseZone());
+      return;
+    }
     const command = commands[event.code];
     if (command) {
       event.preventDefault();
@@ -169,6 +212,27 @@ function listen(
   canvas.addEventListener("click", () => {
     if (!isLocked()) lockPointer(canvas);
   });
+  // The press that takes the lock comes before it, so it places no zone.
+  canvas.addEventListener("mousedown", (event) => {
+    if (!isLocked()) return;
+    const { session } = game();
+    if (event.button === LEFT_BUTTON) report(session.placeZone());
+    else if (event.button === RIGHT_BUTTON) session.removeZone();
+  });
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  let lastWheelStep = Number.NEGATIVE_INFINITY;
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      if (!isLocked()) return;
+      event.preventDefault();
+      if (event.deltaY === 0) return;
+      if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
+      lastWheelStep = event.timeStamp;
+      report(game().session.resizeZone(event.deltaY < 0 ? 1 : -1));
+    },
+    { passive: false },
+  );
   document.addEventListener("pointerlockchange", () => {
     document.body.toggleAttribute("data-pointer-locked", isLocked());
   });

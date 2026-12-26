@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** the simulation core (movement, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a movement-only single-player sandbox (`/sandbox`: ghost walk, playback, tuning panel), the test suites, and the production image exist. The sandbox does not show zones or bullets yet. The other zone variants, trace filtering, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
+> **State of the repo:** the simulation core (movement, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a single-player sandbox (`/sandbox`: ghost walk, zone placement, combat against scripted dummies, playback, tuning panel), the test suites, and the production image exist. The other zone variants, trace filtering, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -56,7 +56,7 @@ server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, components
   assets/js/            TypeScript client, npm project: src/ and test/
-    src/sandbox/        Single-player sandbox: session, planning, view, HUD, tuning
+    src/sandbox/        Single-player sandbox: session, planning, dummies, view, HUD, tuning
   config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
   priv/sim_fixtures/    Test config and golden demos, shared by every test suite
   priv/static/maps/     Level data files

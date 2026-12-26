@@ -1,11 +1,16 @@
 <div class="sandbox" data-sandbox>
   <canvas class="sandbox-view" data-testid="view"></canvas>
   <div class="sandbox-crosshair"></div>
+  <div class="sandbox-hit-marker" data-testid="hit-marker" hidden></div>
 
   <div class="sandbox-status">
     <div class="sandbox-phase" data-testid="phase">LOADING</div>
     <div>Slice <span data-testid="slice-index"></span></div>
     <div>Position <span data-testid="ghost-position"></span></div>
+    <div class="sandbox-zone" data-testid="zone">
+      Zone <span data-testid="zone-radius"></span>
+      <strong data-testid="zone-status"></strong>
+    </div>
   </div>
 
   <dl class="sandbox-help">
@@ -17,8 +22,16 @@
     <dd>Jump</dd>
     <dt>F (hold)</dt>
     <dd>Wait</dd>
+    <dt>Left click</dt>
+    <dd>Place the zone, or move it</dd>
+    <dt>Wheel</dt>
+    <dd>Resize the zone</dd>
+    <dt>Right click</dt>
+    <dd>Remove the zone</dd>
+    <dt>E</dt>
+    <dd>Use the last slice's zone again</dd>
     <dt>R</dt>
-    <dd>Rewind and clear the plan</dd>
+    <dd>Rewind, but keep the zone</dd>
     <dt>Enter</dt>
     <dd>Commit the slice</dd>
     <dt>V</dt>
@@ -30,11 +43,14 @@
   </dl>
 
   <div class="sandbox-hint">Click to look around with the mouse</div>
+  <div class="sandbox-notice" data-testid="zone-notice" role="status" hidden></div>
 
   <div class="sandbox-budget">
     <div class="sandbox-budget-header">
       <div class="sandbox-readout">
-        <span data-testid="seconds-used"></span> / <span data-testid="seconds-per-slice"></span> s
+        <span data-testid="seconds-used"></span>
+        / <span data-testid="seconds-usable"></span>
+        s <small>+ <span data-testid="seconds-reserved"></span> s reserved</small>
       </div>
       <div class="sandbox-legend">
         <span><i data-kind="moving"></i>Moving</span>
@@ -42,9 +58,13 @@
         <span><i data-kind="waiting"></i>Waiting</span>
         <span><i data-kind="airborne"></i>Airborne</span>
         <span><i data-kind="unspent"></i>Unspent</span>
+        <span><i data-kind="reserved"></i>Zone</span>
       </div>
       <div>
-        <span data-testid="ticks-used"></span> / <span data-testid="ticks-per-slice"></span> ticks
+        <span data-testid="ticks-used"></span>
+        / <span data-testid="ticks-usable"></span>
+        ticks, <span data-testid="ticks-reserved"></span>
+        reserved of <span data-testid="ticks-per-slice"></span>
       </div>
     </div>
     <div class="sandbox-timeline">
@@ -62,6 +82,16 @@
       <div data-testid="tuning-fields"></div>
     </form>
   </aside>
+
+  <div class="sandbox-combat">
+    <div class="sandbox-score">
+      <span>Health <strong data-testid="health"></strong></span>
+      <span>Frags <strong data-testid="frags"></strong></span>
+      <span>Bullets <strong data-testid="bullet-count"></strong></span>
+    </div>
+    <ul data-testid="dummies"></ul>
+    <div class="sandbox-events" data-testid="events"></div>
+  </div>
 
   <p class="sandbox-error" data-testid="sandbox-error" role="alert" hidden></p>
 </div>

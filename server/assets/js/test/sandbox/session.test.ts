@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import { type Controls, IDLE } from "../../src/sandbox/planning";
-import { Session } from "../../src/sandbox/session";
+import { Session, type SessionOptions } from "../../src/sandbox/session";
 import { instantiateSim, type Sim } from "../../src/sim";
 import { decodeState, encodePlan, MAX_PITCH } from "../../src/wire";
 import { readPriv } from "../priv";
@@ -15,6 +15,14 @@ const WAIT: Controls = { ...IDLE, wait: true };
 
 // A power of two, so that adding up ticks is exact.
 const TICK_RATE = 64;
+const OPTIONS: SessionOptions = {
+  tickRate: TICK_RATE,
+  playbackSpeed: 0.5,
+  zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
+  dummies: [],
+};
+// Centidegrees down from the eye at spawn 0 to the body at spawn 2.
+const DOWN_TO_BODY = -286;
 
 let sim: Sim;
 let session: Session;
@@ -22,7 +30,7 @@ let session: Session;
 beforeEach(async () => {
   sim = await instantiateSim(wasm);
   sim.init(config, map);
-  session = new Session(sim, { tickRate: TICK_RATE, playbackSpeed: 0.5 });
+  session = new Session(sim, OPTIONS);
 });
 
 function plan(ticks: number, controls: Controls): void {
@@ -147,7 +155,7 @@ test("a cap beyond what a frame can hold does not overflow it", () => {
   const constants = JSON.parse(new TextDecoder().decode(config));
   constants.turn_rate_deg_per_s = 600 * constants.tick_rate;
   sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
-  session = new Session(sim, { tickRate: TICK_RATE, playbackSpeed: 1 });
+  session = new Session(sim, OPTIONS);
   session.turn(35_000, 0);
   plan(1, IDLE);
   expect(session.slice.path.at(-1)?.yaw).toBe(32_767);
@@ -249,4 +257,149 @@ test("a slice that starts in mid-air waits for the first input", () => {
   plan(1, { ...IDLE, wait: true });
   plan(3, IDLE);
   expect(session.slice.kinds).toEqual(Array(4).fill("airborne"));
+});
+
+/** Aims at the body of dummy 2, straight ahead, and zones it. */
+function watchDummy(): void {
+  session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
+  session.turn(0, DOWN_TO_BODY);
+  expect(session.placeZone()).toBeNull();
+}
+
+test("a new zone is the smallest, is live and takes no time", () => {
+  watchDummy();
+  // The ramp behind the dummy.
+  expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
+  expect(session.zone).toMatchObject({ radius: 0.5, live: true });
+  expect(session.slice.reserved).toBe(0);
+  expect(session.slice.kinds).toEqual([]);
+});
+
+test("there is no zone on the sky", () => {
+  session.turn(0, 6000);
+  plan(20, IDLE);
+  expect(session.placeZone()).toBe("no_surface");
+  expect(session.zone).toBeNull();
+  expect(session.resizeZone(1)).toBe("no_zone");
+});
+
+test("a zone takes the time that the simulation says from the plan", () => {
+  watchDummy();
+  expect(session.resizeZone(6)).toBeNull();
+  const reserved = sim.zoneReservedTicks(2);
+  expect(reserved).toBeGreaterThan(0);
+  expect(session.slice.reserved).toBe(reserved);
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60 - reserved);
+  session.turn(500, 0);
+  expect(session.pose.yaw).toBe(0);
+  session.commit();
+  expect(session.phase).toBe("action");
+});
+
+test("a zone cannot grow into time that is spent, but can shrink", () => {
+  watchDummy();
+  session.resizeZone(6);
+  plan(30, FORWARD);
+  const { zone } = session;
+  expect(session.resizeZone(8)).toBe("no_budget");
+  expect(session.zone).toEqual(zone);
+  expect(session.resizeZone(-2)).toBeNull();
+  expect(session.zone?.radius).toBe(1.5);
+  session.removeZone();
+  expect(session.zone).toBeNull();
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60);
+});
+
+test("a zone leaves room for the turn that is on screen", () => {
+  watchDummy();
+  plan(12, WAIT);
+  session.turn(100, 0);
+  // The largest zone leaves 12 ticks, and the turn needs a 13th.
+  expect(session.resizeZone(100)).toBe("no_budget");
+  expect(session.resizeZone(13)).toBeNull();
+  session.commit();
+  expect(session.slice.kinds).toHaveLength(13);
+});
+
+test("a zone is only live while its anchor is in view", () => {
+  watchDummy();
+  session.turn(4400, 0);
+  plan(20, IDLE);
+  expect(session.zone?.live).toBe(true);
+  session.turn(200, 0);
+  expect(session.zone?.live).toBe(false);
+  session.turn(-200, 0);
+  expect(session.zone?.live).toBe(true);
+});
+
+test("rewinding keeps the zone", () => {
+  watchDummy();
+  session.resizeZone(4);
+  plan(10, FORWARD);
+  const { reserved } = session.slice;
+  session.rewind();
+  expect(session.slice.kinds).toEqual([]);
+  expect(session.slice.reserved).toBe(reserved);
+  expect(session.zone).toMatchObject({ radius: 1.5, live: true });
+});
+
+test("the zone of the last slice can be used again if it is visible", () => {
+  watchDummy();
+  expect(session.reuseZone()).toBe("no_previous");
+  session.resizeZone(4);
+  const { zone } = session;
+  session.commit();
+  finishPlayback();
+  expect(session.zone).toBeNull();
+
+  session.turn(9000, 0);
+  plan(20, IDLE);
+  expect(session.reuseZone()).toBe("not_visible");
+  session.rewind();
+  plan(50, WAIT);
+  expect(session.reuseZone()).toBe("no_budget");
+  expect(session.zone).toBeNull();
+  session.rewind();
+  expect(session.reuseZone()).toBeNull();
+  expect(session.zone).toEqual(zone);
+});
+
+test("a zoned dummy is shot, dies and respawns", () => {
+  watchDummy();
+  const spawn = session.bodies[2].pose;
+  session.commit();
+  expect(session.bodies[2].health).toBe(100);
+  expect(session.zone?.live).toBe(true);
+  // 20 ticks in: one hit, and the later bullets still on their way.
+  session.update(40 / TICK_RATE, () => IDLE);
+  expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
+  expect(session.tracers.length).toBeGreaterThan(0);
+  expect(session.slice.start.players[0].frags).toBe(0);
+  session.update(60 / TICK_RATE, () => IDLE);
+  expect(session.bodies[2]).toMatchObject({ health: 0, alive: false });
+
+  finishPlayback();
+  expect(session.slice.start.players[0].frags).toBe(1);
+  expect(session.bodies[2]).toMatchObject({ health: 100, alive: true });
+  expect(session.bodies[2].pose).not.toEqual(spawn);
+  const kills = session.events.filter(
+    ({ event }) => event.kind === "hit" && event.killed,
+  );
+  expect(kills).toHaveLength(1);
+});
+
+test("while planning, dummies are frozen and show where they were going", () => {
+  session = new Session(sim, { ...OPTIONS, dummies: ["strafe"] });
+  const { pose } = session.bodies[1];
+  expect(session.velocities?.[1]).toEqual({ x: 0, y: 0, z: 0 });
+  plan(10, FORWARD);
+  expect(session.bodies[1].pose).toEqual(pose);
+  session.commit();
+  expect(session.velocities).toBeNull();
+  finishPlayback();
+  expect(session.bodies[1].pose.x).toBeCloseTo(pose.x - 7, 0);
+  // The test's clock runs at 64 ticks per second, the simulation at 60.
+  expect(session.velocities?.[1].x).toBeCloseTo((-7 * TICK_RATE) / 60, 1);
 });

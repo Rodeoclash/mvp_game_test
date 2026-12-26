@@ -25,8 +25,11 @@ import {
   WebGLRenderer,
 } from "three";
 import type { Pose } from "../wire";
+import { BodyModel, type BodyOptions } from "./bodies";
+import { Effects } from "./effects";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
-import type { Session } from "./session";
+import { PLAYER, type Session } from "./session";
+import { ZoneCone } from "./zone";
 
 const SKY_COLOR = 0xb9c7d6;
 const PATH_COLOR = 0xff4fa3;
@@ -35,15 +38,15 @@ const START_COLOR = 0x18c7ff;
 const PATH_LIFT = 0.04;
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 
-export interface ViewOptions {
+export interface ViewOptions extends BodyOptions {
   arenaScale: number;
-  eyeHeight: number;
   /** Horizontal field of view in degrees. */
   fov: number;
   ticksPerSlice: number;
+  playerCount: number;
 }
 
-/** Draws the level, the planned path and the start marker in first person. */
+/** Draws the session in first person. */
 export class View {
   readonly #renderer: WebGLRenderer;
   readonly #map: LevelMap;
@@ -52,6 +55,10 @@ export class View {
   readonly #camera = new PerspectiveCamera(60, 1, 0.05, 1000);
   readonly #path = new PathLine();
   readonly #marker = startMarker();
+  readonly #zone = new ZoneCone();
+  readonly #effects = new Effects();
+  // By player index, without the user, who is never seen.
+  readonly #bodies = new Map<number, BodyModel>();
   #options: ViewOptions | null = null;
   #level: Group | null = null;
 
@@ -69,11 +76,13 @@ export class View {
       this.#path.line,
       this.#path.dots,
       this.#marker,
+      this.#zone.group,
+      this.#effects.group,
     );
     window.addEventListener("resize", () => this.#resize());
   }
 
-  /** Rebuilds the level, for a new session. */
+  /** Rebuilds the level and the players, for a new session. */
   load(options: ViewOptions): void {
     if (this.#level) {
       this.#scene.remove(this.#level);
@@ -82,6 +91,17 @@ export class View {
     this.#options = options;
     this.#level = buildLevel(this.#map, options.arenaScale, this.#grid);
     this.#scene.add(this.#level);
+    for (const model of this.#bodies.values()) {
+      this.#scene.remove(model.group);
+      model.dispose();
+    }
+    this.#bodies.clear();
+    for (let player = 0; player < options.playerCount; player++) {
+      if (player === PLAYER) continue;
+      const model = new BodyModel(player, options);
+      this.#bodies.set(player, model);
+      this.#scene.add(model.group);
+    }
     this.#path.reserve(options.ticksPerSlice + 1);
     this.#resize();
   }
@@ -95,8 +115,15 @@ export class View {
       yaw * RADIANS_PER_CENTIDEGREE,
       0,
     );
+    this.#camera.updateMatrixWorld();
 
     const planning = session.phase === "planning";
+    const { bodies, velocities, tracers, events, zone } = session;
+    for (const [player, model] of this.#bodies) {
+      model.update(bodies[player], velocities?.[player] ?? null);
+    }
+    this.#zone.update(this.#camera.position, zone);
+    this.#effects.update(this.#camera, tracers, events, planning);
     this.#path.visible = planning;
     this.#marker.visible = planning;
     if (planning) {

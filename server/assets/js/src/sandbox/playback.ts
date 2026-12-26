@@ -1,7 +1,36 @@
-import type { Pose } from "../wire";
+import type {
+  Bullet,
+  Pose,
+  Tick,
+  TraceEvent,
+  TracePlayer,
+  Vec3,
+} from "../wire";
 
 const FULL_TURN = 36_000;
 const HALF_TURN = FULL_TURN / 2;
+
+/** A player as far as others can see it. */
+export type Body = Pick<TracePlayer, "pose" | "health" | "alive">;
+
+/** The world at one instant: the state a slice starts from, or a tick. */
+export interface Snapshot {
+  players: readonly Body[];
+  bullets: readonly Bullet[];
+}
+
+/** A bullet to draw. `heading` is where it flies, at no particular length. */
+export interface Tracer {
+  owner: number;
+  pos: Vec3;
+  heading: Vec3;
+}
+
+/** An event with the ticks that have passed since. */
+export interface PastEvent {
+  event: TraceEvent;
+  age: number;
+}
 
 /** The turn from one yaw to another, the short way round. */
 export function yawBetween(from: number, to: number): number {
@@ -16,9 +45,7 @@ export function wrapYaw(yaw: number): number {
 /** The pose a fraction `t` of the way between two ticks. */
 export function interpolate(from: Pose, to: Pose, t: number): Pose {
   return {
-    x: from.x + (to.x - from.x) * t,
-    y: from.y + (to.y - from.y) * t,
-    z: from.z + (to.z - from.z) * t,
+    ...mix(from, to, t),
     yaw: wrapYaw(from.yaw + yawBetween(from.yaw, to.yaw) * t),
     pitch: from.pitch + (to.pitch - from.pitch) * t,
     grounded: to.grounded,
@@ -33,4 +60,84 @@ export function poseAt(poses: readonly Pose[], tick: number): Pose {
   return index === last
     ? from
     : interpolate(from, poses[index + 1], tick - index);
+}
+
+/**
+ * Every player at a fractional tick before the last snapshot, where
+ * `snapshots[n]` is the world at tick `n`.
+ */
+export function bodiesAt(snapshots: readonly Snapshot[], tick: number): Body[] {
+  const index = Math.floor(tick);
+  const next = snapshots[index + 1].players;
+  return snapshots[index].players.map(({ pose, health, alive }, player) => ({
+    pose: interpolate(pose, next[player].pose, tick - index),
+    health,
+    alive,
+  }));
+}
+
+/**
+ * The bullets in flight at a fractional tick before the end. `ticks[n]` leads
+ * from `snapshots[n]` to `snapshots[n + 1]`.
+ */
+export function tracersAt(
+  snapshots: readonly Snapshot[],
+  ticks: readonly Tick[],
+  tick: number,
+): Tracer[] {
+  const index = Math.floor(tick);
+  const { bullets, events } = ticks[index];
+  return snapshots[index].bullets.flatMap(({ id, owner, pos }) => {
+    const next =
+      bullets.find((bullet) => bullet.id === id)?.pos ??
+      events.find((event) => event.bullet === id)?.point;
+    // One that leaves the level is just gone.
+    if (!next) return [];
+    return [
+      { owner, pos: mix(pos, next, tick - index), heading: sub(next, pos) },
+    ];
+  });
+}
+
+/** Everything that has happened by a fractional tick, oldest first. */
+export function eventsUntil(ticks: readonly Tick[], tick: number): PastEvent[] {
+  return ticks
+    .slice(0, Math.floor(tick))
+    .flatMap(({ events }, index) =>
+      events.map((event) => ({ event, age: tick - (index + 1) })),
+    );
+}
+
+/** Metres per second of every player in the last tick. The dead are at rest. */
+export function finalVelocities(
+  snapshots: readonly Snapshot[],
+  tickRate: number,
+): Vec3[] {
+  const [before, after] = snapshots.slice(-2);
+  return after.players.map(({ pose, alive }, player) => {
+    if (!alive) return { x: 0, y: 0, z: 0 };
+    const { x, y, z } = sub(pose, before.players[player].pose);
+    return { x: x * tickRate, y: y * tickRate, z: z * tickRate };
+  });
+}
+
+/** The hits among `events`, in words. Only the user shoots in the sandbox. */
+export function feedLines(events: readonly PastEvent[]): string[] {
+  return events.flatMap(({ event }) =>
+    event.kind === "hit"
+      ? [`${event.killed ? "killed" : "hit"} dummy ${event.victim}`]
+      : [],
+  );
+}
+
+function mix(from: Vec3, to: Vec3, t: number): Vec3 {
+  return {
+    x: from.x + (to.x - from.x) * t,
+    y: from.y + (to.y - from.y) * t,
+    z: from.z + (to.z - from.z) * t,
+  };
+}
+
+function sub(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
 }

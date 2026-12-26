@@ -66,8 +66,13 @@ config :fps_game, FpsGameWeb.SandboxController,
     # Speed of action-phase playback, 1.0 being real time
     playback_speed: 0.5,
     # Hundredths of a degree turned per pixel of mouse movement
-    mouse_sensitivity_cdeg_per_px: 10.0
-  ]
+    mouse_sensitivity_cdeg_per_px: 10.0,
+    # Metres that one step of the mouse wheel adds to the radius of a zone
+    zone_resize_step_m: 0.25
+  ],
+  # The players to shoot at, in spawn order after the user's. The kinds are in
+  # assets/js/src/sandbox/dummies.ts.
+  dummies: ~w(square still strafe jump)
 
 config :fps_game,
   generators: [timestamp_type: :utc_datetime]

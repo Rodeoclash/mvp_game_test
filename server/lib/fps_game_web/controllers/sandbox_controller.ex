@@ -10,17 +10,15 @@ defmodule FpsGameWeb.SandboxController do
 
   @spec show(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def show(conn, _params) do
-    presentation =
-      :fps_game
-      |> Application.fetch_env!(__MODULE__)
-      |> Keyword.fetch!(:presentation)
+    config = Application.fetch_env!(:fps_game, __MODULE__)
 
     json(conn, %{
       wasm_path: ~p"/sim/sim.wasm",
       map_path: ~p"/maps/arena01.json",
       tuning: %{
         sim: JSON.decode!(Sim.config_json()),
-        presentation: Map.new(presentation)
+        presentation: config |> Keyword.fetch!(:presentation) |> Map.new(),
+        dummies: Keyword.fetch!(config, :dummies)
       }
     })
   end
