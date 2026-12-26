@@ -19,6 +19,9 @@ defmodule FpsGameWeb.SandboxControllerTest do
       assert body["tuning"]["presentation"] |> Map.keys() |> Enum.sort() ==
                ~w(mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)
 
+      assert body["tuning"]["presentation"]["playback_speed"] ==
+               Application.fetch_env!(:fps_game, FpsGame.Rooms)[:playback_speed]
+
       assert [_ | _] = body["tuning"]["dummies"]
     end
 

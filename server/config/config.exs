@@ -17,6 +17,21 @@ config :esbuild,
     env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
   ]
 
+# Rooms, see SPEC.md section 8. Seconds are wall-clock time.
+config :fps_game, FpsGame.Rooms,
+  # Upper bound on the planning phase
+  planning_seconds: 10,
+  match_seconds: 600,
+  # The arena has a spawn point for each player
+  max_players: 6,
+  min_players: 2,
+  # Speed of action-phase playback, 1.0 being real time
+  playback_speed: 0.5,
+  # How long a room stays open with nobody connected
+  empty_room_ttl_seconds: 300,
+  # A file in priv/static/maps
+  map: "arena01"
+
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
 config :fps_game, FpsGame.Sim,
   constants: [
@@ -63,8 +78,6 @@ config :fps_game, FpsGameWeb.Endpoint,
 # How the client shows the game. None of these reach the simulation core.
 config :fps_game, FpsGameWeb.SandboxController,
   presentation: [
-    # Speed of action-phase playback, 1.0 being real time
-    playback_speed: 0.5,
     # Hundredths of a degree turned per pixel of mouse movement
     mouse_sensitivity_cdeg_per_px: 10.0,
     # Metres that one step of the mouse wheel adds to the radius of a zone

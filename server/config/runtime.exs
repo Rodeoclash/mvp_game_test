@@ -22,6 +22,11 @@ end
 
 config :fps_game, FpsGameWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+for {variable, key} <- [{"PLANNING_SECONDS", :planning_seconds}, {"MATCH_SECONDS", :match_seconds}],
+    value = System.get_env(variable) do
+  config :fps_game, FpsGame.Rooms, [{key, String.to_integer(value)}]
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :fps_game, FpsGameWeb.Endpoint,
