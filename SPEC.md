@@ -262,6 +262,14 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Demos are files on disk and there is no database.
 - The demo list is protected by a shared secret.
 - Simulation runs at 60 ticks per second of game time.
+- A match starts when every player in the lobby is Ready, with at least 2. Nobody can join a match in progress.
+- When a match ends, its room is back in the lobby under the same link, with everyone who is still connected.
+- The slice during which `MATCH_SECONDS` run out is still resolved and played back. The result comes after that.
+- A room closes 5 minutes after its last player has left, even in the middle of a match.
+- Planning ends early when all connected players are Ready. The planning timer starts after the playback.
+- A player whose tab is hidden is still in the match: their draft counts when the timer expires, and the others wait for them no longer than that. When they come back, they are in the current slice.
+- One browser is one player per room. A second tab takes over from the first.
+- There is no hidden information yet. Every client receives the whole world and the full trace, so sections 2.1 and 9.3 are the target there. Nobody receives another player's plan.
 - Players block each other and never push. Within a tick everyone moves against the others as they stood before it. If two living players then overlap, both give way: they lose their walk for that tick, then their jump if that is not enough, and at last stay where they were, without their vertical speed. So players who walk into each other stop less than a step apart, in mid-air they fall, and the result does not depend on player order.
 - The dead block nobody. Players can stand on each other.
 - The ghost walk is blocked by the other players where they stood when the slice began, so the action can go differently.

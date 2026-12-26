@@ -1,8 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
   expectPhase,
+  holdUntil,
+  look,
   moveMouse,
   PHASE_TIMEOUT_MS,
+  placeZone,
+  position,
+  ticksUsed,
   waitForFrames,
   watchProblems,
 } from "./helpers";
@@ -20,24 +25,6 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(() => {
   expect(problems).toEqual([]);
 });
-
-async function ticksUsed(page: Page): Promise<number> {
-  return Number(await page.getByTestId("ticks-used").textContent());
-}
-
-async function position(page: Page): Promise<number[]> {
-  const text = await page.getByTestId("ghost-position").textContent();
-  return (text ?? "").split(" ").map(Number);
-}
-
-/** Holds `key` until the plan has at least `ticks` ticks. */
-async function holdUntil(page: Page, key: string, ticks: number) {
-  await page.keyboard.down(key);
-  await expect
-    .poll(() => ticksUsed(page), { timeout: PHASE_TIMEOUT_MS })
-    .toBeGreaterThanOrEqual(ticks);
-  await page.keyboard.up(key);
-}
 
 test("no input spends no time", async ({ page }) => {
   await expect(page.locator("canvas")).toBeVisible();
@@ -236,19 +223,10 @@ async function retune(page: Page, edits: object): Promise<void> {
   await expectPhase(page, "PLANNING");
 }
 
-async function look(page: Page, right: number, down: number): Promise<void> {
-  const { presentation } = await getTuning(page);
-  const pixelsPerDegree = 100 / presentation.mouse_sensitivity_cdeg_per_px;
-  await moveMouse(page, right * pixelsPerDegree, down * pixelsPerDegree);
-}
-
 /** Puts the smallest zone on dummy 2. */
 async function zoneDummy(page: Page): Promise<void> {
-  await page.mouse.move(640, 360);
   await look(page, 0, DEGREES_DOWN_TO_DUMMY);
-  await page.mouse.down();
-  await page.mouse.up();
-  await expect(page.getByTestId("zone-status")).toHaveText("live");
+  await placeZone(page);
 }
 
 /** Turns the wheel, away from the user to grow the zone, until it is `radius`. */

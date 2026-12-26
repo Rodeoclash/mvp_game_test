@@ -1,4 +1,4 @@
-import { IDLE } from "../game/planning";
+import { type Controls, IDLE } from "../game/planning";
 import type { PastEvent } from "../game/playback";
 import { Session } from "../game/session";
 import {
@@ -71,6 +71,8 @@ export class RoomDriver {
   #scoresBefore: readonly Score[] = [];
   #status: Status = { ready: [], connected: [] };
   #schedule: Schedule = { planningStart: 0, planningEnd: 0, matchEnd: 0 };
+  // Until when the session has been brought up to date.
+  #updatedAt = 0;
 
   // Whether the user pressed Ready. The server hears it after the last draft.
   #isReady = false;
@@ -187,11 +189,17 @@ export class RoomDriver {
     this.#endMatch();
   }
 
-  /** Does what is due. To be called with every frame. */
-  update(): void {
+  /**
+   * Lets the time since the last call pass, and sends what is due. To be called
+   * with every frame, and now and then while there are none, as in a hidden tab.
+   * `poll` is called once per planning tick.
+   */
+  update(poll: () => Controls): void {
     if (!this.match) return;
     const { planningStart, planningEnd } = this.#schedule;
     const now = this.#options.now();
+    this.match.session.update((now - this.#updatedAt) / 1000, poll);
+    this.#updatedAt = now;
     if (now >= planningEnd) this.match.session.isLocked = true;
     if (!this.isOnline || now < planningStart) return;
     if (now < planningEnd) {
@@ -237,6 +245,8 @@ export class RoomDriver {
     this.#isReady = false;
     this.#isDirty = false;
     this.#draft += 1;
+    // The playback starts now, even if the last update was long ago.
+    this.#updatedAt = this.#options.now();
     this.#scoresBefore = before?.scores ?? slice.scores;
     const state = Uint8Array.fromBase64(slice.state_b64);
     if (!this.match) {

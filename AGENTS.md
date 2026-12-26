@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** the simulation core (movement, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a single-player sandbox (`/sandbox`: ghost walk, zone placement, combat against scripted dummies, playback, tuning panel), the test suites, and the production image exist. The other zone variants, trace filtering, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
+> **State of the repo:** the simulation core (movement, blocking, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a single-player sandbox (`/sandbox`), multiplayer rooms (`/r/<uuid>`: lobby, networked slice loop, scoreboard, reconnect), the test suites, and the production image exist. The other zone variants, trace filtering, the player model, and match demos do not: for now every client receives the full state and trace. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -30,19 +30,21 @@ sequenceDiagram
   Note over S: all Ready or PLANNING_SECONDS elapsed
   S->>W: config, map, seed, world state, all plans
   W-->>S: new world state, per-tick trace, state hash
-  S-->>C: trace filtered to what this player could see
+  S-->>C: trace filtered to what this player could see (target; unfiltered today)
   Note over C: Action: play trace at PLAYBACK_SPEED
-  S->>S: append slice (plans + hash) to demo
+  S->>S: append slice (plans + hash) to demo (target)
 ```
 
 Architectural rules that must hold:
 
 - **One binary.** The server and the browser load the same `.wasm` file. Never reimplement a game rule in Elixir or TypeScript; add it to the Rust core and call it.
 - **Determinism.** The core takes no wall-clock time and no host randomness. Fixed timestep (`TICK_RATE`). All randomness comes from one generator seeded per match. Trigonometry comes from `libm`, compiled into the module, not from the host. Iterate collections in a defined order.
-- **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan, and traces include an enemy only for ticks where it was in line of sight.
+- **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan. Traces are to include an enemy only for ticks where it was in line of sight; that filter belongs in `payload_for/2` in `server/lib/fps_game/rooms/room.ex`, which today returns everything. Room messages go to each player separately, never over PubSub, and the client looks players up by slot and tolerates missing ones, so that the filter can be added.
 - **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
 - **One wire contract.** The ABI, with the layout of every output, lives in `sim/src/abi.rs`, and the binary formats in `sim/src/plan.rs`, `sim/src/state.rs`, and `sim/src/trace.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`.
+- **One channel protocol.** The events of a room are documented in `server/lib/fps_game_web/channels/room_channel.ex` and `room_json.ex`, and their payloads in the types of `server/lib/fps_game/rooms.ex`. Change them together with `server/assets/js/src/room/channel.ts`.
+- **The server's clock counts.** A room's phases end on its own timers. The client follows them by the durations in each `slice` message, and keeps doing so without animation frames, as in a hidden tab. A player who does not press Ready delays the others until the planning timer fires, never longer.
 - **No database.** Rooms live in memory. Demos are files on disk.
 
 ## Key Directories
@@ -53,10 +55,12 @@ sim/                    Rust crate: the simulation core (builds to wasm32-unknow
   src/                  ABI, formats, movement, zones, combat, slice resolve
   tests/                Movement, combat, preview, property, golden demo, and WASM import tests
 server/                 Mix project (Phoenix)
-  lib/fps_game/         Domain contexts: sim (Wasmex wrapper), selfcheck
-  lib/fps_game_web/     Endpoint, router, controllers, components
+  lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
+  lib/fps_game_web/     Endpoint, router, controllers, channels, components
   assets/js/            TypeScript client, npm project: src/ and test/
-    src/sandbox/        Single-player sandbox: session, planning, dummies, view, HUD, tuning
+    src/game/           What every mode shares: session, planning, playback, input, view, HUD
+    src/room/           Multiplayer: channel, driver, lobby, room HUD
+    src/sandbox/        Single-player sandbox: driver, dummies, tuning
   config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
   priv/sim_fixtures/    Test config and golden demos, shared by every test suite
   priv/static/maps/     Level data files
@@ -74,6 +78,7 @@ Every command goes through `just`, which runs it in Docker. The host runs only `
 mise install            # install just
 just install            # build the dev images, fetch dependencies, build the WASM module
 just start              # run the Phoenix server on http://localhost:4000
+just start-lan          # the same, open to the local network
 just build              # rebuild the dev images, after a change under docker/
 just sim-build          # build the WASM module, copy it to server/priv/static/sim
 just sim-test           # simulation tests with coverage
@@ -81,6 +86,7 @@ just sim-bless          # rewrite the golden demos
 just server-test        # server tests with coverage
 just client-test        # TypeScript client tests
 just e2e                # Playwright against the production image
+just e2e room.spec --project=webkit   # with arguments for `playwright test`
 just test server/test/fps_game/sim_test.exs:42   # one server test file or one test
 just test-all           # sim-test, server-test, client-test, e2e
 just check              # every static check below
@@ -184,19 +190,23 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | `mise.toml` | Pinned `just` version |
 | `docker/sim.dev.Dockerfile`, `docker/server.dev.Dockerfile` | Pinned toolchains for development |
 | `docker-compose.yml` | Development containers |
-| `docker-compose.e2e.yml` | Production image plus Playwright, for `just e2e` |
+| `docker-compose.e2e.yml` | Production image, once with long and once with short room timers, plus Playwright, for `just e2e` |
 | `Dockerfile` | Production image, deployed by Coolify |
 | `README.md` | Quick start and Coolify settings |
 | `server/config/config.exs` | Defaults for all config keys, including the game constants |
-| `server/config/runtime.exs` | Environment-derived values (port, host, secret key base) |
+| `server/config/runtime.exs` | Environment-derived values (port, host, secret key base, room timers) |
 | `server/lib/fps_game/application.ex` | Supervision tree |
 | `server/lib/fps_game/sim.ex` | Elixir wrapper around the WASM module |
+| `server/lib/fps_game/rooms.ex` | API of the rooms, and the types of their messages |
+| `server/lib/fps_game/rooms/room.ex` | The process of one room: phases, timers, resolve |
+| `server/lib/fps_game_web/channels/room_channel.ex` | Channel protocol of a room |
 | `sim/src/lib.rs` | Rust API of the simulation core |
 | `sim/src/abi.rs` | WASM entry points of the simulation core |
 | `server/assets/js/src/app.ts` | Client entry point |
 | `server/assets/js/src/sim.ts` | Browser wrapper around the WASM module |
 | `server/assets/js/src/wire.ts` | Browser encoding of plans and decoding of states and traces |
-| `server/assets/js/src/sandbox/session.ts` | Planning and playback of the sandbox, without DOM or rendering |
+| `server/assets/js/src/game/session.ts` | Planning and playback of one user, without DOM, rendering, or resolving |
+| `server/assets/js/src/room/driver.ts` | The client's side of a match: follows the server, sends plans |
 | `server/priv/sim_fixtures/golden.json` | Golden demos; written only by `just sim-bless` |
 | `server/priv/static/maps/arena01.json` | The arena |
 | `server/priv/static/robots.txt` | Must disallow everything; rooms are found by link only |
@@ -223,7 +233,9 @@ After any change, run the suite for the area touched (`just sim-test`, `just ser
 | `just client-test` | Vitest | none |
 | `just e2e` | Playwright in Chromium, Firefox, and WebKit, against the production image | none |
 
-Firefox runs with a window, under `xvfb-run`, because it has no WebGL when headless without a GPU.
+Firefox runs with a window, under `xvfb-run`, because it has no WebGL when headless without a GPU. It draws nothing in a window that is covered, so its tests run one at a time, and `playwright/tests/players.ts` gives each player of a room test a browser and an X server of their own.
+
+Room tests use the `matchOf` and `lobbyOf` fixtures from `players.ts`. Their server never ends planning by itself in practice; `test.use({ isQuick: true })` picks the one with short timers, for tests about those.
 
 Rules:
 
@@ -233,7 +245,7 @@ Rules:
 - A test waits for every process it set to work before it ends.
 - Inject failures through function arguments or behaviour mocks, never by breaking the environment.
 - Do not hardcode values that must be unique (room ids, player ids); generate them.
-- Use `Phoenix.ChannelTest` for channel behaviour. The reference project has no channel tests to copy from.
+- Use `Phoenix.ChannelTest` for channel behaviour, through `server/test/support/channel_case.ex`.
 
 Determinism is the property most worth testing here:
 
@@ -241,4 +253,4 @@ Determinism is the property most worth testing here:
 - **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
 - **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position.
 - **Plan validation.** Property tests that plans exceeding the time budget or the turn-rate cap are rejected.
-- **Trace filtering.** An enemy never in line of sight never appears in a player's trace.
+- **Trace filtering**, once it exists. An enemy never in line of sight never appears in a player's trace.

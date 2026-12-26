@@ -20,6 +20,18 @@ install: build && sim-build
 start: sim-build
     docker compose up server
 
+# Run the Phoenix server for every device on the local network
+start-lan: sim-build
+    @echo
+    @echo "Anyone on this network can now reach the server, and play at"
+    @echo
+    @echo "    http://<address of this Mac>:4000"
+    @echo
+    @echo "The address is in System Settings > Network > Wi-Fi (or Ethernet) > Details > TCP/IP."
+    @echo "Let Docker accept incoming connections if macOS asks. 'just start' closes the port again."
+    @echo
+    BIND_ADDRESS=0.0.0.0 docker compose up server
+
 # Build the WASM module and copy it to server/priv/static/sim
 sim-build:
     {{ sim }} cargo build --release --locked --target wasm32-unknown-unknown
@@ -46,9 +58,9 @@ client-test: sim-build
 test file:
     {{ server }} mix test {{ quote(trim_start_match(file, "server/")) }}
 
-# Playwright against the production image
-e2e:
-    {{ e2e_compose }} up --build --abort-on-container-exit --exit-code-from playwright; \
+# Playwright against the production image, with any arguments for `playwright test`
+e2e *args:
+    PLAYWRIGHT_ARGS={{ quote(args) }} {{ e2e_compose }} up --build --abort-on-container-exit --exit-code-from playwright; \
     status=$?; \
     {{ e2e_compose }} down -v; \
     exit $status

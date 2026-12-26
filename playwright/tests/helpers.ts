@@ -3,11 +3,14 @@ import { expect, type Page } from "@playwright/test";
 // Software rendering is slow, and time in the sandbox slows down with it.
 export const PHASE_TIMEOUT_MS = 30_000;
 
-/** Collects everything that goes wrong in `page` from now on. */
-export function watchProblems(page: Page): string[] {
-  const problems: string[] = [];
+// Firefox reports it as an error when a page with a WebSocket is left.
+const LEFT_THE_PAGE = /was interrupted while the page was loading/;
+
+/** Adds everything that goes wrong in `page` from now on to `problems`. */
+export function watchProblems(page: Page, problems: string[] = []): string[] {
   page.on("console", (message) => {
-    if (message.type() === "error") problems.push(message.text());
+    if (message.type() !== "error") return;
+    if (!LEFT_THE_PAGE.test(message.text())) problems.push(message.text());
   });
   page.on("pageerror", (error) => problems.push(error.message));
   return problems;
@@ -20,10 +23,14 @@ export async function expectPhase(page: Page, phase: string): Promise<void> {
 }
 
 /**
- * Makes the page believe that the canvas has the pointer lock. The real mouse
- * must not move after this, or the view turns.
+ * Makes the page believe that the canvas, which the mouse is moved to, has the
+ * pointer lock. The real mouse must not move after this, or the view turns.
  */
 export async function fakeLock(page: Page): Promise<void> {
+  if (await page.evaluate(() => document.pointerLockElement !== null)) return;
+  await page.mouse.move(640, 360);
+  // The event for that can come late, and would count as a turn.
+  await waitForFrames(page, 2);
   await page.evaluate(() => {
     const canvas = document.querySelector("canvas");
     Object.defineProperty(document, "pointerLockElement", {
@@ -48,6 +55,44 @@ export async function moveMouse(page: Page, movementX: number, movementY = 0) {
     },
     [movementX, movementY],
   );
+}
+
+export async function ticksUsed(page: Page): Promise<number> {
+  return Number(await page.getByTestId("ticks-used").textContent());
+}
+
+export async function position(page: Page): Promise<number[]> {
+  const text = await page.getByTestId("ghost-position").textContent();
+  return (text ?? "").split(" ").map(Number);
+}
+
+/** Holds `key` until the plan has at least `ticks` ticks. */
+export async function holdUntil(page: Page, key: string, ticks: number) {
+  await page.keyboard.down(key);
+  await expect
+    .poll(() => ticksUsed(page), { timeout: PHASE_TIMEOUT_MS })
+    .toBeGreaterThanOrEqual(ticks);
+  await page.keyboard.up(key);
+}
+
+/** Turns the view, in degrees. */
+export async function look(
+  page: Page,
+  right: number,
+  down: number,
+): Promise<void> {
+  const response = await page.request.get("/api/room");
+  const { presentation } = await response.json();
+  const pixelsPerDegree = 100 / presentation.mouse_sensitivity_cdeg_per_px;
+  await moveMouse(page, right * pixelsPerDegree, down * pixelsPerDegree);
+}
+
+/** Puts the smallest zone under the crosshair. */
+export async function placeZone(page: Page): Promise<void> {
+  await fakeLock(page);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
 export async function waitForFrames(page: Page, count: number): Promise<void> {

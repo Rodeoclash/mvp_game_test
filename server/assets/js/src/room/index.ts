@@ -29,6 +29,10 @@ const SECTIONS = [
 
 type Section = (typeof SECTIONS)[number];
 
+// How often the match goes on without frames. A browser draws none in a hidden
+// tab or a covered window, and slows timers down to about one per second.
+const BACKGROUND_INTERVAL_MS = 100;
+
 const BAD_NAME = "That name does not work. Use 1 to 20 letters or digits.";
 const OTHER_TAB =
   "This room is open in another tab, which took over from here.";
@@ -185,13 +189,24 @@ function runMatches(
   });
   listenForScores(driver, roomHud);
 
+  let updatedHash: string | null = null;
+  const update = () => {
+    if (driver.hash !== updatedHash) {
+      // A key held down since the last slice must not spend time from the new
+      // one.
+      keyboard.clear();
+      updatedHash = driver.hash;
+    }
+    driver.update(() => keyboard.poll());
+    // A tap during playback is not meant for the plan that follows.
+    if (driver.match?.session.phase !== "planning") keyboard.clearTaps();
+  };
+  window.setInterval(update, BACKGROUND_INTERVAL_MS);
+
   let drawn: Session | null = null;
-  let drawnHash: string | null = null;
-  let previousTime = performance.now();
-  const onFrame = (time: number) => {
+  const onFrame = () => {
     requestAnimationFrame(onFrame);
-    const seconds = Math.max(0, time - previousTime) / 1000;
-    previousTime = time;
+    update();
     const { match } = driver;
     if (!match) {
       if (drawn) document.exitPointerLock();
@@ -203,16 +218,6 @@ function runMatches(
       view.load(viewOptions(constants, session, names));
       drawn = session;
     }
-    if (driver.hash !== drawnHash) {
-      // A key held down since the last slice must not spend time from the new
-      // one.
-      keyboard.clear();
-      drawnHash = driver.hash;
-    }
-    session.update(seconds, () => keyboard.poll());
-    // A tap during playback is not meant for the plan that follows.
-    if (session.phase !== "planning") keyboard.clearTaps();
-    driver.update();
     view.draw(session);
     hud.update(session, constants);
   };

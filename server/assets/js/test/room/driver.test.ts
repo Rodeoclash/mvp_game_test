@@ -160,8 +160,7 @@ function session(): Session {
 function run(ms: number, controls: Controls = IDLE): void {
   for (let passed = 0; passed < ms; passed += FRAME_MS) {
     now += FRAME_MS;
-    driver.match?.session.update(FRAME_MS / 1000, () => controls);
-    driver.update();
+    driver.update(() => controls);
   }
 }
 
@@ -364,6 +363,29 @@ test("a user who is back during playback joins it where it is", () => {
   channel.emit("slice", resolve(encodePlan([]), { playback_ms: 500 }));
   expect(session().phase).toBe("action");
   expect(session().playhead).toBeCloseTo(45);
+});
+
+test("a playback starts when it arrives, however late the next frame is", () => {
+  begin();
+  now += 10_000;
+  channel.emit("slice", resolve(encodePlan([])));
+  run(500);
+  expect(session().phase).toBe("action");
+  expect(session().playhead).toBeCloseTo(15);
+});
+
+test("a tab that was hidden for several slices is in the current one", () => {
+  begin();
+  for (let i = 0; i < 3; i++) {
+    now += 10_000;
+    channel.emit("slice", resolve(encodePlan([])));
+  }
+  now += PLAYBACK_MS + 3000;
+  run(FRAME_MS);
+  expect(session().phase).toBe("planning");
+  expect(session().slice).toMatchObject({ index: 3, kinds: [] });
+  expect(driver.isPlanning).toBe(true);
+  expect(driver.planningMsLeft).toBeLessThan(PLANNING_MS - 3000);
 });
 
 test("the last slice cannot be planned, and the result comes first", () => {

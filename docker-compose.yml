@@ -18,7 +18,8 @@ services:
     working_dir: /work/server
     command: mix phx.server
     ports:
-      - "127.0.0.1:4000:4000"
+      # `just start-lan` sets this to 0.0.0.0.
+      - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
     volumes:
       - .:/work
       - server-deps:/work/server/deps
