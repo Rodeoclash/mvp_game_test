@@ -3,13 +3,10 @@
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
-use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
-use rapier3d::prelude::{Capsule, ColliderSet, Pose, QueryFilter, QueryPipeline};
-use rapier3d::prelude::{RigidBodySet, Vector};
+use rapier3d::prelude::{Capsule, Pose, Vector};
 
-use crate::angle::{PITCH_RANGE, YAW_RANGE};
-use crate::cast::CapsuleCasts;
 use crate::config::{Config, SKIN};
+use crate::level::Level;
 use crate::plan::Frame;
 use crate::state::Player;
 
@@ -18,13 +15,8 @@ const MIN_STEP_WIDTH: f32 = 0.2;
 /// Upward travel lost to a collision before it counts as hitting a ceiling.
 const CEILING_TOLERANCE: f32 = 1e-4;
 
-/// Moves characters through a level that never changes.
+/// Moves characters through a level.
 pub struct Mover {
-    colliders: ColliderSet,
-    /// Leaves are collider indices, as `QueryPipeline` expects.
-    bvh: Bvh,
-    /// Always empty: queries need a body set, but level colliders have no body.
-    bodies: RigidBodySet,
     controller: KinematicCharacterController,
     /// The player's shape shrunk by `SKIN` on every side.
     capsule: Capsule,
@@ -37,20 +29,10 @@ pub struct Mover {
 }
 
 impl Mover {
-    pub fn new(config: &Config, colliders: ColliderSet) -> Mover {
-        let bvh = Bvh::from_iter(
-            BvhBuildStrategy::Binned,
-            colliders.iter().map(|(handle, collider)| {
-                let (index, _generation) = handle.into_raw_parts();
-                (index as usize, collider.compute_aabb())
-            }),
-        );
+    pub fn new(config: &Config) -> Mover {
         let max_slope = config.max_slope_deg * (PI / 180.0);
         let half_height = config.player_height / 2.0;
         Mover {
-            colliders,
-            bvh,
-            bodies: RigidBodySet::new(),
             controller: KinematicCharacterController {
                 up: Vector::Y,
                 offset: CharacterLength::Absolute(SKIN),
@@ -77,11 +59,9 @@ impl Mover {
         }
     }
 
-    /// Advances `player` by one tick of input.
-    pub fn step(&self, player: &mut Player, frame: Frame) {
-        player.yaw = (player.yaw + i32::from(frame.yaw_delta)).rem_euclid(YAW_RANGE.end() + 1);
-        player.pitch = (player.pitch + i32::from(frame.pitch_delta))
-            .clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end());
+    /// Advances `player` by one tick of input. Returns how far it moved.
+    pub fn step(&self, level: &Level, player: &mut Player, frame: Frame) -> Vector {
+        player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
 
         if player.grounded {
             player.vel_y = if frame.jump { self.jump_velocity } else { 0.0 };
@@ -94,7 +74,7 @@ impl Mover {
         let feet = Vector::from(player.pos);
         let movement = self.controller.move_shape(
             self.dt,
-            &self.level(),
+            &level.queries(),
             &self.capsule,
             &Pose::from_translation(feet + self.feet_to_center),
             desired,
@@ -109,16 +89,7 @@ impl Mover {
         if landed || hit_ceiling {
             player.vel_y = 0.0;
         }
-    }
-
-    fn level(&self) -> QueryPipeline<'_> {
-        QueryPipeline {
-            dispatcher: &CapsuleCasts,
-            bvh: &self.bvh,
-            bodies: &self.bodies,
-            colliders: &self.colliders,
-            filter: QueryFilter::default(),
-        }
+        movement.translation
     }
 }
 

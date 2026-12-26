@@ -10,8 +10,6 @@ export interface Tuning {
   sim: Constants;
   presentation: {
     playback_speed: number;
-    eye_height: number;
-    fov_deg: number;
     mouse_sensitivity_cdeg_per_px: number;
   };
 }
@@ -29,7 +27,6 @@ export function checkPresentation(presentation: Tuning["presentation"]): void {
   for (const [key, value] of Object.entries(presentation)) {
     if (!Number.isFinite(value) || value <= 0) throw new PresentationError(key);
   }
-  if (presentation.fov_deg >= 180) throw new PresentationError("fov_deg");
 }
 
 /** The defaults with this browser's saved edits applied. */

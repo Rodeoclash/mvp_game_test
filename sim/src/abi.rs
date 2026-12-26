@@ -10,9 +10,10 @@ use std::mem::MaybeUninit;
 use std::{ptr, slice};
 
 use crate::error::SimError;
+use crate::state::put_vector;
 use crate::{Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 2;
+const ABI_VERSION: u32 = 3;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -85,10 +86,46 @@ pub extern "C" fn sim_turn_cap() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
 }
 
+/// Outputs, as `u32`, how many ticks a zone of `radius` reserves.
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_zone_reserved_ticks(radius: f32) -> u32 {
+    status(
+        with_sim(|sim| sim.zone_reserved_ticks(radius))
+            .map(|ticks| OUTPUT.set(ticks.to_le_bytes().to_vec())),
+    )
+}
+
 /// Outputs the encoded state at match start.
 #[unsafe(no_mangle)]
-pub extern "C" fn sim_initial_state(player_count: u32) -> u32 {
-    status(with_sim(|sim| sim.initial_state(player_count)).map(|state| OUTPUT.set(state)))
+pub extern "C" fn sim_initial_state(player_count: u32, seed: u64) -> u32 {
+    status(with_sim(|sim| sim.initial_state(player_count, seed)).map(|state| OUTPUT.set(state)))
+}
+
+/// Outputs the point of the level under a player's crosshair as `3 x f32`, or
+/// nothing if there is none. The view is first turned by the given centidegrees.
+///
+/// # Safety
+///
+/// `state_ptr` must be valid for reads of `state_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_aim(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    yaw_delta: i32,
+    pitch_delta: i32,
+) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    status(
+        with_sim(|sim| sim.aim(state, player, yaw_delta, pitch_delta)).map(|point| {
+            let mut output = Vec::new();
+            if let Some(point) = point {
+                put_vector(&mut output, point);
+            }
+            OUTPUT.set(output);
+        }),
+    )
 }
 
 /// # Safety
@@ -133,7 +170,8 @@ pub unsafe extern "C" fn sim_resolve(
 }
 
 /// Advances one player by exactly the frames in its plan. Outputs,
-/// little-endian: `u32 state_len`, the encoded state, then that player's trace.
+/// little-endian: `u32 state_len`, the encoded state, `u8` 0 or 1 for whether the
+/// plan's zone is live in that state, then that player's trace.
 ///
 /// # Safety
 ///
@@ -155,10 +193,15 @@ pub unsafe extern "C" fn sim_preview(
     };
     status(
         with_sim(|sim| sim.preview(state, player, plan)).map(|preview| {
-            let Preview { state, trace } = preview;
-            let mut output = Vec::with_capacity(4 + state.len() + trace.len());
+            let Preview {
+                state,
+                trace,
+                zone_live,
+            } = preview;
+            let mut output = Vec::with_capacity(4 + state.len() + 1 + trace.len());
             output.extend((state.len() as u32).to_le_bytes());
             output.extend(state);
+            output.push(u8::from(zone_live));
             output.extend(trace);
             OUTPUT.set(output);
         }),
@@ -221,7 +264,10 @@ mod tests {
         with_fresh_instance(|| {
             let bytes = [0u8; 2];
             let (ptr, len) = (bytes.as_ptr(), bytes.len());
-            assert_eq!(sim_initial_state(1), 1);
+            assert_eq!(sim_initial_state(1, 0), 1);
+            assert_eq!(sim_zone_reserved_ticks(1.0), 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_aim(ptr, len, 0, 0, 0) }, 1);
             assert_eq!(validate_plan(&bytes), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_resolve(ptr, len, ptr, len) }, 1);
@@ -238,7 +284,7 @@ mod tests {
         with_fresh_instance(|| {
             assert_eq!(init(b"{}", MAP), 2);
             assert_eq!(init(CONFIG, b"{}"), 3);
-            assert_eq!(sim_initial_state(1), 1);
+            assert_eq!(sim_initial_state(1, 0), 1);
         });
     }
 
@@ -247,14 +293,15 @@ mod tests {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
             assert_eq!(sim_out_len(), 0);
-            assert_eq!(sim_initial_state(6), 0);
+            assert_eq!(sim_initial_state(6, u64::MAX), 0);
             let state = output();
-            let expected = Sim::new(CONFIG, MAP).unwrap().initial_state(6).unwrap();
+            let expected = Sim::new(CONFIG, MAP).unwrap().initial_state(6, u64::MAX);
+            let expected = expected.unwrap();
             assert_eq!(state, expected);
 
-            assert_eq!(sim_initial_state(9), 6);
-            assert_eq!(sim_initial_state(1), 0);
-            assert_eq!(sim_out_len(), 7 + 25);
+            assert_eq!(sim_initial_state(9, 0), 6);
+            assert_eq!(sim_initial_state(1, 0), 0);
+            assert_eq!(sim_out_len(), 23 + 35);
         });
     }
 
@@ -267,23 +314,23 @@ mod tests {
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
-            let state = sim.initial_state(2).unwrap();
+            let state = sim.initial_state(2, 0).unwrap();
             // Player 0 moves forward for one tick, player 1 idles.
-            let plans = [1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+            let plans = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(resolve(&state, &plans), 0);
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 7 + 25 * 2;
+            let state_end = 12 + 23 + 35 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (7 + 25 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (23 + 35 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
-            assert_eq!(expected.trace.len(), 3 + 21 * 2 * 60);
+            assert_eq!(expected.trace.len(), 3 + (25 * 2 + 8) * 60);
             assert_eq!(expected.trace[..3], [2, 60, 0]);
 
             assert_eq!(resolve(&state[1..], &plans), 4);
-            assert_eq!(resolve(&state, &plans[..9]), 5);
+            assert_eq!(resolve(&state, &plans[..11]), 5);
         });
     }
 
@@ -304,19 +351,20 @@ mod tests {
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
-            let state = sim.initial_state(2).unwrap();
-            let plan = [1, 0, 1, 0, 0, 0, 0, 0, 0];
+            let state = sim.initial_state(2, 0).unwrap();
+            let plan = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
             assert_eq!(preview(&state, 1, &plan), 0);
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 7 + 25 * 2;
-            assert_eq!(output[..4], (7 + 25 * 2u32).to_le_bytes());
+            let state_end = 4 + 23 + 35 * 2;
+            assert_eq!(output[..4], (23 + 35 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
-            assert_eq!(output[state_end..], expected.trace);
+            assert_eq!(output[state_end], 0);
+            assert_eq!(output[state_end + 1..], expected.trace);
 
             assert_eq!(preview(&state[1..], 1, &plan), 4);
-            assert_eq!(preview(&state, 1, &plan[..8]), 5);
+            assert_eq!(preview(&state, 1, &plan[..9]), 5);
             assert_eq!(preview(&state, 2, &plan), 11);
         });
     }
@@ -331,17 +379,55 @@ mod tests {
     }
 
     #[test]
+    fn zone_reservation_is_output_as_u32() {
+        with_fresh_instance(|| {
+            assert_eq!(init(CONFIG, MAP), 0);
+            assert_eq!(sim_zone_reserved_ticks(4.0), 0);
+            assert_eq!(output(), 48u32.to_le_bytes());
+            assert_eq!(sim_zone_reserved_ticks(4.5), 12);
+        });
+    }
+
+    #[test]
+    fn aim_outputs_a_point_or_nothing() {
+        with_fresh_instance(|| {
+            let aim = |state: &[u8], player, pitch_delta| {
+                // SAFETY: the slice is readable.
+                unsafe { sim_aim(state.as_ptr(), state.len(), player, 0, pitch_delta) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(1, 0).unwrap();
+            assert_eq!(aim(&state, 0, -4500), 0);
+            let point = sim.aim(&state, 0, 0, -4500).unwrap().unwrap();
+            assert_eq!(output(), point.map(f32::to_le_bytes).concat());
+            assert_eq!(aim(&state, 0, 8900), 0);
+            assert_eq!(sim_out_len(), 0);
+            assert_eq!(aim(&state, 1, 0), 11);
+            assert_eq!(aim(&state[1..], 0, 0), 4);
+        });
+    }
+
+    #[test]
     fn validate_plan_returns_the_plan_error_code() {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
-            let mut too_long = vec![61, 0];
-            too_long.resize(2 + 7 * 61, 0);
-            assert_eq!(validate_plan(&[0, 0]), 0);
-            assert_eq!(validate_plan(&[1, 0]), 5);
+            let mut too_long = vec![61, 0, 0];
+            too_long.resize(3 + 7 * 61, 0);
+            // A zone of radius 0, then one of the largest radius with 13 frames.
+            let mut bad_zone = vec![0, 0, 1];
+            bad_zone.resize(3 + 16, 0);
+            let mut over_budget = vec![13, 0, 1];
+            over_budget.resize(3 + 16 + 7 * 13, 0);
+            over_budget[15..19].copy_from_slice(&4f32.to_le_bytes());
+            assert_eq!(validate_plan(&[0, 0, 0]), 0);
+            assert_eq!(validate_plan(&[1, 0, 0]), 5);
             assert_eq!(validate_plan(&too_long), 7);
-            assert_eq!(validate_plan(&[1, 0, 2, 0, 0, 0, 0, 0, 0]), 8);
-            assert_eq!(validate_plan(&[1, 0, 0, 0, 2, 0, 0, 0, 0]), 9);
-            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 0xff, 0x7f, 0, 0]), 10);
+            assert_eq!(validate_plan(&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0]), 8);
+            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 2, 0, 0, 0, 0]), 9);
+            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0]), 10);
+            assert_eq!(validate_plan(&bad_zone), 12);
+            assert_eq!(validate_plan(&over_budget), 13);
         });
     }
 }

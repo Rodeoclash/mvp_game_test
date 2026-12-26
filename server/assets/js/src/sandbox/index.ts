@@ -55,8 +55,8 @@ async function start(root: HTMLElement): Promise<void> {
     });
     view.load({
       arenaScale: current.sim.arena_scale,
-      eyeHeight: current.presentation.eye_height,
-      fov: current.presentation.fov_deg,
+      eyeHeight: current.sim.eye_height,
+      fov: current.sim.fov_deg,
       ticksPerSlice: session.ticksPerSlice,
     });
     return { session, tuning: current };

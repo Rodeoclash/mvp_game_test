@@ -1,6 +1,7 @@
 // Mirrors sim/src/abi.rs and server/lib/fps_game/sim.ex. Change them together.
 
 import { fetchOk } from "./http";
+import { dataView, readVec3, type Turn, type Vec3 } from "./wire";
 
 const ERROR_NAMES: Record<number, string> = {
   1: "not_initialised",
@@ -14,6 +15,8 @@ const ERROR_NAMES: Record<number, string> = {
   9: "plan_bad_flags",
   10: "plan_turn_rate",
   11: "bad_player_index",
+  12: "plan_bad_zone",
+  13: "plan_over_budget",
 };
 
 const HASH_BYTES = 8;
@@ -32,7 +35,15 @@ interface SimExports {
   ): number;
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
-  sim_initial_state(playerCount: number): number;
+  sim_zone_reserved_ticks(radius: number): number;
+  sim_initial_state(playerCount: number, seed: bigint): number;
+  sim_aim(
+    statePtr: number,
+    stateLen: number,
+    player: number,
+    yawDelta: number,
+    pitchDelta: number,
+  ): number;
   sim_validate_plan(planPtr: number, planLen: number): number;
   sim_resolve(
     statePtr: number,
@@ -55,6 +66,8 @@ interface SimExports {
 export interface Preview {
   state: Uint8Array;
   trace: Uint8Array;
+  /** Whether the plan's zone is live in `state`. */
+  zoneLive: boolean;
 }
 
 /** The outcome of one slice. `hash` is 16 lowercase hex digits. */
@@ -116,10 +129,43 @@ export class Sim {
     return this.#exports.sim_turn_cap() >>> 0;
   }
 
-  /** The state at match start, with player `i` standing at spawn `i`. */
-  initialState(playerCount: number): Uint8Array {
-    check(this.#exports.sim_initial_state(playerCount));
+  /** Ticks that a zone of `radius` metres takes from the frames of its plan. */
+  zoneReservedTicks(radius: number): number {
+    check(this.#exports.sim_zone_reserved_ticks(radius));
+    return dataView(this.#outputView()).getUint32(0, true);
+  }
+
+  /**
+   * The state at match start, with player `i` standing at spawn `i`. All
+   * randomness of the match follows from `seed`, an unsigned 64-bit integer.
+   */
+  initialState(playerCount: number, seed: bigint): Uint8Array {
+    check(this.#exports.sim_initial_state(playerCount, seed));
     return this.#outputView().slice();
+  }
+
+  /**
+   * The point of the level under the crosshair of the player at index `player`,
+   * or `null` if there is none. The view is first turned by `turn`, as a frame
+   * would turn it, for a hand that is ahead of the state.
+   */
+  aim(
+    state: Uint8Array,
+    player: number,
+    turn: Turn = { yaw: 0, pitch: 0 },
+  ): Vec3 | null {
+    const ptr = this.#copyIn(state);
+    const code = this.#exports.sim_aim(
+      ptr,
+      state.length,
+      player,
+      turn.yaw,
+      turn.pitch,
+    );
+    this.#exports.sim_free(ptr, state.length);
+    check(code);
+    const output = this.#outputView();
+    return output.length === 0 ? null : readVec3(dataView(output), 0);
   }
 
   /** Throws a `SimError` if one player's encoded plan breaks a rule. */
@@ -152,18 +198,23 @@ export class Sim {
     check(code);
 
     const output = this.#outputView();
-    const hash = new DataView(output.buffer, output.byteOffset)
-      .getBigUint64(0, true)
-      .toString(16)
-      .padStart(16, "0");
-    return { ...copyStateAndTrace(output.subarray(HASH_BYTES)), hash };
+    const view = dataView(output);
+    const hash = view.getBigUint64(0, true).toString(16).padStart(16, "0");
+    const stateStart = HASH_BYTES + STATE_LEN_BYTES;
+    const stateEnd = stateStart + view.getUint32(HASH_BYTES, true);
+    return {
+      state: output.slice(stateStart, stateEnd),
+      trace: output.slice(stateEnd),
+      hash,
+    };
   }
 
   /**
    * Advances the player at index `player` by exactly the frames in `plan`,
-   * without ending the slice. Everyone else stays as they are. Previewing two
-   * plans in turn equals previewing their concatenation. Only the length of
-   * each plan is limited, not the total.
+   * without ending the slice. Everyone else stays as they are, and nobody
+   * fires. Previewing two plans in turn equals previewing their concatenation,
+   * if both name the same zone. Only the length of each plan is limited, not
+   * the total.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
     const statePtr = this.#copyIn(state);
@@ -178,7 +229,13 @@ export class Sim {
     this.#exports.sim_free(statePtr, state.length);
     this.#exports.sim_free(planPtr, plan.length);
     check(code);
-    return copyStateAndTrace(this.#outputView());
+    const output = this.#outputView();
+    const stateEnd = STATE_LEN_BYTES + dataView(output).getUint32(0, true);
+    return {
+      state: output.slice(STATE_LEN_BYTES, stateEnd),
+      zoneLive: output[stateEnd] === 1,
+      trace: output.slice(stateEnd + 1),
+    };
   }
 
   // WASM returns pointers as signed 32-bit integers.
@@ -211,16 +268,6 @@ export async function instantiateSim(bytes: BufferSource): Promise<Sim> {
 export async function loadSim(url: string): Promise<Sim> {
   const response = await fetchOk(url);
   return instantiateSim(await response.arrayBuffer());
-}
-
-// Reads `u32 state_len`, the state, then the trace.
-function copyStateAndTrace(output: Uint8Array): Preview {
-  const header = new DataView(output.buffer, output.byteOffset);
-  const stateEnd = STATE_LEN_BYTES + header.getUint32(0, true);
-  return {
-    state: output.slice(STATE_LEN_BYTES, stateEnd),
-    trace: output.slice(stateEnd),
-  };
 }
 
 function check(code: number): void {

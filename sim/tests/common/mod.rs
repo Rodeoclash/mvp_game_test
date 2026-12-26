@@ -3,9 +3,10 @@
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use fps_sim::Sim;
-use fps_sim::plan::Frame;
-use fps_sim::resolve::{TRACE_HEADER_LEN, TRACE_RECORD_LEN};
-use fps_sim::state::{Player, State};
+use fps_sim::plan::{Frame, Zone};
+use fps_sim::state::{ALIVE, GROUNDED, Player, State};
+use fps_sim::trace::{self, Event, EventKind, ZONE_LIVE};
+use serde_json::Value;
 
 const CONFIG: &[u8] = include_bytes!("../../../server/priv/sim_fixtures/config.json");
 const MAP: &[u8] = include_bytes!("../../../server/priv/static/maps/arena01.json");
@@ -34,20 +35,50 @@ pub fn sim() -> Sim {
     Sim::new(CONFIG, MAP).unwrap()
 }
 
+/// The simulation with some constants of the fixture config changed.
+pub fn sim_with(constants: &[(&str, f64)]) -> Sim {
+    let mut config: Value = serde_json::from_slice(CONFIG).unwrap();
+    for (key, value) in constants {
+        assert!(!config[key].is_null(), "unknown constant {key}");
+        // Integer constants refuse numbers written with a decimal point.
+        config[key] = if config[key].is_u64() {
+            (*value as u64).into()
+        } else {
+            (*value).into()
+        };
+    }
+    Sim::new(config.to_string().as_bytes(), MAP).unwrap()
+}
+
 /// One player's input for a slice, built frame by frame.
 #[derive(Clone, Debug, Default)]
-pub struct Plan(pub Vec<Frame>);
+pub struct Plan {
+    pub frames: Vec<Frame>,
+    pub zone: Option<Zone>,
+}
 
 impl Plan {
     /// Appends `ticks` copies of `frame`.
     pub fn hold(mut self, frame: Frame, ticks: usize) -> Plan {
-        self.0.extend(std::iter::repeat_n(frame, ticks));
+        self.frames.extend(std::iter::repeat_n(frame, ticks));
+        self
+    }
+
+    /// Sets the overwatch zone.
+    pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
+        self.zone = Some(Zone { anchor, radius });
         self
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = (self.0.len() as u16).to_le_bytes().to_vec();
-        for frame in &self.0 {
+        let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
+        bytes.push(u8::from(self.zone.is_some()));
+        if let Some(Zone { anchor, radius }) = self.zone {
+            for value in anchor.into_iter().chain([radius]) {
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+        for frame in &self.frames {
             bytes.extend([
                 frame.forward as u8,
                 frame.strafe as u8,
@@ -91,35 +122,112 @@ pub struct TracePoint {
     pub yaw: i32,
     pub pitch: i32,
     pub grounded: bool,
+    pub health: u32,
+    pub alive: bool,
+    pub zone_live: bool,
 }
 
-/// Decodes a trace into one list of points per tick, indexed by player.
-pub fn decode_trace(trace: &[u8]) -> Vec<Vec<TracePoint>> {
-    let (header, body) = trace.split_first_chunk::<TRACE_HEADER_LEN>().unwrap();
-    let [player_count, ticks0, ticks1] = *header;
-    let (records, rest) = body.as_chunks::<TRACE_RECORD_LEN>();
-    assert!(rest.is_empty());
-    let ticks: Vec<_> = records
-        .chunks_exact(usize::from(player_count))
-        .map(|tick| tick.iter().map(decode_point).collect())
-        .collect();
-    assert_eq!(
-        ticks.len(),
-        usize::from(u16::from_le_bytes([ticks0, ticks1]))
-    );
-    assert_eq!(records.len(), ticks.len() * usize::from(player_count));
-    ticks
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceBullet {
+    pub id: u32,
+    pub owner: u8,
+    pub pos: [f32; 3],
 }
 
-fn decode_point(record: &[u8; TRACE_RECORD_LEN]) -> TracePoint {
-    let (words, tail) = record.as_chunks::<4>();
-    assert!(tail[0] <= 1);
-    TracePoint {
-        pos: [0, 1, 2].map(|axis| f32::from_le_bytes(words[axis])),
-        yaw: i32::from_le_bytes(words[3]),
-        pitch: i32::from_le_bytes(words[4]),
-        grounded: tail[0] == 1,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub players: Vec<TracePoint>,
+    pub bullets: Vec<TraceBullet>,
+    pub events: Vec<Event>,
+}
+
+/// Takes values off the front of an encoded trace.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        let (value, rest) = self.0.split_first_chunk().unwrap();
+        self.0 = rest;
+        *value
     }
+
+    fn u8(&mut self) -> u8 {
+        self.bytes::<1>()[0]
+    }
+
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.bytes())
+    }
+
+    fn i32(&mut self) -> i32 {
+        i32::from_le_bytes(self.bytes())
+    }
+
+    fn vector(&mut self) -> [f32; 3] {
+        [(); 3].map(|()| f32::from_le_bytes(self.bytes()))
+    }
+
+    fn player(&mut self) -> TracePoint {
+        let (pos, yaw, pitch, health) = (self.vector(), self.i32(), self.i32(), self.u32());
+        let flags = self.u8();
+        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE), 0);
+        TracePoint {
+            pos,
+            yaw,
+            pitch,
+            grounded: flags & GROUNDED != 0,
+            health,
+            alive: flags & ALIVE != 0,
+            zone_live: flags & ZONE_LIVE != 0,
+        }
+    }
+
+    fn bullet(&mut self) -> TraceBullet {
+        TraceBullet {
+            id: self.u32(),
+            owner: self.u8(),
+            pos: self.vector(),
+        }
+    }
+
+    fn event(&mut self) -> Event {
+        let kind = self.u8();
+        Event {
+            bullet: self.u32(),
+            owner: self.u8(),
+            point: self.vector(),
+            kind: match kind {
+                trace::SHOT => EventKind::Shot {
+                    direction: self.vector(),
+                },
+                trace::HIT => EventKind::Hit {
+                    victim: self.u8(),
+                    killed: match self.u8() {
+                        0 => false,
+                        1 => true,
+                        other => panic!("killed is {other}"),
+                    },
+                },
+                trace::IMPACT => EventKind::Impact,
+                other => panic!("unknown event {other}"),
+            },
+        }
+    }
+}
+
+pub fn decode_trace(trace: &[u8]) -> Vec<Tick> {
+    let mut reader = Reader(trace);
+    let player_count = reader.u8();
+    let tick_count = u16::from_le_bytes(reader.bytes());
+    let ticks = (0..tick_count)
+        .map(|_| Tick {
+            players: (0..player_count).map(|_| reader.player()).collect(),
+            bullets: (0..reader.u32()).map(|_| reader.bullet()).collect(),
+            events: (0..reader.u32()).map(|_| reader.event()).collect(),
+        })
+        .collect();
+    assert!(reader.0.is_empty());
+    ticks
 }
 
 /// One player's path through consecutive slices.
@@ -141,7 +249,7 @@ impl Run {
 /// Plays one plan per slice for the player at `spawn`, everyone else idle.
 pub fn run(spawn: usize, slices: &[Plan]) -> Run {
     let sim = sim();
-    let mut state = sim.initial_state(spawn as u32 + 1).unwrap();
+    let mut state = sim.initial_state(spawn as u32 + 1, 0).unwrap();
     let mut trace = Vec::new();
     for plan in slices {
         let mut plans = vec![idle(); spawn + 1];
@@ -150,7 +258,7 @@ pub fn run(spawn: usize, slices: &[Plan]) -> Run {
         trace.extend(
             decode_trace(&resolved.trace)
                 .iter()
-                .map(|players| players[spawn]),
+                .map(|tick| tick.players[spawn]),
         );
         state = resolved.state;
     }
@@ -163,23 +271,33 @@ pub fn run(spawn: usize, slices: &[Plan]) -> Run {
 /// A match recorded in `golden.json`.
 pub struct Scenario {
     pub name: &'static str,
+    pub seed: u64,
     /// Per slice, one plan per player.
     pub slices: Vec<Vec<Plan>>,
 }
 
-pub fn scenarios() -> [Scenario; 3] {
+pub fn scenarios() -> [Scenario; 4] {
     [
         Scenario {
             name: "solo_walk_turn_jump",
+            seed: 0,
             slices: solo_walk_turn_jump(),
         },
         Scenario {
             name: "ramp_and_step",
+            seed: 0,
             slices: ramp_and_step(),
         },
         Scenario {
             name: "six_players_mixed",
+            seed: 0,
             slices: six_players_mixed(),
+        },
+        Scenario {
+            name: "combat",
+            // Above 2^53, where a host that reads it as a double would lose bits.
+            seed: 0xfedc_ba98_7654_3211,
+            slices: combat(),
         },
     ]
 }
@@ -221,8 +339,45 @@ fn ramp_and_step() -> Vec<Vec<Plan>> {
 
 fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
-    let mut plan = || Plan((0..TICKS).map(|_| random.frame()).collect());
+    let mut plan = || Plan {
+        frames: (0..TICKS).map(|_| random.frame()).collect(),
+        zone: None,
+    };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
+}
+
+/// Players 0 and 1 kill players 2 and 3 along the side walls. Those respawn at
+/// the ends of the middle aisle, 34 m apart, and fight there across slices.
+fn combat() -> Vec<Vec<Plan>> {
+    let strafe_left = Frame { strafe: -1, ..IDLE };
+    let north = [0.0, 0.9, -16.0];
+    let south = [0.0, 0.9, 18.0];
+    vec![
+        vec![
+            idle().watch([-16.0, 0.9, 2.0], 1.0),
+            forward(20).watch([16.0, 0.9, 2.0], 2.5),
+            idle(),
+            turn_left(15),
+        ],
+        vec![
+            idle(),
+            turn_left(15),
+            idle().watch(south, 3.0),
+            idle().hold(RIGHT, 20).watch(north, 1.5),
+        ],
+        vec![
+            forward(60),
+            forward(20),
+            idle().watch(south, 4.0),
+            idle().hold(strafe_left, 20).watch(north, 1.5),
+        ],
+        vec![
+            idle(),
+            idle().hold(JUMP, 1),
+            forward(10).watch(south, 3.0),
+            idle().watch(north, 1.5),
+        ],
+    ]
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no

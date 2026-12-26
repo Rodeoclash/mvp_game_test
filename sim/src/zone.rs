@@ -1,0 +1,140 @@
+//! What a player sees: the view, the overwatch zone and the crosshair.
+
+use std::f32::consts::PI;
+
+use rapier3d::prelude::Vector;
+
+use crate::config::Config;
+use crate::level::Level;
+use crate::plan::Zone;
+use crate::state::Player;
+
+/// How far in front of a zone's anchor geometry may lie without blocking it, in
+/// metres. Anchors sit on surfaces, give or take rounding.
+const ANCHOR_TOLERANCE: f32 = 0.01;
+
+pub fn eye(player: &Player, config: &Config) -> Vector {
+    Vector::from(player.pos) + Vector::new(0.0, config.eye_height, 0.0)
+}
+
+/// Unit vector along the centre of the view.
+fn view_direction(player: &Player) -> Vector {
+    const RADIANS: f32 = PI / 18000.0;
+    let (yaw, pitch) = (player.yaw as f32 * RADIANS, player.pitch as f32 * RADIANS);
+    let level = libm::cosf(pitch);
+    Vector::new(
+        -libm::sinf(yaw) * level,
+        libm::sinf(pitch),
+        -libm::cosf(yaw) * level,
+    )
+}
+
+/// The point of the level under the player's crosshair.
+pub fn aim(player: &Player, config: &Config, level: &Level) -> Option<Vector> {
+    let (eye, view) = (eye(player, config), view_direction(player));
+    let distance = level.cast_ray(eye, view, f32::MAX)?;
+    Some(eye + view * distance)
+}
+
+/// The cone of a live zone, from the eye to the circle around the anchor.
+#[derive(Clone, Copy, Debug)]
+pub struct Cone {
+    pub eye: Vector,
+    /// Unit vector from the eye to the anchor.
+    pub axis: Vector,
+    /// From the eye to the anchor.
+    pub length: f32,
+    /// Around the anchor.
+    pub radius: f32,
+    /// Angle between the centre of the view and the axis, in radians.
+    pub off_centre: f32,
+}
+
+impl Cone {
+    /// The cone of the player's zone if it is live: the player is alive, the
+    /// anchor is in view and no geometry hides it. The view is taken as a circle
+    /// of `fov_deg` across, whatever the shape of the screen.
+    pub fn live(player: &Player, zone: &Zone, config: &Config, level: &Level) -> Option<Cone> {
+        if !player.is_alive() {
+            return None;
+        }
+        let eye = eye(player, config);
+        let offset = Vector::from(zone.anchor) - eye;
+        let axis = offset.try_normalize()?;
+        let length = offset.length();
+        let view = view_direction(player);
+        // Unlike the arc cosine, this is precise for small angles.
+        let off_centre = libm::atan2f(view.cross(axis).length(), view.dot(axis));
+        let in_view = off_centre <= config.half_fov();
+        let blocked = || {
+            level
+                .cast_ray(eye, axis, length)
+                .is_some_and(|distance| distance < length - ANCHOR_TOLERANCE)
+        };
+        (in_view && !blocked()).then_some(Cone {
+            eye,
+            axis,
+            length,
+            radius: zone.radius,
+            off_centre,
+        })
+    }
+
+    /// Whether `point` is inside the cone, which goes on past the anchor for the
+    /// length of the radius.
+    pub fn contains(&self, point: Vector) -> bool {
+        let offset = point - self.eye;
+        let along = offset.dot(self.axis);
+        let across = (offset - self.axis * along).length();
+        along > 0.0
+            && along <= self.length + self.radius
+            && across * self.length <= along * self.radius
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Down the negative z axis to an anchor 10 m away, 2 m in radius there.
+    const CONE: Cone = Cone {
+        eye: Vector::new(1.0, 1.6, 5.0),
+        axis: Vector::new(0.0, 0.0, -1.0),
+        length: 10.0,
+        radius: 2.0,
+        off_centre: 0.0,
+    };
+
+    #[test]
+    fn cone_widens_from_the_eye() {
+        // Half the way there, the cone is half as wide: 1 m.
+        for (across, distance, inside) in [
+            (1.99, 10.0, true),
+            (2.01, 10.0, false),
+            (0.99, 5.0, true),
+            (1.01, 5.0, false),
+            (0.0, 0.1, true),
+            (0.0, -0.1, false),
+            (0.0, -10.0, false),
+        ] {
+            let sideways = CONE.eye + Vector::new(across, 0.0, -distance);
+            let upwards = CONE.eye + Vector::new(0.0, across, -distance);
+            assert_eq!(CONE.contains(sideways), inside, "{across} at {distance}");
+            assert_eq!(CONE.contains(upwards), inside, "{across} at {distance}");
+        }
+    }
+
+    #[test]
+    fn cone_ends_one_radius_past_the_anchor() {
+        for (across, distance, inside) in [
+            (0.0, 11.99, true),
+            (0.0, 12.01, false),
+            // 2 / 10 * 11.5 = 2.3 m wide there.
+            (2.29, 11.5, true),
+            (2.31, 11.5, false),
+        ] {
+            let point = CONE.eye + Vector::new(across, 0.0, -distance);
+            assert_eq!(CONE.contains(point), inside, "{across} at {distance}");
+        }
+    }
+}

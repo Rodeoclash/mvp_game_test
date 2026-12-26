@@ -20,7 +20,9 @@ defmodule FpsGame.Sim do
     8 => :plan_bad_move,
     9 => :plan_bad_flags,
     10 => :plan_turn_rate,
-    11 => :bad_player_index
+    11 => :bad_player_index,
+    12 => :plan_bad_zone,
+    13 => :plan_over_budget
   }
 
   @enforce_keys [:pid, :store, :memory]
@@ -44,12 +46,23 @@ defmodule FpsGame.Sim do
           | :plan_bad_flags
           | :plan_turn_rate
           | :bad_player_index
+          | :plan_bad_zone
+          | :plan_over_budget
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
 
-  @typedoc "The outcome of a preview. `trace` covers only the previewed player."
-  @type previewed :: %{state: binary(), trace: binary()}
+  @typedoc """
+  The outcome of a preview. `trace` covers only the previewed player. `zone_live` tells whether the
+  plan's zone is live in `state`.
+  """
+  @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
+
+  @typedoc "All randomness of a match follows from its seed."
+  @type seed :: 0..0xFFFF_FFFF_FFFF_FFFF
+
+  @typedoc "A place in the world, as x, y and z in metres. Y is up."
+  @type point :: {float(), float(), float()}
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
   @spec wasm_path() :: Path.t()
@@ -103,10 +116,24 @@ defmodule FpsGame.Sim do
   @spec turn_cap(t()) :: non_neg_integer()
   def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
 
+  @doc "Ticks that an overwatch zone of `radius` metres takes from the frames of its plan."
+  @spec zone_reserved_ticks(t(), radius :: float()) :: {:ok, non_neg_integer()} | {:error, error()}
+  def zone_reserved_ticks(%__MODULE__{} = sim, radius) when is_float(radius) do
+    with :ok <- to_result(call_returning!(sim, "sim_zone_reserved_ticks", [radius])) do
+      <<ticks::little-32>> = read_output(sim)
+      {:ok, ticks}
+    end
+  end
+
   @doc "The state at match start, with each player standing at the spawn of the same index."
-  @spec initial_state(t(), player_count :: pos_integer()) :: {:ok, binary()} | {:error, error()}
-  def initial_state(%__MODULE__{} = sim, player_count) when is_integer(player_count) do
-    with :ok <- to_result(call_returning!(sim, "sim_initial_state", [player_count])) do
+  @spec initial_state(t(), player_count :: pos_integer(), seed()) ::
+          {:ok, binary()} | {:error, error()}
+  def initial_state(%__MODULE__{} = sim, player_count, seed)
+      when is_integer(player_count) and seed in 0..0xFFFF_FFFF_FFFF_FFFF do
+    # Wasmex takes 64-bit parameters as signed integers.
+    <<signed_seed::signed-64>> = <<seed::64>>
+
+    with :ok <- to_result(call_returning!(sim, "sim_initial_state", [player_count, signed_seed])) do
       {:ok, read_output(sim)}
     end
   end
@@ -130,18 +157,44 @@ defmodule FpsGame.Sim do
   end
 
   @doc """
+  The point of the level under a player's crosshair, or `nil` if there is none.
+
+  `player` is the player's index. The view is first turned by the given hundredths of a degree, as
+  a frame of a plan would turn it.
+  """
+  @spec aim(
+          t(),
+          state :: binary(),
+          player :: non_neg_integer(),
+          yaw_delta :: integer(),
+          pitch_delta :: integer()
+        ) :: {:ok, point() | nil} | {:error, error()}
+  def aim(%__MODULE__{} = sim, state, player, yaw_delta \\ 0, pitch_delta \\ 0)
+      when is_binary(state) and is_integer(player) and is_integer(yaw_delta) and is_integer(pitch_delta) do
+    with :ok <- call_with_inputs(sim, "sim_aim", [state, player, yaw_delta, pitch_delta]) do
+      case read_output(sim) do
+        <<x::little-float-32, y::little-float-32, z::little-float-32>> -> {:ok, {x, y, z}}
+        <<>> -> {:ok, nil}
+      end
+    end
+  end
+
+  @doc """
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
-  `player` is the player's index. Everyone else stays as they are. Previewing two plans in turn
-  equals previewing their concatenation. Only the length of each plan is limited, not the total.
+  `player` is the player's index. Everyone else stays as they are, and nobody fires. Previewing two
+  plans in turn equals previewing their concatenation, if both name the same zone. Only the length
+  of each plan is limited, not the total.
   """
   @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, previewed()} | {:error, error()}
   def preview(%__MODULE__{} = sim, state, player, plan)
       when is_binary(state) and is_integer(player) and is_binary(plan) do
     with :ok <- call_with_inputs(sim, "sim_preview", [state, player, plan]) do
-      <<state_len::little-32, state::binary-size(state_len), trace::binary>> = read_output(sim)
-      {:ok, %{state: state, trace: trace}}
+      <<state_len::little-32, state::binary-size(state_len), zone_live, trace::binary>> =
+        read_output(sim)
+
+      {:ok, %{state: state, trace: trace, zone_live: zone_live == 1}}
     end
   end
 

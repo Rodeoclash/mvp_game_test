@@ -158,11 +158,13 @@ Every value below lives in one config file, is passed into the simulation at mat
 | `ZONE_MAX_RESERVE_FRACTION` | 0.8 | Share of the slice the largest zone reserves |
 | `ZONE_RADIUS_ACCURACY_WEIGHT` | 0 | How much a larger zone reduces accuracy |
 | `SPREAD_BASE_DEG` | 1 | Spread with everything in the shooter's favour |
-| `SPREAD_TARGET_SPEED_WEIGHT`, `SPREAD_SELF_SPEED_WEIGHT`, `SPREAD_OFF_CENTRE_WEIGHT` | to be tuned | Accuracy inputs |
+| `SPREAD_TARGET_SPEED_WEIGHT`, `SPREAD_SELF_SPEED_WEIGHT`, `SPREAD_OFF_CENTRE_WEIGHT` | 1 each, to be tuned | Accuracy inputs (formula in section 13) |
 | `FIRE_INTERVAL_TICKS` | 6 | Ticks between shots (10 shots per second) |
 | `BULLET_SPEED` | 60 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 25 | Damage per hit |
 | `PLAYER_HEALTH` | 100 | Starting health |
+| `EYE_HEIGHT` | 1.6 m | From the feet to the eye, which sees, shoots, and carries the camera |
+| `FOV_DEG` | 90 | Horizontal field of view, which also decides whether a zone is live |
 
 ## 9. Technical shape
 
@@ -265,3 +267,18 @@ These were not asked in the interview. Each is a starting position and can be ch
 - View deltas are integers in hundredths of a degree.
 - Rapier's character controller moves the players, with our own capsule shape cast underneath it.
 - The collision capsule is the player size shrunk on every side by the 0.02 m skin the controller keeps, so resting positions match the configured dimensions.
+- Reserved ticks for a zone of radius r: `ACTION_SECONDS * TICK_RATE * ZONE_MAX_RESERVE_FRACTION * (r - min) / (max - min)`, rounded to the nearest tick. They are taken from the end of the slice. A plan with more frames than are left is refused.
+- "Inside the field of view" is tested against a circle of `FOV_DEG` across, not the shape of the screen. The corners of the screen do not count, and a little above and below a wide screen does.
+- Geometry within 1 cm in front of the anchor does not hide it, because anchors sit on surfaces. Other players never hide an anchor or a target.
+- The zone's cone has its tip at the eye and passes through the circle around the anchor. It ends one radius past the anchor. An enemy is inside when the centre of its body is, and in line of sight when nothing but air lies between the eye and that centre.
+- Of several enemies in the zone, the nearest is shot at. Among equally near ones, it is the one with the lowest player index.
+- Half-angle of the spread cone: `SPREAD_BASE_DEG * (1 + SPREAD_TARGET_SPEED_WEIGHT * target speed / MOVE_SPEED + SPREAD_SELF_SPEED_WEIGHT * own speed / MOVE_SPEED + SPREAD_OFF_CENTRE_WEIGHT * angle between view and zone axis / (FOV_DEG / 2) + ZONE_RADIUS_ACCURACY_WEIGHT * (r - min) / (max - min))`, at most 180 degrees. Speeds include falling and jumping. Shots are spread evenly over the cone's disc.
+- Lead is a single step: the target's velocity times the bullet's flight time to where the target is now.
+- Within a tick, first all living players move, then zones are checked and shots fired, then the bullets already in flight move, then their hits take effect. A bullet moves for the first time in the tick after its shot. Player order within a tick only decides which shot gets which random numbers.
+- Bullets start at the eye, never hit the player who fired them, and hit the configured player size, without the skin. When a wall and a player are equally far, the wall stops the bullet.
+- Several bullets that reach one player in the same tick all end there. The first to arrive that takes the last health gets the frag. Between simultaneous ones it is the bullet fired first, and between those fired in the same tick, that of the lower player index.
+- A player killed mid-slice stays where it died, even in mid-air, until the slice ends. Respawn is the last step of resolving a slice, so the next planning phase starts from the respawned position; the trace keeps the death.
+- Players who respawn together do so in player order, and each counts as a living enemy for the next. Equally far spawn points, and an arena without living enemies, are decided by the lowest spawn index.
+- The time left until the next shot carries over to the next slice, except through a respawn.
+- Bullets that leave the level are removed once no player could be there: beyond the level's bounding box plus a player's height and jump.
+- The ghost walk shows whether the zone would be live, but nobody shoots in it. The zone belongs to the plan and has to be given with every part of a ghost walk.

@@ -1,0 +1,717 @@
+//! Zones, shots, bullets, damage and respawn on `arena01` with the fixture
+//! constants: 60 ticks per slice, bullets of 60 m/s, so 1 m per tick, a shot
+//! every 6 ticks, and 4 hits to kill. A player's centre is 0.9 m and the eye
+//! 1.6 m above the feet.
+
+mod common;
+
+use common::{
+    BACK, FORWARD, IDLE, Plan, RIGHT, TICKS, Tick, decode_trace, encode_plans, forward, idle,
+    scenarios, sim, sim_with,
+};
+use fps_sim::plan::Frame;
+use fps_sim::rng::Rng;
+use fps_sim::state::{Bullet, Player, State};
+use fps_sim::trace::{Event, EventKind};
+use fps_sim::{Sim, SimError};
+
+const NORTH: i32 = 0;
+const WEST: i32 = 9000;
+const SOUTH: i32 = 18000;
+const EAST: i32 = 27000;
+
+/// Every shot goes exactly where it is aimed.
+fn exact_sim() -> Sim {
+    sim_with(&[("spread_base_deg", 0.0)])
+}
+
+fn player(pos: [f32; 3], yaw: i32) -> Player {
+    Player {
+        pos,
+        vel_y: 0.0,
+        yaw,
+        pitch: 0,
+        grounded: true,
+        health: 100,
+        frags: 0,
+        cooldown: 0,
+    }
+}
+
+fn match_of(players: &[Player]) -> State {
+    State {
+        slice_index: 0,
+        rng: Rng(0),
+        next_bullet_id: 0,
+        players: players.to_vec(),
+        bullets: vec![],
+    }
+}
+
+/// A bullet of the match's usual speed, flying towards `target`.
+fn bullet(id: u32, owner: u8, pos: [f32; 3], target: [f32; 3]) -> Bullet {
+    let offset = [0, 1, 2].map(|axis| target[axis] - pos[axis]);
+    let length = length(offset);
+    Bullet {
+        id,
+        pos,
+        vel: offset.map(|value| value / length * 60.0),
+        owner,
+    }
+}
+
+fn length(vector: [f32; 3]) -> f32 {
+    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+fn play(sim: &Sim, state: &State, plans: &[Plan]) -> (State, Vec<Tick>) {
+    let resolved = sim.resolve(&state.encode(), &encode_plans(plans)).unwrap();
+    (
+        State::decode(&resolved.state).unwrap(),
+        decode_trace(&resolved.trace),
+    )
+}
+
+fn events(ticks: &[Tick]) -> impl Iterator<Item = (usize, Event)> {
+    ticks
+        .iter()
+        .enumerate()
+        .flat_map(|(tick, record)| record.events.iter().map(move |event| (tick, *event)))
+}
+
+/// Tick, shooter and direction of every shot.
+fn shots(ticks: &[Tick]) -> Vec<(usize, u8, [f32; 3])> {
+    events(ticks)
+        .filter_map(|(tick, event)| match event.kind {
+            EventKind::Shot { direction } => Some((tick, event.owner, direction)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shot_ticks(ticks: &[Tick]) -> Vec<usize> {
+    shots(ticks).iter().map(|(tick, ..)| *tick).collect()
+}
+
+/// Tick, shooter, victim and whether it killed, of every hit.
+fn hits(ticks: &[Tick]) -> Vec<(usize, u8, u8, bool)> {
+    events(ticks)
+        .filter_map(|(tick, event)| match event.kind {
+            EventKind::Hit { victim, killed } => Some((tick, event.owner, victim, killed)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tick and place of every impact on the level.
+fn impacts(ticks: &[Tick]) -> Vec<(usize, [f32; 3])> {
+    events(ticks)
+        .filter(|(_, event)| event.kind == EventKind::Impact)
+        .map(|(tick, event)| (tick, event.point))
+        .collect()
+}
+
+#[track_caller]
+fn assert_near(actual: [f32; 3], expected: [f32; 3], tolerance: f32) {
+    for axis in 0..3 {
+        assert!(
+            (actual[axis] - expected[axis]).abs() <= tolerance,
+            "{actual:?} is not within {tolerance} of {expected:?}"
+        );
+    }
+}
+
+/// Whether the zone is live for a player who stands and looks like this.
+fn is_live(pos: [f32; 3], yaw: i32, pitch: i32, anchor: [f32; 3]) -> bool {
+    let viewer = Player {
+        pitch,
+        ..player(pos, yaw)
+    };
+    let plan = idle().watch(anchor, 1.0).encode();
+    let state = match_of(&[viewer]).encode();
+    sim().preview(&state, 0, &plan).unwrap().zone_live
+}
+
+// Players 0 and 1 face each other, 14 m apart along the west wall.
+const SHOOTER: [f32; 3] = [-16.0, 0.0, 16.0];
+const TARGET: [f32; 3] = [-16.0, 0.0, 2.0];
+const AT_SHOOTER: [f32; 3] = [-16.0, 0.9, 16.0];
+const AT_TARGET: [f32; 3] = [-16.0, 0.9, 2.0];
+
+fn duel() -> State {
+    match_of(&[player(SHOOTER, NORTH), player(TARGET, SOUTH)])
+}
+
+#[test]
+fn standing_target_is_hit_on_schedule_and_dies_of_the_fourth_hit() {
+    let (end, ticks) = play(
+        &exact_sim(),
+        &duel(),
+        &[idle().watch(AT_TARGET, 1.0), idle()],
+    );
+
+    // One shot every 6 ticks until the target dies on tick 32.
+    let fired = shots(&ticks);
+    assert_eq!(shot_ticks(&ticks), [0, 6, 12, 18, 24, 30]);
+    // From the eye, 14 m away and 0.7 m down.
+    let distance = 14f32.hypot(0.7);
+    for (_, owner, direction) in fired {
+        assert_eq!(owner, 0);
+        assert_near(direction, [0.0, -0.7 / distance, -14.0 / distance], 1e-4);
+    }
+    // The body's surface is 0.4 m before its axis, 14.02 / 14 longer along the
+    // slanted path: 14.017 - 0.401 = 13.6 m. A bullet first moves on the tick
+    // after its shot, so it arrives in its 14th tick.
+    assert_eq!(
+        hits(&ticks),
+        [
+            (14, 0, 1, false),
+            (20, 0, 1, false),
+            (26, 0, 1, false),
+            (32, 0, 1, true),
+        ]
+    );
+    let health: Vec<_> = [13, 14, 20, 26, 31, 32, 59]
+        .iter()
+        .map(|tick| ticks[*tick].players[1].health)
+        .collect();
+    assert_eq!(health, [100, 75, 50, 25, 25, 0, 0]);
+    assert!(ticks[31].players[1].alive && !ticks[32].players[1].alive);
+
+    // The last two bullets pass over where it died. 20 m from the shooter they
+    // are 0.6 m high at the foot of the ramp. It rises 0.375 and they fall 0.05
+    // per metre: they meet 0.6 / 0.425 = 1.41 m later, after 21.4 m.
+    let struck = impacts(&ticks);
+    assert_eq!(struck.iter().map(|hit| hit.0).collect::<Vec<_>>(), [46, 52]);
+    assert_near(struck[0].1, [-16.0, 0.53, -5.41], 0.01);
+
+    assert_eq!(end.players[0].frags, 1);
+    assert_eq!(end.players[1].frags, 0);
+    assert_eq!(end.bullets, []);
+    assert_eq!(end.next_bullet_id, 6);
+}
+
+#[test]
+fn a_bullet_starts_moving_the_tick_after_the_shot() {
+    let (_, ticks) = play(
+        &exact_sim(),
+        &duel(),
+        &[idle().watch(AT_TARGET, 1.0), idle()],
+    );
+    let eye = [-16.0, 1.6, 16.0];
+    for (tick, travelled) in [(0, 0.0), (1, 1.0), (5, 5.0)] {
+        let [first] = ticks[tick].bullets[..] else {
+            panic!("{:?}", ticks[tick].bullets);
+        };
+        assert_eq!((first.id, first.owner), (0, 0));
+        let offset = [0, 1, 2].map(|axis| first.pos[axis] - eye[axis]);
+        assert!((length(offset) - travelled).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn the_dead_stop_moving_and_firing_but_their_bullets_fly_on() {
+    let mut state = duel();
+    state.players[0].health = 1000;
+    state.players[1].health = 25;
+    // Player 1 looks south, so its left is towards positive x.
+    let strafe = Frame { strafe: -1, ..IDLE };
+    let plans = [
+        idle().watch([-12.5, 0.9, 2.0], 4.0),
+        idle().hold(strafe, 12).watch(AT_SHOOTER, 4.0),
+    ];
+    let (end, ticks) = play(&exact_sim(), &state, &plans);
+
+    let killed_at = hits(&ticks)
+        .iter()
+        .find(|hit| hit.3)
+        .map(|hit| hit.0)
+        .unwrap();
+    assert!((13..=15).contains(&killed_at), "{killed_at}");
+    let body = ticks[killed_at].players[1];
+    assert!(!body.alive && body.health == 0);
+    for tick in &ticks[killed_at + 1..] {
+        let point = tick.players[1];
+        assert_eq!((point.pos, point.alive), (body.pos, false));
+        assert!(!point.zone_live);
+    }
+
+    let fired_by_victim: Vec<_> = shots(&ticks)
+        .iter()
+        .filter(|shot| shot.1 == 1)
+        .map(|shot| shot.0)
+        .collect();
+    assert_eq!(fired_by_victim, [0, 6, 12]);
+    // The one from tick 12 arrives long after the death.
+    let hits_by_victim: Vec<_> = hits(&ticks).into_iter().filter(|hit| hit.1 == 1).collect();
+    assert_eq!(hits_by_victim.len(), 3);
+    assert!(hits_by_victim[2].0 > killed_at);
+    assert_eq!(end.players[0].health, 1000 - 3 * 25);
+}
+
+#[test]
+fn a_player_killed_while_walking_stays_where_it_died() {
+    let mut state = duel();
+    state.players[1].health = 25;
+    let plans = [idle().watch(AT_TARGET, 4.0), forward(60)];
+    let (_, ticks) = play(&exact_sim(), &state, &plans);
+    let killed_at = hits(&ticks)[0].0;
+    let body = ticks[killed_at].players[1];
+    // Walking south at 7 / 60 m per tick until then.
+    let walked = (killed_at + 1) as f32 * 7.0 / 60.0;
+    assert_near(body.pos, [-16.0, 0.0, 2.0 + walked], 0.01);
+    assert_eq!(ticks[59].players[1].pos, body.pos);
+}
+
+#[test]
+fn both_die_when_both_watch_each_other() {
+    let plans = [idle().watch(AT_TARGET, 1.0), idle().watch(AT_SHOOTER, 1.0)];
+    let (end, ticks) = play(&exact_sim(), &duel(), &plans);
+    let mut kills: Vec<_> = hits(&ticks).into_iter().filter(|hit| hit.3).collect();
+    kills.sort_by_key(|kill| kill.1);
+    assert_eq!(kills, [(32, 0, 1, true), (32, 1, 0, true)]);
+    assert_eq!(end.players[0].frags, 1);
+    assert_eq!(end.players[1].frags, 1);
+    // Nobody was left to keep a distance from when player 0 respawned, so it got
+    // spawn 0. Spawn 5 is the farthest from there.
+    assert_eq!(end.players[0].pos, [-16.0, 0.0, 16.0]);
+    assert_eq!(end.players[1].pos, [8.0, 3.0, -16.0]);
+}
+
+#[test]
+fn moving_target_is_led() {
+    let sim = sim_with(&[("spread_base_deg", 0.0), ("player_health", 1000.0)]);
+    let mut state = duel();
+    state.players[1].health = 1000;
+    state.players[1].yaw = NORTH;
+    let strafing = idle().hold(RIGHT, 60);
+    let (_, ticks) = play(
+        &sim,
+        &state,
+        &[idle().watch([-12.5, 0.9, 2.0], 4.0), strafing.clone()],
+    );
+    assert_eq!(shot_ticks(&ticks), [0, 6, 12, 18, 24, 30, 36, 42, 48, 54]);
+    // At most 15.7 m away, so whatever is fired by tick 42 arrives in time.
+    let arrived = hits(&ticks);
+    assert!(arrived.len() >= 8, "{arrived:?}");
+    assert_eq!(impacts(&ticks), []);
+
+    // Aimed at where the target is on tick 0, a bullet arrives 14 ticks later,
+    // 1.6 m behind a body of 0.4 m in radius.
+    let eye = [-16.0, 1.6, 16.0];
+    let mut unled = state.clone();
+    unled.bullets = vec![bullet(0, 0, eye, AT_TARGET)];
+    let (_, ticks) = play(&sim, &unled, &[idle(), strafing]);
+    assert_eq!(hits(&ticks), []);
+    assert_eq!(impacts(&ticks).len(), 1);
+}
+
+#[test]
+fn bullets_and_cooldown_carry_over_to_the_next_slice() {
+    let sim = sim_with(&[("spread_base_deg", 0.0), ("player_health", 1000.0)]);
+    let mut state = duel();
+    state.players[1].health = 1000;
+    let watching = [idle().watch(AT_TARGET, 1.0), idle()];
+    let (frozen, first) = play(&sim, &state, &watching);
+
+    // Fired on ticks 48 and 54, so they are 11 and 5 m on their way.
+    let in_flight: Vec<_> = frozen.bullets.iter().map(|bullet| bullet.id).collect();
+    assert_eq!(in_flight, [8, 9]);
+    let distance = |bullet: &Bullet| length([0.0, bullet.pos[1] - 1.6, bullet.pos[2] - 16.0]);
+    assert!((distance(&frozen.bullets[0]) - 11.0).abs() < 1e-3);
+    assert!((distance(&frozen.bullets[1]) - 5.0).abs() < 1e-3);
+    let last: Vec<_> = first[59].bullets.iter().map(|bullet| bullet.pos).collect();
+    let positions: Vec<_> = frozen.bullets.iter().map(|bullet| bullet.pos).collect();
+    assert_eq!(positions, last);
+
+    // They arrive 14 ticks after they were fired, slice boundary or not.
+    let (end, second) = play(&sim, &frozen, &[idle(), idle()]);
+    assert_eq!(hits(&second), [(2, 0, 1, false), (8, 0, 1, false)]);
+    assert_eq!(end.players[1].health, 1000 - 10 * 25);
+
+    // The last shot was on tick 54, so the next is due on tick 60.
+    let (_, second) = play(&sim, &frozen, &watching);
+    assert_eq!(shot_ticks(&second)[..2], [0, 6]);
+    let mut just_fired = frozen.clone();
+    just_fired.players[0].cooldown = 4;
+    let (_, second) = play(&sim, &just_fired, &watching);
+    assert_eq!(shot_ticks(&second)[..2], [3, 9]);
+}
+
+#[test]
+fn respawn_is_at_the_spawn_farthest_from_the_living() {
+    let (end, _) = play(
+        &exact_sim(),
+        &duel(),
+        &[idle().watch(AT_TARGET, 1.0), idle()],
+    );
+    // Squared distances from (-16, 0, 16): spawn 5 has 24^2 + 3^2 + 32^2 = 1609,
+    // spawn 6 has 1280 and spawn 3 has 1220.
+    let expected = player([8.0, 3.0, -16.0], 18000);
+    assert_eq!(end.players[1], expected);
+}
+
+#[test]
+fn respawn_keeps_frags_and_breaks_ties_by_the_lowest_spawn() {
+    // Spawns 0 and 1 are equally far from the centre and farther than the rest.
+    let dead = Player {
+        health: 0,
+        frags: 7,
+        cooldown: 5,
+        ..player([5.0, 0.0, 0.0], EAST)
+    };
+    let state = match_of(&[player([0.0; 3], NORTH), dead]);
+    let (end, ticks) = play(&sim(), &state, &[idle(), forward(60)]);
+    for tick in &ticks {
+        assert_eq!(tick.players[1].pos, [5.0, 0.0, 0.0]);
+        assert!(!tick.players[1].alive);
+    }
+    let expected = Player {
+        frags: 7,
+        ..player([-16.0, 0.0, 16.0], NORTH)
+    };
+    assert_eq!(end.players[1], expected);
+}
+
+#[test]
+fn respawn_looks_at_the_nearest_enemy_and_ignores_the_dead() {
+    let dead = |pos| Player {
+        health: 0,
+        ..player(pos, NORTH)
+    };
+    // Opposite corners. Spawn 7 at (0, 0, 18) is 16.1 m from the nearer of them,
+    // spawn 4 at (-8, 3, -16) only 8.5 m.
+    let state = match_of(&[
+        dead([0.0, 0.0, 18.0]),
+        player([-16.0, 0.0, 16.0], NORTH),
+        player([-16.0, 3.0, -16.0], NORTH),
+        player([16.0, 0.0, 2.0], NORTH),
+    ]);
+    let (end, _) = play(&sim(), &state, &vec![idle(); 4]);
+    // Nearest enemies, squared: spawn 0: 0, 1: 196, 2: 196, 3: 0, 4: 64,
+    // 5: 8^2 + 3^2 + 18^2 = 397, 6: 16^2 + 3^2 = 265, 7: 16^2 + 2^2 = 260.
+    assert_eq!(end.players[0].pos, [8.0, 3.0, -16.0]);
+}
+
+#[test]
+fn same_seed_same_shots() {
+    let sim = sim();
+    let directions = |seed| {
+        let state = State::decode(&sim.initial_state(3, seed).unwrap()).unwrap();
+        let plans = [idle().watch(AT_TARGET, 1.0), idle(), idle()];
+        let (_, ticks) = play(&sim, &state, &plans);
+        shots(&ticks).iter().map(|shot| shot.2).collect::<Vec<_>>()
+    };
+    let first = directions(1);
+    assert_eq!(first, directions(1));
+    assert_ne!(first, directions(2));
+
+    // The axis is atan(0.7 / 14) = 2.86 degrees off the centre of the view:
+    // 1 * (1 + 2.86 / 45) = 1.064 degrees of spread, besides the 1e-4 m wobble
+    // of a player standing still.
+    let aim = [0.0, -0.7 / 14f32.hypot(0.7), -14.0 / 14f32.hypot(0.7)];
+    for direction in &first {
+        let off = length([0, 1, 2].map(|axis| direction[axis] - aim[axis])).to_degrees();
+        assert!(0.0 < off && off < 1.07, "{off}");
+    }
+    assert!(first.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn view_is_a_circle() {
+    let eye = [0.0f32, 1.6, 0.0];
+    let at = |yaw: f32, pitch: f32| {
+        let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+        [
+            eye[0] - 2.0 * yaw.sin() * pitch.cos(),
+            eye[1] + 2.0 * pitch.sin(),
+            eye[2] - 2.0 * yaw.cos() * pitch.cos(),
+        ]
+    };
+    for (yaw, pitch, live) in [
+        (0.0, 0.0, true),
+        (44.9, 0.0, true),
+        (45.1, 0.0, false),
+        (-44.9, 0.0, true),
+        (-45.1, 0.0, false),
+        (0.0, 44.9, true),
+        (0.0, 45.1, false),
+        (180.0, 0.0, false),
+        // Within 45 degrees each way, but acos(cos(40)^2) = 54 degrees off.
+        (40.0, 40.0, false),
+    ] {
+        assert_eq!(
+            is_live([0.0; 3], NORTH, 0, at(yaw, pitch)),
+            live,
+            "{yaw} {pitch}"
+        );
+    }
+    // The view is what counts, not the direction of the body.
+    assert!(is_live([0.0; 3], 4500, 4000, at(45.0, 60.0)));
+    // Right at the eye there is no direction to look in.
+    assert!(!is_live([0.0; 3], NORTH, 0, eye));
+}
+
+#[test]
+fn level_blocks_a_zone_but_the_anchors_own_surface_does_not() {
+    // Facing the pillar whose faces are at x = -9 and x = -7.
+    let from = [-12.0, 0.0, 4.0];
+    for (x, live) in [
+        (-10.0, true),
+        (-9.0, true),
+        // Rounding may put an anchor slightly inside.
+        (-8.995, true),
+        (-8.95, false),
+        (-7.0, false),
+        (-4.0, false),
+    ] {
+        assert_eq!(is_live(from, EAST, 0, [x, 1.6, 4.0]), live, "{x}");
+    }
+    assert!(is_live([0.0; 3], NORTH, 0, [0.0, 0.0, -5.0]));
+}
+
+#[test]
+fn whatever_is_under_the_crosshair_can_be_watched() {
+    let sim = sim();
+    let state = sim.initial_state(8, 0).unwrap();
+    let mut points = 0;
+    for player in 0..8 {
+        for yaw in (0..36000).step_by(1500) {
+            for pitch in (-4000..=1000).step_by(1000) {
+                let Some(point) = sim.aim(&state, player, yaw, pitch).unwrap() else {
+                    continue;
+                };
+                points += 1;
+                let mut turned = State::decode(&state).unwrap();
+                turned.players[player as usize].turn(yaw, pitch);
+                let plan = idle().watch(point, 0.5).encode();
+                let preview = sim.preview(&turned.encode(), player, &plan).unwrap();
+                assert!(preview.zone_live, "{player} {yaw} {pitch} {point:?}");
+            }
+        }
+    }
+    assert!(points > 1000);
+}
+
+#[test]
+fn aim_finds_floor_walls_and_ramps() {
+    let sim = sim();
+    let state = sim.initial_state(3, 0).unwrap();
+    let aim = |player, yaw, pitch| sim.aim(&state, player, yaw, pitch).unwrap();
+
+    // 45 degrees down from 1.6 m up is 1.6 m ahead.
+    assert_near(aim(0, 0, -4500).unwrap(), [-16.0, 0.0, 14.4], 1e-4);
+    assert_near(aim(0, 9000, 0).unwrap(), [-20.0, 1.6, 16.0], 1e-4);
+    assert_near(aim(0, -27000, 0).unwrap(), [-20.0, 1.6, 16.0], 1e-4);
+    // The ramp starts at z = -4 and rises 3 m over 8 m.
+    assert_near(
+        aim(2, 0, 0).unwrap(),
+        [-16.0, 1.6, -4.0 - 1.6 / 0.375],
+        0.01,
+    );
+    // The arena has no ceiling. Looking up stops at 89 degrees.
+    assert_eq!(aim(0, 0, 8900), None);
+    assert_eq!(aim(0, 0, i32::MAX), None);
+
+    assert_eq!(sim.aim(&state, 3, 0, 0), Err(SimError::BadPlayerIndex));
+    assert_eq!(sim.aim(&state[1..], 0, 0, 0), Err(SimError::BadState));
+}
+
+/// Who gets shot at first, by the direction of the first shot.
+fn first_shot(shooter: Player, zone: ([f32; 3], f32), targets: &[[f32; 3]]) -> Option<[f32; 3]> {
+    let mut players = vec![shooter];
+    players.extend(targets.iter().map(|pos| player(*pos, NORTH)));
+    let mut plans = vec![idle(); players.len()];
+    plans[0] = idle().watch(zone.0, zone.1);
+    let (_, ticks) = play(&exact_sim(), &match_of(&players), &plans);
+    shots(&ticks).first().map(|shot| shot.2)
+}
+
+#[test]
+fn targets_just_past_the_anchor_count_but_no_farther() {
+    // The anchor is 6.04 m from the eye and the zone goes 1 m farther.
+    let zone = ([-16.0, 0.9, 10.0], 1.0);
+    let shooter = player(SHOOTER, NORTH);
+    // Centres 6.84 and 7.53 m from the eye.
+    assert!(first_shot(shooter, zone, &[[-16.0, 0.0, 9.2]]).is_some());
+    assert!(first_shot(shooter, zone, &[[-16.0, 0.0, 8.5]]).is_none());
+    // And beside the cone.
+    assert!(first_shot(shooter, zone, &[[-14.8, 0.0, 10.0]]).is_none());
+}
+
+#[test]
+fn targets_behind_geometry_are_not_shot_at() {
+    // The anchor is past the south side of a pillar at x = -9..-7, z = 3..5. The
+    // cone, 38.7 degrees wide on each side, also covers what is straight ahead.
+    let shooter = player([-12.0, 0.0, 4.0], EAST);
+    let zone = ([-8.0, 1.6, 1.0], 4.0);
+    assert!(is_live(shooter.pos, EAST, 0, zone.0));
+    assert!(first_shot(shooter, zone, &[[-6.0, 0.0, 4.0]]).is_none());
+    assert!(first_shot(shooter, zone, &[[-6.0, 0.0, 1.0]]).is_some());
+}
+
+#[test]
+fn no_shots_without_a_live_zone() {
+    let target = [TARGET];
+    let behind = player(SHOOTER, SOUTH);
+    assert!(first_shot(behind, (AT_TARGET, 4.0), &target).is_none());
+    // From west to north at 6 degrees a tick: after the 8th tick, the anchor is
+    // 42 degrees off, inside the 45.
+    let mut state = duel();
+    state.players[0].yaw = WEST;
+    let turn_right = Frame {
+        yaw_delta: -600,
+        ..IDLE
+    };
+    let plans = [idle().hold(turn_right, 15).watch(AT_TARGET, 1.0), idle()];
+    let (_, ticks) = play(&exact_sim(), &state, &plans);
+    let live_from = ticks.iter().position(|tick| tick.players[0].zone_live);
+    assert_eq!(live_from, Some(7));
+    assert_eq!(shot_ticks(&ticks)[0], 7);
+}
+
+#[test]
+fn the_nearest_target_is_shot_at_and_the_lowest_index_of_equals() {
+    let shooter = player([0.0; 3], NORTH);
+    let zone = ([0.0, 0.9, -5.0], 4.0);
+    let is_right = |targets| first_shot(shooter, zone, targets).unwrap()[0] > 0.0;
+    assert!(is_right(&[[-1.0, 0.0, -6.0], [1.0, 0.0, -5.0]]));
+    assert!(!is_right(&[[-1.0, 0.0, -5.0], [1.0, 0.0, -6.0]]));
+    assert!(is_right(&[[1.0, 0.0, -5.0], [-1.0, 0.0, -5.0]]));
+    assert!(!is_right(&[[-1.0, 0.0, -5.0], [1.0, 0.0, -5.0]]));
+}
+
+#[test]
+fn a_wall_stops_a_bullet_before_the_player_behind_it() {
+    let mut state = match_of(&[
+        player([-12.0, 0.0, 4.0], EAST),
+        player([-6.5, 0.0, 4.0], EAST),
+    ]);
+    state.bullets = vec![bullet(0, 0, [-12.0, 1.0, 4.0], [0.0, 1.0, 4.0])];
+    let (end, ticks) = play(&sim(), &state, &[idle(), idle()]);
+    assert_eq!(hits(&ticks), []);
+    // 3 m away, reached at the end of the third tick or the start of the fourth.
+    let struck = impacts(&ticks);
+    assert_eq!(struck.len(), 1);
+    assert!([2, 3].contains(&struck[0].0));
+    assert_near(struck[0].1, [-9.0, 1.0, 4.0], 1e-3);
+    assert_eq!(end.bullets, []);
+}
+
+#[test]
+fn the_first_bullet_to_arrive_within_a_tick_scores_the_kill() {
+    // A victim between two shooters, both bullets arriving on tick 0.
+    let hits_from = |distances: [f32; 2]| {
+        let mut state = match_of(&[
+            Player {
+                health: 25,
+                ..player([0.0; 3], NORTH)
+            },
+            player([0.0, 0.0, 3.0], NORTH),
+            player([0.0, 0.0, -3.0], NORTH),
+        ]);
+        let center = [0.0, 0.9, 0.0];
+        state.bullets = vec![
+            bullet(0, 1, [0.0, 0.9, distances[0]], center),
+            bullet(1, 2, [0.0, 0.9, -distances[1]], center),
+        ];
+        let (end, ticks) = play(&sim(), &state, &vec![idle(); 3]);
+        let frags = [end.players[1].frags, end.players[2].frags];
+        assert_eq!(end.bullets, []);
+        (hits(&ticks), frags)
+    };
+    // The nearer bullet kills; the other still ends in the body.
+    let (order, frags) = hits_from([1.2, 1.0]);
+    assert_eq!(order, [(0, 2, 0, true), (0, 1, 0, false)]);
+    assert_eq!(frags, [0, 1]);
+    // At equal distances it is the one fired first.
+    let (order, frags) = hits_from([1.0, 1.0]);
+    assert_eq!(order, [(0, 1, 0, true), (0, 2, 0, false)]);
+    assert_eq!(frags, [1, 0]);
+}
+
+#[test]
+fn bullets_that_leave_the_level_disappear() {
+    let mut state = match_of(&[player([0.0; 3], NORTH)]);
+    state.bullets = vec![bullet(0, 0, [0.0, 9.0, 0.0], [0.0, 10.0, 0.0])];
+    let (end, ticks) = play(&sim(), &state, &[idle()]);
+    // Players reach 1.8 + 0.9 m above the walls, which are 8 m high.
+    let listed: Vec<_> = ticks[..3].iter().map(|tick| tick.bullets.len()).collect();
+    assert_eq!(listed, [1, 0, 0]);
+    assert_eq!(events(&ticks).count(), 0);
+    assert_eq!(end.bullets, []);
+}
+
+#[test]
+fn reservation_leaves_the_frames_it_says() {
+    let sim = sim();
+    for (radius, reserved) in [(0.5, 0), (2.25, 24), (4.0, 48)] {
+        assert_eq!(sim.zone_reserved_ticks(radius), Ok(reserved));
+        let plan = |ticks| forward(ticks).watch(AT_TARGET, radius).encode();
+        let room = TICKS - reserved as usize;
+        assert_eq!(sim.validate_plan(&plan(room)), Ok(()));
+        assert!(sim.validate_plan(&plan(room + 1)).is_err());
+    }
+    assert_eq!(sim.zone_reserved_ticks(4.1), Err(SimError::PlanBadZone));
+
+    let state = sim.initial_state(1, 0).unwrap();
+    let over_budget = forward(13).watch(AT_TARGET, 4.0).encode();
+    assert_eq!(
+        sim.resolve(&state, &over_budget),
+        Err(SimError::PlanOverBudget)
+    );
+}
+
+#[test]
+fn spread_grows_with_the_shooters_own_speed() {
+    // Without the other inputs, running makes 1 + 9 * 7 / 7 = 10 degrees of 1.
+    let sim = sim_with(&[
+        ("spread_target_speed_weight", 0.0),
+        ("spread_off_centre_weight", 0.0),
+        ("spread_self_speed_weight", 9.0),
+        ("player_health", 1000.0),
+    ]);
+    let widest = |plan: Plan| {
+        let mut state = duel();
+        state.players[1].health = 1000;
+        let (_, ticks) = play(&sim, &state, &[plan.watch(AT_TARGET, 1.0), idle()]);
+        shots(&ticks)
+            .iter()
+            .map(|shot| shot.2[0].abs().asin().to_degrees())
+            .fold(0.0, f32::max)
+    };
+    assert!(widest(idle()) <= 1.0);
+    let running = widest(idle().hold(BACK, 20).hold(FORWARD, 20));
+    assert!(1.0 < running && running <= 10.0, "{running}");
+}
+
+#[test]
+fn the_golden_combat_scenario_kills_and_respawns() {
+    let sim = sim();
+    let scenario = scenarios()
+        .into_iter()
+        .find(|scenario| scenario.name == "combat")
+        .unwrap();
+    let start = sim
+        .initial_state(scenario.slices[0].len() as u32, scenario.seed)
+        .unwrap();
+    let mut state = State::decode(&start).unwrap();
+    let (mut kills, mut killers, mut carried_over) = (0, vec![], 0);
+    for plans in &scenario.slices {
+        let (next, ticks) = play(&sim, &state, plans);
+        for (_, owner, victim, killed) in hits(&ticks) {
+            if killed {
+                kills += 1;
+                killers.push(owner);
+                assert_eq!(next.players[usize::from(victim)].health, 100);
+            }
+        }
+        carried_over += next.bullets.len();
+        state = next;
+    }
+    killers.dedup();
+    assert!(
+        kills >= 2 && killers.len() >= 2 && carried_over > 0,
+        "{kills} kills by {killers:?}, {carried_over} bullets carried over"
+    );
+}

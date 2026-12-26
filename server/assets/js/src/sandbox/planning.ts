@@ -1,3 +1,5 @@
+import type { Turn } from "../wire";
+
 /** The keys that act on one tick. */
 export interface Controls {
   forward: number;
@@ -12,12 +14,6 @@ export const IDLE: Readonly<Controls> = {
   jump: false,
   wait: false,
 };
-
-/** A change of view in centidegrees. Positive is left and up. */
-export interface Turn {
-  yaw: number;
-  pitch: number;
-}
 
 /** What a tick of the slice was spent on. */
 export type TickKind = "moving" | "turning" | "waiting" | "airborne";

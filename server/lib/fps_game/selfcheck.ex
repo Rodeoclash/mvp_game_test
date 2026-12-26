@@ -12,7 +12,12 @@ defmodule FpsGame.Selfcheck do
   @typedoc "`hash` was computed by this server, `golden_hash` is the recorded one."
   @type slice :: %{plans: [hex()], hash: hex(), golden_hash: hex()}
 
-  @type scenario :: %{name: String.t(), player_count: pos_integer(), slices: [slice()]}
+  @type scenario :: %{
+          name: String.t(),
+          player_count: pos_integer(),
+          seed: hex(),
+          slices: [slice()]
+        }
 
   @type t :: %{
           abi_version: non_neg_integer(),
@@ -38,8 +43,10 @@ defmodule FpsGame.Selfcheck do
   end
 
   defp replay(sim, scenario) do
-    %{"name" => name, "player_count" => player_count, "slices" => slices} = scenario
-    {:ok, state} = Sim.initial_state(sim, player_count)
+    %{"name" => name, "player_count" => player_count, "seed" => seed, "slices" => slices} =
+      scenario
+
+    {:ok, state} = Sim.initial_state(sim, player_count, String.to_integer(seed, 16))
 
     {slices, _state} =
       Enum.map_reduce(slices, state, fn slice, state ->
@@ -51,7 +58,7 @@ defmodule FpsGame.Selfcheck do
         {%{plans: plans, hash: resolved.hash, golden_hash: golden_hash}, resolved.state}
       end)
 
-    %{name: name, player_count: player_count, slices: slices}
+    %{name: name, player_count: player_count, seed: seed, slices: slices}
   end
 
   defp read_priv!(path) do

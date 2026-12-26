@@ -7,6 +7,7 @@ import {
   MAX_FRAME_TURN,
   MAX_PITCH,
   type Pose,
+  type Turn,
 } from "../wire";
 import {
   type Controls,
@@ -14,13 +15,14 @@ import {
   IDLE,
   spendsTime,
   type TickKind,
-  type Turn,
   takeTurn,
   tickKind,
 } from "./planning";
 import { interpolate, poseAt, wrapYaw, yawBetween } from "./playback";
 
 const PLAYER = 0;
+// Nothing random happens to a player who is alone.
+const SEED = 0n;
 
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
@@ -68,7 +70,7 @@ export class Session {
     this.#options = options;
     this.ticksPerSlice = sim.ticksPerSlice();
     this.#turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
-    this.#startSlice(sim.initialState(1));
+    this.#startSlice(sim.initialState(1, SEED));
   }
 
   get phase(): Phase {
@@ -156,7 +158,7 @@ export class Session {
     const { state, trace } = this.#sim.resolve(this.#startState, [plan]);
     this.#played = {
       index,
-      path: [path[0], ...decodeTrace(trace, PLAYER)],
+      path: [path[0], ...posesOf(trace, PLAYER)],
       kinds,
     };
     this.#startSlice(state);
@@ -190,7 +192,11 @@ export class Session {
     this.#ghostState = state;
     this.#frames = [];
     this.#pendingTurn = { yaw: 0, pitch: 0 };
-    this.#planned = { index: sliceIndex, path: [players[PLAYER]], kinds: [] };
+    this.#planned = {
+      index: sliceIndex,
+      path: [players[PLAYER].pose],
+      kinds: [],
+    };
     this.#enter("planning");
   }
 
@@ -219,10 +225,15 @@ export class Session {
     const plan = encodePlan([frame]);
     const preview = this.#sim.preview(this.#ghostState, PLAYER, plan);
     this.#planned.kinds.push(tickKind(controls, this.#ghost.grounded));
-    this.#planned.path.push(...decodeTrace(preview.trace, 0));
+    this.#planned.path.push(...posesOf(preview.trace, 0));
     this.#ghostState = preview.state;
     this.#frames.push(frame);
     // No later tick can carry the rest of a turn that outlasts the slice.
     this.#pendingTurn = this.#isFull ? { yaw: 0, pitch: 0 } : rest;
   }
+}
+
+/** The pose of the player at index `player` after each tick of `trace`. */
+function posesOf(trace: Uint8Array, player: number): Pose[] {
+  return decodeTrace(trace).map(({ players }) => players[player].pose);
 }

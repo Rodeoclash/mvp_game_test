@@ -15,6 +15,8 @@ pub enum SimError {
     PlanBadFlags = 9,
     PlanTurnRate = 10,
     BadPlayerIndex = 11,
+    PlanBadZone = 12,
+    PlanOverBudget = 13,
 }
 
 impl SimError {

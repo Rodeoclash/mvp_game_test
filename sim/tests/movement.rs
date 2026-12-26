@@ -189,7 +189,7 @@ fn pitch_clamps_and_yaw_wraps() {
 #[test]
 fn resolving_is_repeatable_and_counts_slices() {
     let sim = sim();
-    let state = sim.initial_state(2).unwrap();
+    let state = sim.initial_state(2, 0).unwrap();
     let plans = encode_plans(&[turn_left(15).hold(FORWARD, 45), idle().hold(JUMP, 1)]);
     let first = sim.resolve(&state, &plans).unwrap();
     assert_eq!(first, sim.resolve(&state, &plans).unwrap());
@@ -201,7 +201,7 @@ fn resolving_is_repeatable_and_counts_slices() {
 #[test]
 fn bad_input_is_rejected() {
     let sim = sim();
-    let state = sim.initial_state(2).unwrap();
+    let state = sim.initial_state(2, 0).unwrap();
     let resolve = |plans: &[Plan]| sim.resolve(&state, &encode_plans(plans)).map(drop);
 
     let bad_move = idle().hold(Frame { forward: 2, ..IDLE }, 1);

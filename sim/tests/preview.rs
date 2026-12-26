@@ -3,32 +3,43 @@
 mod common;
 
 use common::{
-    FORWARD, IDLE, JUMP, Plan, TICKS, TURN_CAP, encode_plans, forward, idle, scenarios, sim,
+    FORWARD, IDLE, JUMP, Plan, TICKS, TURN_CAP, decode_trace, encode_plans, forward, idle,
+    scenarios, sim, turn_left,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
-use fps_sim::state::{HEADER_LEN, PLAYER_LEN, State};
+use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
-/// Adds the idle frames that resolving plays after a short plan.
+/// Adds the idle frames that resolving plays after a short plan. Leaves out the
+/// zone, which would not leave room for them.
 fn pad(plan: &Plan) -> Plan {
-    plan.clone().hold(IDLE, TICKS - plan.0.len())
+    let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
+    plan.zone = None;
+    plan
 }
 
 #[test]
 fn preview_equals_resolve_for_a_lone_player() {
     let sim = sim();
     for scenario in scenarios() {
-        let mut state = sim.initial_state(scenario.slices[0].len() as u32).unwrap();
+        let mut state = sim
+            .initial_state(scenario.slices[0].len() as u32, scenario.seed)
+            .unwrap();
         for plans in &scenario.slices {
             let start = State::decode(&state).unwrap();
             for (player, plan) in start.players.iter().zip(plans) {
+                let plan = pad(plan).encode();
                 let alone = State {
-                    slice_index: start.slice_index,
-                    players: vec![*player],
+                    players: vec![Player {
+                        cooldown: 0,
+                        ..*player
+                    }],
+                    bullets: vec![],
+                    ..start.clone()
                 }
                 .encode();
-                let resolved = sim.resolve(&alone, &plan.encode()).unwrap();
-                let preview = sim.preview(&alone, 0, &pad(plan).encode()).unwrap();
+                let resolved = sim.resolve(&alone, &plan).unwrap();
+                let preview = sim.preview(&alone, 0, &plan).unwrap();
                 assert_eq!(preview.state[..HEADER_LEN], alone[..HEADER_LEN]);
                 assert_eq!(preview.state[HEADER_LEN..], resolved.state[HEADER_LEN..]);
                 assert_eq!(preview.trace, resolved.trace, "{}", scenario.name);
@@ -41,7 +52,7 @@ fn preview_equals_resolve_for_a_lone_player() {
 #[test]
 fn only_the_previewed_player_changes() {
     let sim = sim();
-    let state = sim.initial_state(3).unwrap();
+    let state = sim.initial_state(3, 0).unwrap();
     let plan = forward(10);
     let moved = sim.preview(&state, 1, &plan.encode()).unwrap().state;
 
@@ -55,7 +66,7 @@ fn only_the_previewed_player_changes() {
 #[test]
 fn chained_previews_may_exceed_a_slice() {
     let sim = sim();
-    let start = sim.initial_state(1).unwrap();
+    let start = sim.initial_state(1, 0).unwrap();
     let plan = forward(TICKS).encode();
     let (mut previewed, mut resolved) = (start.clone(), start);
     for _ in 0..3 {
@@ -69,7 +80,7 @@ fn chained_previews_may_exceed_a_slice() {
 #[test]
 fn a_plan_without_frames_changes_nothing() {
     let sim = sim();
-    let state = sim.initial_state(2).unwrap();
+    let state = sim.initial_state(2, 0).unwrap();
     // Mid-jump, where an extra tick would show.
     let jump = idle().hold(JUMP, 1).hold(FORWARD, 5).encode();
     let state = sim.preview(&state, 1, &jump).unwrap().state;
@@ -79,10 +90,81 @@ fn a_plan_without_frames_changes_nothing() {
     assert_eq!(preview.trace, [1, 0, 0]);
 }
 
+/// The west wall straight ahead, once the player has turned left.
+const WEST: [f32; 3] = [-20.0, 1.6, 16.0];
+
+#[test]
+fn preview_reports_when_the_zone_is_live() {
+    let sim = sim();
+    let state = sim.initial_state(1, 0).unwrap();
+    // The anchor is 90 degrees to the left. At 6 degrees a tick it comes within
+    // 45 degrees on the 8th tick, at 42.
+    let plan = turn_left(15).watch(WEST, 1.0);
+    let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
+    let live: Vec<_> = decode_trace(&preview.trace)
+        .iter()
+        .map(|tick| tick.players[0].zone_live)
+        .collect();
+    assert_eq!(live, [vec![false; 7], vec![true; 8]].concat());
+    assert!(preview.zone_live);
+    assert!(
+        !sim.preview(&state, 0, &turn_left(15).encode())
+            .unwrap()
+            .zone_live
+    );
+}
+
+#[test]
+fn a_plan_without_frames_reports_the_zone_right_now() {
+    let sim = sim();
+    let state = sim.initial_state(1, 0).unwrap();
+    let zone_live = |state: &[u8], anchor| {
+        let plan = idle().watch(anchor, 4.0).encode();
+        let preview = sim.preview(state, 0, &plan).unwrap();
+        assert_eq!(preview.state, state);
+        preview.zone_live
+    };
+    assert!(!zone_live(&state, WEST));
+    assert!(zone_live(&state, [-16.0, 1.6, 2.0]));
+    let turned = sim.preview(&state, 0, &turn_left(15).encode()).unwrap();
+    assert!(zone_live(&turned.state, WEST));
+}
+
+#[test]
+fn previews_never_fire_or_move_bullets() {
+    let sim = sim();
+    // Player 0 fires at player 2 until the end of the slice.
+    let plans = [idle().watch([-16.0, 0.9, 2.0], 1.0), idle(), idle()];
+    let state = sim.initial_state(3, 0).unwrap();
+    let mut state =
+        State::decode(&sim.resolve(&state, &encode_plans(&plans)).unwrap().state).unwrap();
+    state.bullets.push(Bullet {
+        id: 1000,
+        pos: [0.0, 5.0, 0.0],
+        vel: [60.0, 0.0, 0.0],
+        owner: 0,
+    });
+    // Back in the line of fire, whether or not it died.
+    state.players[2].pos = [-16.0, 0.0, 2.0];
+    state.players[0].cooldown = 0;
+
+    let plan = plans[0].clone().hold(IDLE, 30).encode();
+    let preview = sim.preview(&state.encode(), 0, &plan).unwrap();
+    let mut after = State::decode(&preview.state).unwrap();
+    // Standing still wobbles by the 1e-4 of the character controller.
+    after.players[0].pos = state.players[0].pos;
+    assert_eq!(after, state);
+    for tick in decode_trace(&preview.trace) {
+        assert!(tick.players[0].zone_live);
+        assert_eq!(tick.bullets, []);
+        assert_eq!(tick.events, []);
+    }
+}
+
 #[test]
 fn bad_input_is_rejected() {
     let sim = sim();
-    let state = sim.initial_state(2).unwrap();
+    let state = sim.initial_state(2, 0).unwrap();
     let valid = forward(2).encode();
     for player in [2, u32::MAX] {
         assert_eq!(
@@ -94,7 +176,7 @@ fn bad_input_is_rejected() {
 
     let ending_in = |frame| forward(1).hold(frame, 1).encode();
     let mut bad_flags = valid.clone();
-    bad_flags[4] = 2;
+    bad_flags[5] = 2;
     let bad_move = ending_in(Frame { forward: 2, ..IDLE });
     let fast_turn = ending_in(Frame {
         yaw_delta: TURN_CAP + 1,
@@ -107,6 +189,11 @@ fn bad_input_is_rejected() {
         (bad_move, SimError::PlanBadMove),
         (bad_flags, SimError::PlanBadFlags),
         (fast_turn, SimError::PlanTurnRate),
+        (idle().watch([0.0; 3], 0.4).encode(), SimError::PlanBadZone),
+        (
+            forward(13).watch([0.0; 3], 4.0).encode(),
+            SimError::PlanOverBudget,
+        ),
     ] {
         assert_eq!(sim.preview(&state, 0, &plan), Err(error));
     }

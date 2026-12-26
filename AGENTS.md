@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** the movement-only simulation core, its Elixir and browser wrappers, a self-check page, a movement-only single-player sandbox (`/sandbox`: ghost walk, playback, tuning panel), the test suites, and the production image exist. Zones, bullets, damage, respawn, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
+> **State of the repo:** the simulation core (movement, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a movement-only single-player sandbox (`/sandbox`: ghost walk, playback, tuning panel), the test suites, and the production image exist. The sandbox does not show zones or bullets yet. The other zone variants, trace filtering, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -42,7 +42,7 @@ Architectural rules that must hold:
 - **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan, and traces include an enemy only for ticks where it was in line of sight.
 - **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
-- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` and `sim_preview` outputs are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`.
+- **One wire contract.** The ABI, with the layout of every output, lives in `sim/src/abi.rs`, and the binary formats in `sim/src/plan.rs`, `sim/src/state.rs`, and `sim/src/trace.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`.
 - **No database.** Rooms live in memory. Demos are files on disk.
 
 ## Key Directories
@@ -50,8 +50,8 @@ Architectural rules that must hold:
 ```
 docker/                 Development images: sim.dev.Dockerfile, server.dev.Dockerfile
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
-  src/                  ABI, formats, movement, slice resolve
-  tests/                Movement, property, golden demo, and WASM import tests
+  src/                  ABI, formats, movement, zones, combat, slice resolve
+  tests/                Movement, combat, preview, property, golden demo, and WASM import tests
 server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, components
@@ -159,6 +159,8 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - Use Rapier for collision, character movement, and ray casts. Keep `enhanced-determinism` on, and never enable `parallel`, `simd8`, or `profiler`.
 - Rapier's character controller moves the players, but its capsule shape casts go through `sim/src/cast.rs`. Parry's own `f32` cast misses the 40 m floor at the 0.02 m gap the controller keeps. Do not switch back to the default query dispatcher.
 - The collision capsule is the configured player size shrunk on every side by the 0.02 m skin (`SKIN` in `sim/src/config.rs`), so that resting positions match the configured dimensions.
+- `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
+- Every random draw goes through `sim/src/rng.rs`, whose state is part of the world state. A shot always draws twice, whatever its spread.
 - A change that alters simulation results requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos, so once those exist, bump a sim version stored in the demo.
 
 ### TypeScript (client)
@@ -234,7 +236,7 @@ Rules:
 
 Determinism is the property most worth testing here:
 
-- **Golden demos.** `server/priv/sim_fixtures/golden.json` holds plans and per-slice state hashes. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
+- **Golden demos.** `server/priv/sim_fixtures/golden.json` holds seeds, plans, and per-slice state hashes. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
 - **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
 - **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position.
 - **Plan validation.** Property tests that plans exceeding the time budget or the turn-rate cap are rejected.

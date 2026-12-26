@@ -30,7 +30,23 @@ config :fps_game, FpsGame.Sim,
     player_radius: 0.4,
     player_height: 1.8,
     step_height: 0.3,
-    max_slope_deg: 45.0
+    max_slope_deg: 45.0,
+    # Metres from the feet to the eye, which is also the camera
+    eye_height: 1.6,
+    # Horizontal field of view
+    fov_deg: 90.0,
+    zone_min_radius: 0.5,
+    zone_max_radius: 4.0,
+    zone_max_reserve_fraction: 0.8,
+    zone_radius_accuracy_weight: 0.0,
+    spread_base_deg: 1.0,
+    spread_target_speed_weight: 1.0,
+    spread_self_speed_weight: 1.0,
+    spread_off_centre_weight: 1.0,
+    fire_interval_ticks: 6,
+    bullet_speed: 60.0,
+    bullet_damage: 25,
+    player_health: 100
   ]
 
 # Configure the endpoint
@@ -49,10 +65,6 @@ config :fps_game, FpsGameWeb.SandboxController,
   presentation: [
     # Speed of action-phase playback, 1.0 being real time
     playback_speed: 0.5,
-    # Metres from the feet to the camera
-    eye_height: 1.6,
-    # Horizontal field of view
-    fov_deg: 90.0,
     # Hundredths of a degree turned per pixel of mouse movement
     mouse_sensitivity_cdeg_per_px: 10.0
   ]

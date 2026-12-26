@@ -1,5 +1,6 @@
 //! Match constants, passed in as JSON by the host.
 
+use std::f32::consts::PI;
 use std::ops::RangeInclusive;
 
 use serde::Deserialize;
@@ -27,6 +28,24 @@ pub struct Config {
     pub player_height: f32,
     pub step_height: f32,
     pub max_slope_deg: f32,
+    /// From the feet to the eye, which sees and shoots.
+    pub eye_height: f32,
+    /// Angle across the whole view.
+    pub fov_deg: f32,
+    pub zone_min_radius: f32,
+    pub zone_max_radius: f32,
+    /// Share of the slice that the largest zone reserves.
+    pub zone_max_reserve_fraction: f32,
+    pub zone_radius_accuracy_weight: f32,
+    /// Half-angle of the spread cone with everything in the shooter's favour.
+    pub spread_base_deg: f32,
+    pub spread_target_speed_weight: f32,
+    pub spread_self_speed_weight: f32,
+    pub spread_off_centre_weight: f32,
+    pub fire_interval_ticks: u16,
+    pub bullet_speed: f32,
+    pub bullet_damage: u32,
+    pub player_health: u32,
 
     /// Derived: simulation ticks in one action slice.
     #[serde(skip)]
@@ -42,7 +61,7 @@ pub struct Config {
 impl Config {
     pub fn parse(json: &[u8]) -> Result<Config, SimError> {
         let mut config: Config = serde_json::from_slice(json).map_err(|_| SimError::BadConfig)?;
-        let floats = [
+        let positive = [
             config.action_seconds,
             config.turn_rate_deg_per_s,
             config.move_speed,
@@ -53,14 +72,36 @@ impl Config {
             config.player_height,
             config.step_height,
             config.max_slope_deg,
+            config.eye_height,
+            config.fov_deg,
+            config.zone_min_radius,
+            config.zone_max_radius,
+            config.bullet_speed,
         ];
-        if !floats.iter().all(|value| value.is_finite() && *value > 0.0)
+        let not_negative = [
+            config.zone_max_reserve_fraction,
+            config.zone_radius_accuracy_weight,
+            config.spread_base_deg,
+            config.spread_target_speed_weight,
+            config.spread_self_speed_weight,
+            config.spread_off_centre_weight,
+        ];
+        if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
+            || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
             || !TICK_RATES.contains(&config.tick_rate)
             || config.player_radius <= SKIN
             // Shrinking takes `SKIN` off the radius and off both ends, so the
             // capsule's segment is as long as that of the full-size player.
             || config.player_height < 2.0 * config.player_radius
             || config.max_slope_deg >= 90.0
+            || config.eye_height > config.player_height
+            || config.fov_deg >= 180.0
+            || config.zone_max_radius <= config.zone_min_radius
+            || config.zone_max_reserve_fraction > 1.0
+            || config.spread_base_deg > 180.0
+            || config.fire_interval_ticks == 0
+            || config.bullet_damage == 0
+            || config.player_health == 0
         {
             return Err(SimError::BadConfig);
         }
@@ -75,6 +116,28 @@ impl Config {
         config.turn_cap =
             (f64::from(config.turn_rate_deg_per_s) * 100.0 / tick_rate).floor() as i64;
         Ok(config)
+    }
+
+    /// Angle from the centre of the view to its edge, in radians.
+    pub fn half_fov(&self) -> f32 {
+        self.fov_deg * (PI / 360.0)
+    }
+
+    /// Where `radius` lies between the smallest zone, 0, and the largest, 1.
+    pub fn zone_size(&self, radius: f32) -> f64 {
+        let [radius, min, max] =
+            [radius, self.zone_min_radius, self.zone_max_radius].map(f64::from);
+        (radius - min) / (max - min)
+    }
+
+    /// Ticks at the end of the slice that a zone of `radius` takes from the
+    /// plan. Half a tick rounds up.
+    pub fn zone_reserved_ticks(&self, radius: f32) -> Result<u16, SimError> {
+        if !(self.zone_min_radius..=self.zone_max_radius).contains(&radius) {
+            return Err(SimError::PlanBadZone);
+        }
+        let share = f64::from(self.zone_max_reserve_fraction) * self.zone_size(radius);
+        Ok((f64::from(self.ticks_per_slice) * share).round() as u16)
     }
 }
 
@@ -149,6 +212,11 @@ mod tests {
             "player_height",
             "step_height",
             "max_slope_deg",
+            "eye_height",
+            "fov_deg",
+            "zone_min_radius",
+            "zone_max_radius",
+            "bullet_speed",
         ] {
             // 1e39 overflows f32 to infinity.
             for value in [0.0, -1.0, 1e39] {
@@ -158,6 +226,79 @@ mod tests {
                     "{key} = {value}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn weights_may_be_zero_but_not_negative() {
+        for key in [
+            "zone_max_reserve_fraction",
+            "zone_radius_accuracy_weight",
+            "spread_base_deg",
+            "spread_target_speed_weight",
+            "spread_self_speed_weight",
+            "spread_off_centre_weight",
+        ] {
+            assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
+            for value in [-0.1, 1e39] {
+                assert_eq!(
+                    parse_with(key, json!(value)),
+                    Err(SimError::BadConfig),
+                    "{key} = {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn counts_must_be_positive_integers() {
+        for key in ["fire_interval_ticks", "bullet_damage", "player_health"] {
+            assert!(parse_with(key, json!(1)).is_ok(), "{key}");
+            for value in [json!(0), json!(-1), json!(1.5)] {
+                assert_eq!(parse_with(key, value), Err(SimError::BadConfig), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn combat_values_have_upper_bounds() {
+        for (key, highest, too_high) in [
+            ("eye_height", 1.8, 1.81),
+            ("fov_deg", 179.0, 180.0),
+            ("zone_min_radius", 3.9, 4.0),
+            ("zone_max_reserve_fraction", 1.0, 1.01),
+            ("spread_base_deg", 180.0, 181.0),
+        ] {
+            assert!(parse_with(key, json!(highest)).is_ok(), "{key}");
+            assert_eq!(
+                parse_with(key, json!(too_high)),
+                Err(SimError::BadConfig),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn reservation_grows_linearly_with_the_radius() {
+        let config = Config::parse(CONFIG).unwrap();
+        // 60 * 0.8 * (r - 0.5) / 3.5
+        for (radius, ticks) in [
+            (0.5, 0),
+            // 0.48 and 0.51
+            (0.535, 0),
+            (0.5375, 1),
+            (1.0, 7),
+            (2.25, 24),
+            (4.0, 48),
+        ] {
+            assert_eq!(config.zone_reserved_ticks(radius), Ok(ticks), "{radius}");
+        }
+        for radius in [0.49, 4.01, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                config.zone_reserved_ticks(radius),
+                Err(SimError::PlanBadZone),
+                "{radius}"
+            );
         }
     }
 
@@ -178,7 +319,10 @@ mod tests {
             parse_with("player_height", json!(0.7)),
             Err(SimError::BadConfig)
         );
-        assert!(parse_with("player_height", json!(0.8)).is_ok());
+        let mut lowest: Value = serde_json::from_slice(CONFIG).unwrap();
+        lowest["player_height"] = json!(0.8);
+        lowest["eye_height"] = json!(0.7);
+        assert!(Config::parse(lowest.to_string().as_bytes()).is_ok());
     }
 
     #[test]

@@ -1,21 +1,36 @@
 //! World state between slices.
 //!
-//! Little-endian: `u16 version`, `u8 player_count`, `u32 slice_index`, then per
-//! player `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`,
-//! `grounded: u8`. Hosts store and return these bytes untouched.
+//! Little-endian: `u16 version`, `u8 player_count`, `u32 slice_index`,
+//! `u64 rng`, `u32 next_bullet_id`, `u32 bullet_count`, then per player
+//! `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`, `health: u32`,
+//! `frags: i32`, `cooldown: u16` in ticks, `flags: u8` (bit 0 = grounded,
+//! bit 1 = alive, which is set exactly when `health` is not 0), then per bullet
+//! in flight, oldest first, `id: u32`, `pos: 3 x f32`, `vel: 3 x f32`,
+//! `owner: u8`. Hosts store and return these bytes untouched.
 
 use crate::angle::{PITCH_RANGE, YAW_RANGE};
 use crate::error::SimError;
+use crate::map::Spawn;
+use crate::rng::Rng;
 
-pub const VERSION: u16 = 1;
-pub const HEADER_LEN: usize = 7;
-pub const PLAYER_LEN: usize = 25;
+pub const VERSION: u16 = 2;
+pub const HEADER_LEN: usize = 23;
+pub const PLAYER_LEN: usize = 35;
+pub const BULLET_LEN: usize = 29;
+
+pub const GROUNDED: u8 = 1;
+pub const ALIVE: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub slice_index: u32,
+    pub rng: Rng,
+    /// The next shot's id. Ids tell bullets apart from tick to tick.
+    pub next_bullet_id: u32,
     /// Between 1 and 255 players.
     pub players: Vec<Player>,
+    /// In flight, in the order they were fired.
+    pub bullets: Vec<Bullet>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,71 +43,171 @@ pub struct Player {
     /// Centidegrees, -8900..=8900.
     pub pitch: i32,
     pub grounded: bool,
+    /// 0 means dead.
+    pub health: u32,
+    pub frags: i32,
+    /// The player can fire once this many more ticks have begun.
+    pub cooldown: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bullet {
+    pub id: u32,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    /// Index of the player who fired it.
+    pub owner: u8,
 }
 
 impl State {
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEADER_LEN + PLAYER_LEN * self.players.len());
+        let mut bytes = Vec::with_capacity(
+            HEADER_LEN + PLAYER_LEN * self.players.len() + BULLET_LEN * self.bullets.len(),
+        );
         bytes.extend(VERSION.to_le_bytes());
         bytes.push(self.players.len() as u8);
         bytes.extend(self.slice_index.to_le_bytes());
+        bytes.extend(self.rng.0.to_le_bytes());
+        bytes.extend(self.next_bullet_id.to_le_bytes());
+        bytes.extend((self.bullets.len() as u32).to_le_bytes());
         for player in &self.players {
-            for value in player.pos {
-                bytes.extend(value.to_le_bytes());
-            }
+            put_vector(&mut bytes, player.pos);
             bytes.extend(player.vel_y.to_le_bytes());
             bytes.extend(player.yaw.to_le_bytes());
             bytes.extend(player.pitch.to_le_bytes());
-            bytes.push(u8::from(player.grounded));
+            bytes.extend(player.health.to_le_bytes());
+            bytes.extend(player.frags.to_le_bytes());
+            bytes.extend(player.cooldown.to_le_bytes());
+            let grounded = if player.grounded { GROUNDED } else { 0 };
+            let alive = if player.is_alive() { ALIVE } else { 0 };
+            bytes.push(grounded | alive);
+        }
+        for bullet in &self.bullets {
+            bytes.extend(bullet.id.to_le_bytes());
+            put_vector(&mut bytes, bullet.pos);
+            put_vector(&mut bytes, bullet.vel);
+            bytes.push(bullet.owner);
         }
         bytes
     }
 
     pub fn decode(bytes: &[u8]) -> Result<State, SimError> {
-        let (header, body) = bytes
-            .split_first_chunk::<HEADER_LEN>()
-            .ok_or(SimError::BadState)?;
-        let [v0, v1, player_count, s0, s1, s2, s3] = *header;
-        let (players, rest) = body.as_chunks::<PLAYER_LEN>();
-        if u16::from_le_bytes([v0, v1]) != VERSION
-            || player_count == 0
-            || players.len() != usize::from(player_count)
-            || !rest.is_empty()
-        {
-            return Err(SimError::BadState);
+        State::try_decode(bytes).ok_or(SimError::BadState)
+    }
+
+    fn try_decode(bytes: &[u8]) -> Option<State> {
+        let (version, bytes) = bytes.split_first_chunk()?;
+        let (&player_count, bytes) = bytes.split_first()?;
+        let (slice_index, bytes) = bytes.split_first_chunk()?;
+        let (rng, bytes) = bytes.split_first_chunk()?;
+        let (next_bullet_id, bytes) = bytes.split_first_chunk()?;
+        let (bullet_count, bytes) = bytes.split_first_chunk()?;
+        if u16::from_le_bytes(*version) != VERSION || player_count == 0 {
+            return None;
         }
-        Ok(State {
-            slice_index: u32::from_le_bytes([s0, s1, s2, s3]),
+        let (players, bytes) = bytes.split_at_checked(PLAYER_LEN * usize::from(player_count))?;
+        let (bullets, rest) = bytes.as_chunks::<BULLET_LEN>();
+        if u32::try_from(bullets.len()) != Ok(u32::from_le_bytes(*bullet_count)) || !rest.is_empty()
+        {
+            return None;
+        }
+        Some(State {
+            slice_index: u32::from_le_bytes(*slice_index),
+            rng: Rng(u64::from_le_bytes(*rng)),
+            next_bullet_id: u32::from_le_bytes(*next_bullet_id),
             players: players
+                .as_chunks()
+                .0
                 .iter()
                 .map(Player::decode)
-                .collect::<Result<_, _>>()?,
+                .collect::<Option<_>>()?,
+            bullets: bullets
+                .iter()
+                .map(|bullet| Bullet::decode(bullet, player_count))
+                .collect::<Option<_>>()?,
         })
+    }
+
+    pub fn player_mut(&mut self, index: u32) -> Result<&mut Player, SimError> {
+        self.players
+            .get_mut(index as usize)
+            .ok_or(SimError::BadPlayerIndex)
     }
 }
 
 impl Player {
-    fn decode(bytes: &[u8; PLAYER_LEN]) -> Result<Player, SimError> {
+    /// A player who just entered the match.
+    pub fn at_spawn(spawn: &Spawn, health: u32) -> Player {
+        Player {
+            pos: spawn.pos,
+            vel_y: 0.0,
+            yaw: spawn.yaw_cdeg,
+            pitch: 0,
+            grounded: true,
+            health,
+            frags: 0,
+            cooldown: 0,
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.health > 0
+    }
+
+    /// Turns the view by centidegrees. Yaw wraps, pitch stops at its limits.
+    pub fn turn(&mut self, yaw_delta: i32, pitch_delta: i32) {
+        let full_turn = YAW_RANGE.end() + 1;
+        self.yaw = (self.yaw + yaw_delta % full_turn).rem_euclid(full_turn);
+        self.pitch = self
+            .pitch
+            .saturating_add(pitch_delta)
+            .clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end());
+    }
+
+    fn decode(bytes: &[u8; PLAYER_LEN]) -> Option<Player> {
         let (words, tail) = bytes.as_chunks::<4>();
         let float = |index: usize| f32::from_le_bytes(words[index]);
         let int = |index: usize| i32::from_le_bytes(words[index]);
+        let flags = tail[2];
         let player = Player {
             pos: [float(0), float(1), float(2)],
             vel_y: float(3),
             yaw: int(4),
             pitch: int(5),
-            grounded: tail[0] == 1,
+            health: u32::from_le_bytes(words[6]),
+            frags: int(7),
+            cooldown: u16::from_le_bytes([tail[0], tail[1]]),
+            grounded: flags & GROUNDED != 0,
         };
         let valid = player.pos.iter().all(|value| value.is_finite())
             && player.vel_y.is_finite()
             && YAW_RANGE.contains(&player.yaw)
             && PITCH_RANGE.contains(&player.pitch)
-            && tail[0] <= 1;
-        if valid {
-            Ok(player)
-        } else {
-            Err(SimError::BadState)
-        }
+            && flags & !(GROUNDED | ALIVE) == 0
+            && (flags & ALIVE != 0) == player.is_alive();
+        valid.then_some(player)
+    }
+}
+
+impl Bullet {
+    fn decode(bytes: &[u8; BULLET_LEN], player_count: u8) -> Option<Bullet> {
+        let (words, tail) = bytes.as_chunks::<4>();
+        let float = |index: usize| f32::from_le_bytes(words[index]);
+        let bullet = Bullet {
+            id: u32::from_le_bytes(words[0]),
+            pos: [float(1), float(2), float(3)],
+            vel: [float(4), float(5), float(6)],
+            owner: tail[0],
+        };
+        let finite = |vector: [f32; 3]| vector.iter().all(|value| value.is_finite());
+        (finite(bullet.pos) && finite(bullet.vel) && bullet.owner < player_count).then_some(bullet)
+    }
+}
+
+/// Appends three little-endian floats.
+pub fn put_vector(bytes: &mut Vec<u8>, vector: [f32; 3]) {
+    for value in vector {
+        bytes.extend(value.to_le_bytes());
     }
 }
 
@@ -110,6 +225,8 @@ mod tests {
     fn state() -> State {
         State {
             slice_index: 0x0102_0304,
+            rng: Rng(0x1112_1314_1516_1718),
+            next_bullet_id: 0x2122_2324,
             players: vec![
                 Player {
                     pos: [1.5, -2.25, 1e-3],
@@ -117,6 +234,9 @@ mod tests {
                     yaw: 35999,
                     pitch: -8900,
                     grounded: false,
+                    health: 75,
+                    frags: -2,
+                    cooldown: 0x0506,
                 },
                 Player {
                     pos: [-0.0, 3.0, 16.0],
@@ -124,8 +244,17 @@ mod tests {
                     yaw: 0,
                     pitch: 8900,
                     grounded: true,
+                    health: 0,
+                    frags: 3,
+                    cooldown: 0,
                 },
             ],
+            bullets: vec![Bullet {
+                id: 0x3132_3334,
+                pos: [4.0, 5.0, 6.0],
+                vel: [-60.0, 0.5, 0.25],
+                owner: 1,
+            }],
         }
     }
 
@@ -147,48 +276,59 @@ mod tests {
     #[test]
     fn layout_is_fixed() {
         let bytes = state().encode();
-        assert_eq!(bytes.len(), 7 + 25 * 2);
-        assert_eq!(bytes[..7], [1, 0, 2, 4, 3, 2, 1]);
-        assert_eq!(bytes[7..11], 1.5f32.to_le_bytes());
-        assert_eq!(bytes[19..23], (-9.5f32).to_le_bytes());
-        assert_eq!(bytes[23..27], 35999i32.to_le_bytes());
-        assert_eq!(bytes[27..31], (-8900i32).to_le_bytes());
-        assert_eq!(bytes[31], 0);
-        assert_eq!(bytes[56], 1);
+        let bullets = 23 + 35 * 2;
+        assert_eq!(bytes.len(), bullets + 29);
+        assert_eq!(bytes[..7], [2, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
+        assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
+        assert_eq!(bytes[19..23], 1u32.to_le_bytes());
+        assert_eq!(bytes[23..27], 1.5f32.to_le_bytes());
+        assert_eq!(bytes[35..39], (-9.5f32).to_le_bytes());
+        assert_eq!(bytes[39..43], 35999i32.to_le_bytes());
+        assert_eq!(bytes[43..47], (-8900i32).to_le_bytes());
+        assert_eq!(bytes[47..51], 75u32.to_le_bytes());
+        assert_eq!(bytes[51..55], (-2i32).to_le_bytes());
+        // Cooldown, then alive but not grounded; the other player is dead.
+        assert_eq!(bytes[55..58], [6, 5, 0b10]);
+        assert_eq!(bytes[92], 0b01);
+        assert_eq!(bytes[bullets..bullets + 4], 0x3132_3334u32.to_le_bytes());
+        assert_eq!(bytes[bullets + 4..bullets + 8], 4f32.to_le_bytes());
+        assert_eq!(bytes[bullets + 16..bullets + 20], (-60f32).to_le_bytes());
+        assert_eq!(bytes[bullets + 28], 1);
     }
 
     #[test]
     fn wrong_length_is_rejected() {
         let mut bytes = state().encode();
-        assert_eq!(State::decode(&[]), Err(SimError::BadState));
-        assert_eq!(
-            State::decode(&bytes[..bytes.len() - 1]),
-            Err(SimError::BadState)
-        );
-        assert_eq!(
-            State::decode(&bytes[..HEADER_LEN + PLAYER_LEN]),
-            Err(SimError::BadState)
-        );
+        for len in [0, 22, 23, 23 + 35, 23 + 35 * 2, bytes.len() - 1] {
+            assert_eq!(State::decode(&bytes[..len]), Err(SimError::BadState));
+        }
         bytes.push(0);
         assert_eq!(State::decode(&bytes), Err(SimError::BadState));
+        for count in [0u32, 2, u32::MAX] {
+            assert_eq!(
+                decode_with(19, &count.to_le_bytes()),
+                Err(SimError::BadState)
+            );
+        }
     }
 
     #[test]
     fn wrong_version_is_rejected() {
-        assert_eq!(decode_with(0, &[2, 0]), Err(SimError::BadState));
+        assert_eq!(decode_with(0, &[1, 0]), Err(SimError::BadState));
     }
 
     #[test]
     fn zero_players_are_rejected() {
-        assert_eq!(
-            State::decode(&[1, 0, 0, 0, 0, 0, 0]),
-            Err(SimError::BadState)
-        );
+        let mut bytes = [0; HEADER_LEN];
+        bytes[0] = 2;
+        assert_eq!(State::decode(&bytes), Err(SimError::BadState));
     }
 
     #[test]
     fn non_finite_floats_are_rejected() {
-        for offset in [7, 11, 15, 19] {
+        // Of a player, then of the bullet.
+        for offset in [23, 27, 31, 35, 97, 101, 105, 109, 113, 117] {
             for value in [f32::NAN, f32::INFINITY] {
                 assert_eq!(
                     decode_with(offset, &value.to_le_bytes()),
@@ -199,25 +339,39 @@ mod tests {
     }
 
     #[test]
-    fn yaw_out_of_range_is_rejected() {
-        for yaw in [-1i32, 36000] {
-            assert_eq!(decode_with(23, &yaw.to_le_bytes()), Err(SimError::BadState));
-        }
-    }
-
-    #[test]
-    fn pitch_out_of_range_is_rejected() {
-        for pitch in [-8901i32, 8901] {
+    fn angles_out_of_range_are_rejected() {
+        for (offset, angle) in [(39, -1i32), (39, 36000), (43, -8901), (43, 8901)] {
             assert_eq!(
-                decode_with(27, &pitch.to_le_bytes()),
+                decode_with(offset, &angle.to_le_bytes()),
                 Err(SimError::BadState)
             );
         }
     }
 
     #[test]
-    fn grounded_must_be_a_boolean() {
-        assert_eq!(decode_with(31, &[2]), Err(SimError::BadState));
+    fn flags_must_be_known_and_agree_with_the_health() {
+        assert!(decode_with(57, &[0b11]).is_ok());
+        for flags in [0b00, 0b01, 0b110] {
+            assert_eq!(decode_with(57, &[flags]), Err(SimError::BadState));
+        }
+        assert_eq!(decode_with(47, &[0; 4]), Err(SimError::BadState));
+        assert_eq!(decode_with(92, &[0b11]), Err(SimError::BadState));
+    }
+
+    #[test]
+    fn bullet_owner_must_be_a_player() {
+        assert!(decode_with(121, &[0]).is_ok());
+        assert_eq!(decode_with(121, &[2]), Err(SimError::BadState));
+    }
+
+    #[test]
+    fn turning_wraps_yaw_and_clamps_pitch() {
+        let mut player = state().players[0];
+        player.turn(2, -1);
+        assert_eq!((player.yaw, player.pitch), (1, -8900));
+        player.turn(i32::MIN, i32::MAX);
+        // 1 - 2147483648 = -59653 * 36000 + 24353
+        assert_eq!((player.yaw, player.pitch), (24353, 8900));
     }
 
     #[test]

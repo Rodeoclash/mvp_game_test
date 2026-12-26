@@ -22,6 +22,8 @@ struct Golden {
 struct GoldenScenario {
     name: String,
     player_count: usize,
+    /// 16 lowercase hex digits, because JSON numbers lose bits in JavaScript.
+    seed: String,
     slices: Vec<GoldenSlice>,
 }
 
@@ -44,7 +46,9 @@ fn replay() -> Golden {
         .into_iter()
         .map(|scenario| {
             let player_count = scenario.slices[0].len();
-            let mut state = sim.initial_state(player_count as u32).unwrap();
+            let mut state = sim
+                .initial_state(player_count as u32, scenario.seed)
+                .unwrap();
             let slices = scenario
                 .slices
                 .iter()
@@ -63,6 +67,7 @@ fn replay() -> Golden {
             GoldenScenario {
                 name: scenario.name.to_owned(),
                 player_count,
+                seed: format!("{:016x}", scenario.seed),
                 slices,
             }
         })

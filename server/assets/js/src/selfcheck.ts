@@ -4,6 +4,8 @@ import { loadSim, type Sim } from "./sim";
 interface Scenario {
   name: string;
   player_count: number;
+  /** 16 hex digits. */
+  seed: string;
   slices: { plans: string[]; hash: string }[];
 }
 
@@ -53,7 +55,10 @@ export async function runSelfcheck(root: HTMLElement): Promise<void> {
 }
 
 function matchesServer(sim: Sim, scenario: Scenario): boolean {
-  let state = sim.initialState(scenario.player_count);
+  let state = sim.initialState(
+    scenario.player_count,
+    BigInt(`0x${scenario.seed}`),
+  );
   for (const slice of scenario.slices) {
     const plans = slice.plans.map((plan) => Uint8Array.fromHex(plan));
     const resolved = sim.resolve(state, plans);

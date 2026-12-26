@@ -173,8 +173,8 @@ test("looking past the pitch limit costs no time", () => {
 test.each([1, -1])("the simulation has the same pitch limit, %i", (sign) => {
   const frame = { forward: 0, strafe: 0, jump: false, yaw: 0 };
   const plan = encodePlan(Array(16).fill({ ...frame, pitch: sign * 600 }));
-  const { state } = sim.preview(sim.initialState(1), 0, plan);
-  expect(decodeState(state).players[0].pitch).toBe(sign * MAX_PITCH);
+  const { state } = sim.preview(sim.initialState(1, 0n), 0, plan);
+  expect(decodeState(state).players[0].pose.pitch).toBe(sign * MAX_PITCH);
 });
 
 test("the committed slice ends where the ghost stood", () => {

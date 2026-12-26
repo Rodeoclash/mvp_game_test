@@ -6,6 +6,7 @@ use common::{Plan, TICKS, TURN_CAP, decode_trace, encode_plans, sim};
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
 use fps_sim::state::State;
+use fps_sim::trace::EventKind;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -45,8 +46,41 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
             .fold(Plan::default(), |plan, (frame, ticks)| {
                 plan.hold(frame, ticks)
             });
-        plan.0.truncate(TICKS);
+        plan.frames.truncate(TICKS);
         plan
+    })
+}
+
+/// A plan that also watches a place in the middle of the arena, cut down to what the zone
+/// leaves of the budget.
+fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
+    let anchor = (-5f32..5.0, 0f32..2.0, -9f32..3.0);
+    (valid_plan(), anchor, 0.5f32..=4.0).prop_map(|(mut plan, (x, y, z), radius)| {
+        let reserved = sim().zone_reserved_ticks(radius).unwrap();
+        plan.frames.truncate(TICKS - reserved as usize);
+        plan.watch([x, y, z], radius)
+    })
+}
+
+/// Players in the middle of the arena, by x, z and yaw. From their spawns,
+/// random zones would hardly see anyone.
+#[derive(Clone, Debug)]
+struct Brawl {
+    seed: u64,
+    places: Vec<(f32, f32, i32)>,
+    slices: Vec<Vec<Plan>>,
+}
+
+fn valid_brawl() -> impl Strategy<Value = Brawl> {
+    (2usize..=6, 1usize..=4).prop_flat_map(|(players, slices)| {
+        let place = (-5f32..5.0, -9f32..3.0, 0i32..36000);
+        let plan = prop_oneof![4 => valid_plan_with_zone(), 1 => valid_plan()];
+        let slices = vec(vec(plan, players), slices);
+        (any::<u64>(), vec(place, players), slices).prop_map(|(seed, places, slices)| Brawl {
+            seed,
+            places,
+            slices,
+        })
     })
 }
 
@@ -75,7 +109,7 @@ proptest! {
     #[test]
     fn players_stay_in_the_arena_and_do_not_affect_each_other(slices in valid_match()) {
         let sim = sim();
-        let mut state = sim.initial_state(slices[0].len() as u32).unwrap();
+        let mut state = sim.initial_state(slices[0].len() as u32, 0).unwrap();
         for plans in &slices {
             let before = State::decode(&state).unwrap();
             state = sim.resolve(&state, &encode_plans(plans)).unwrap().state;
@@ -89,8 +123,8 @@ proptest! {
                 prop_assert!((-0.1..=8.0).contains(&y), "{:?}", player.pos);
 
                 let alone = State {
-                    slice_index: before.slice_index,
                     players: vec![before.players[index]],
+                    ..before.clone()
                 };
                 let resolved = sim.resolve(&alone.encode(), &plan.encode()).unwrap();
                 let alone = State::decode(&resolved.state).unwrap();
@@ -100,22 +134,87 @@ proptest! {
     }
 
     #[test]
+    fn combat_keeps_the_state_valid_and_adds_up(brawl in valid_brawl()) {
+        let sim = sim();
+        let start = sim.initial_state(brawl.places.len() as u32, brawl.seed).unwrap();
+        let mut state = State::decode(&start).unwrap();
+        for (player, (x, z, yaw)) in state.players.iter_mut().zip(brawl.places) {
+            player.pos = [x, 0.0, z];
+            player.yaw = yaw;
+        }
+        for plans in &brawl.slices {
+            let start = state.encode();
+            let resolved = sim.resolve(&start, &encode_plans(plans)).unwrap();
+            prop_assert_eq!(&resolved, &sim.resolve(&start, &encode_plans(plans)).unwrap());
+            let after = State::decode(&resolved.state).unwrap();
+            let ticks = decode_trace(&resolved.trace);
+
+            let mut health: Vec<_> = state.players.iter().map(|player| player.health).collect();
+            let mut frags: Vec<_> = state.players.iter().map(|player| player.frags).collect();
+            let mut in_flight: Vec<_> = state.bullets.iter().map(|bullet| bullet.id).collect();
+            for tick in &ticks {
+                for event in &tick.events {
+                    match event.kind {
+                        EventKind::Shot { .. } => in_flight.push(event.bullet),
+                        EventKind::Hit { victim, killed } => {
+                            in_flight.retain(|id| *id != event.bullet);
+                            let health = &mut health[usize::from(victim)];
+                            prop_assert_eq!(killed, (1..=25).contains(health));
+                            *health = health.saturating_sub(25);
+                            frags[usize::from(event.owner)] += i32::from(killed);
+                            prop_assert_ne!(event.owner, victim);
+                        }
+                        EventKind::Impact => in_flight.retain(|id| *id != event.bullet),
+                    }
+                }
+                let shown: Vec<_> = tick.players.iter().map(|player| player.health).collect();
+                prop_assert_eq!(&shown, &health);
+                // Bullets that leave over the walls do so without an event.
+                let listed: Vec<_> = tick.bullets.iter().map(|bullet| bullet.id).collect();
+                in_flight.retain(|id| listed.contains(id));
+                prop_assert_eq!(&listed, &in_flight);
+            }
+
+            for (index, player) in after.players.iter().enumerate() {
+                let expected = if health[index] == 0 { 100 } else { health[index] };
+                prop_assert_eq!(player.health, expected);
+                prop_assert_eq!(player.frags, frags[index]);
+            }
+
+            // Until its death, a player walks and sees as if it were alone.
+            for (index, plan) in plans.iter().enumerate() {
+                let preview = sim.preview(&start, index as u32, &plan.encode()).unwrap();
+                for (alone, tick) in decode_trace(&preview.trace).iter().zip(&ticks) {
+                    let (alone, together) = (alone.players[0], tick.players[index]);
+                    if !together.alive {
+                        break;
+                    }
+                    prop_assert_eq!(alone.pos, together.pos);
+                    prop_assert_eq!(alone.zone_live, together.zone_live);
+                }
+            }
+            state = after;
+        }
+    }
+
+    #[test]
     fn chained_previews_equal_one_preview_of_both_plans(
         before in valid_plan(),
-        plan in valid_plan(),
+        plan in valid_plan_with_zone(),
         split in any::<prop::sample::Index>(),
     ) {
         let sim = sim();
-        let start = sim.initial_state(1).unwrap();
+        let start = sim.initial_state(1, 0).unwrap();
         let start = sim.preview(&start, 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
-        let (first, second) = plan.0.split_at(split.index(plan.0.len() + 1));
-        let first = sim.preview(&start, 0, &Plan(first.to_vec()).encode()).unwrap();
-        let second = sim
-            .preview(&first.state, 0, &Plan(second.to_vec()).encode())
-            .unwrap();
+        // Each part names the zone again.
+        let part = |frames: &[Frame]| Plan { frames: frames.to_vec(), zone: plan.zone }.encode();
+        let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
+        let first = sim.preview(&start, 0, &part(first)).unwrap();
+        let second = sim.preview(&first.state, 0, &part(second)).unwrap();
         prop_assert_eq!(second.state, whole.state);
+        prop_assert_eq!(second.zone_live, whole.zone_live);
         let mut points = decode_trace(&first.trace);
         points.extend(decode_trace(&second.trace));
         prop_assert_eq!(points, decode_trace(&whole.trace));
@@ -129,11 +228,11 @@ proptest! {
     ) {
         let sim = sim();
         let mut plan = plan;
-        plan.0.truncate(TICKS - 1);
-        plan.0.insert(position.index(plan.0.len() + 1), frame);
+        plan.frames.truncate(TICKS - 1);
+        plan.frames.insert(position.index(plan.frames.len() + 1), frame);
         let plan = plan.encode();
         prop_assert_eq!(sim.validate_plan(&plan), Err(SimError::PlanTurnRate));
-        let state = sim.initial_state(1).unwrap();
+        let state = sim.initial_state(1, 0).unwrap();
         prop_assert_eq!(sim.resolve(&state, &plan), Err(SimError::PlanTurnRate));
     }
 }
