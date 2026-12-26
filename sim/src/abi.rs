@@ -10,10 +10,10 @@ use std::mem::MaybeUninit;
 use std::{ptr, slice};
 
 use crate::error::SimError;
-use crate::state::put_vector;
+use crate::state::{State, put_vector};
 use crate::{Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 3;
+const ABI_VERSION: u32 = 4;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -208,6 +208,19 @@ pub unsafe extern "C" fn sim_preview(
     )
 }
 
+/// Outputs, little-endian, per player in index order: `i32 frags`, `u32 health`,
+/// `u8 alive` (0 or 1). Works without [`sim_init`].
+///
+/// # Safety
+///
+/// `state_ptr` must be valid for reads of `state_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_scores(state_ptr: *const u8, state_len: usize) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    status(State::decode(state).map(|state| OUTPUT.set(state.scores())))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sim_out_ptr() -> *const u8 {
     OUTPUT.with_borrow(|output| output.as_ptr())
@@ -366,6 +379,19 @@ mod tests {
             assert_eq!(preview(&state[1..], 1, &plan), 4);
             assert_eq!(preview(&state, 1, &plan[..9]), 5);
             assert_eq!(preview(&state, 2, &plan), 11);
+        });
+    }
+
+    #[test]
+    fn scores_are_output_per_player() {
+        with_fresh_instance(|| {
+            // SAFETY: the slice is readable.
+            let scores = |state: &[u8]| unsafe { sim_scores(state.as_ptr(), state.len()) };
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(2, 0).unwrap();
+            assert_eq!(scores(&state), 0);
+            assert_eq!(output(), [0, 0, 0, 0, 100, 0, 0, 0, 1].repeat(2));
+            assert_eq!(scores(&state[1..]), 4);
         });
     }
 

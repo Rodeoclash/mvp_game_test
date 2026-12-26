@@ -7,6 +7,7 @@ defmodule FpsGame.Sim do
   A simulation handles one call at a time. Give each process that needs one its own instance.
   """
 
+  alias FpsGame.Sim.Compiled
   alias Wasmex.Memory
 
   @errors %{
@@ -58,6 +59,9 @@ defmodule FpsGame.Sim do
   """
   @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
 
+  @typedoc "One player's line of the scoreboard."
+  @type score :: %{frags: integer(), health: non_neg_integer(), alive: boolean()}
+
   @typedoc "All randomness of a match follows from its seed."
   @type seed :: 0..0xFFFF_FFFF_FFFF_FFFF
 
@@ -85,8 +89,8 @@ defmodule FpsGame.Sim do
   """
   @spec open(config_json :: binary(), map_json :: binary()) :: {:ok, t()} | {:error, error()}
   def open(config_json, map_json) when is_binary(config_json) and is_binary(map_json) do
-    {:ok, pid} = Wasmex.start_link(%{bytes: File.read!(wasm_path())})
-    {:ok, store} = Wasmex.store(pid)
+    %{store: store} = instance = Compiled.new_instance()
+    {:ok, pid} = Wasmex.start_link(instance)
     {:ok, memory} = Wasmex.memory(pid)
     sim = %__MODULE__{pid: pid, store: store, memory: memory}
 
@@ -182,9 +186,9 @@ defmodule FpsGame.Sim do
   @doc """
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
-  `player` is the player's index. Everyone else stays as they are, and nobody fires. Previewing two
-  plans in turn equals previewing their concatenation, if both name the same zone. Only the length
-  of each plan is limited, not the total.
+  `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
+  fires. Previewing two plans in turn equals previewing their concatenation, if both name the same
+  zone. Only the length of each plan is limited, not the total.
   """
   @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, previewed()} | {:error, error()}
@@ -195,6 +199,19 @@ defmodule FpsGame.Sim do
         read_output(sim)
 
       {:ok, %{state: state, trace: trace, zone_live: zone_live == 1}}
+    end
+  end
+
+  @doc "The scoreboard of `state`, in player order."
+  @spec scores(t(), state :: binary()) :: {:ok, [score()]} | {:error, error()}
+  def scores(%__MODULE__{} = sim, state) when is_binary(state) do
+    with :ok <- call_with_inputs(sim, "sim_scores", [state]) do
+      scores =
+        for <<frags::little-signed-32, health::little-32, alive <- read_output(sim)>> do
+          %{frags: frags, health: health, alive: alive == 1}
+        end
+
+      {:ok, scores}
     end
   end
 

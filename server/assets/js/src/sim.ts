@@ -211,10 +211,10 @@ export class Sim {
 
   /**
    * Advances the player at index `player` by exactly the frames in `plan`,
-   * without ending the slice. Everyone else stays as they are, and nobody
-   * fires. Previewing two plans in turn equals previewing their concatenation,
-   * if both name the same zone. Only the length of each plan is limited, not
-   * the total.
+   * without ending the slice. Everyone else stays as they are and blocks the
+   * way, and nobody fires. Previewing two plans in turn equals previewing their
+   * concatenation, if both name the same zone. Only the length of each plan is
+   * limited, not the total.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
     const statePtr = this.#copyIn(state);

@@ -4,7 +4,8 @@
 
 use fps_sim::Sim;
 use fps_sim::plan::{Frame, Zone};
-use fps_sim::state::{ALIVE, GROUNDED, Player, State};
+use fps_sim::rng::Rng;
+use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
 use fps_sim::trace::{self, Event, EventKind, ZONE_LIVE};
 use serde_json::Value;
 
@@ -30,6 +31,12 @@ pub const BACK: Frame = Frame {
 };
 pub const RIGHT: Frame = Frame { strafe: 1, ..IDLE };
 pub const JUMP: Frame = Frame { jump: true, ..IDLE };
+
+/// Yaws.
+pub const NORTH: i32 = 0;
+pub const WEST: i32 = 9000;
+pub const SOUTH: i32 = 18000;
+pub const EAST: i32 = 27000;
 
 pub fn sim() -> Sim {
     Sim::new(CONFIG, MAP).unwrap()
@@ -268,6 +275,66 @@ pub fn run(spawn: usize, slices: &[Plan]) -> Run {
     }
 }
 
+pub fn length(vector: [f32; 3]) -> f32 {
+    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    length([0, 1, 2].map(|axis| a[axis] - b[axis]))
+}
+
+/// Distance between two bodies of the fixture size, negative if they overlap:
+/// upright capsules, 0.8 wide, around axes that are 1 m long.
+pub fn separation(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let above = ((a[1] - b[1]).abs() - 1.0).max(0.0);
+    length([a[0] - b[0], above, a[2] - b[2]]) - 0.8
+}
+
+/// A player of full health who stands at `pos`.
+pub fn player(pos: [f32; 3], yaw: i32) -> Player {
+    Player {
+        pos,
+        vel_y: 0.0,
+        yaw,
+        pitch: 0,
+        grounded: true,
+        health: 100,
+        frags: 0,
+        cooldown: 0,
+    }
+}
+
+pub fn match_of(players: &[Player]) -> State {
+    State {
+        slice_index: 0,
+        rng: Rng(0),
+        next_bullet_id: 0,
+        players: players.to_vec(),
+        bullets: vec![],
+    }
+}
+
+/// A bullet of the match's usual speed, flying towards `target`.
+pub fn bullet(id: u32, owner: u8, pos: [f32; 3], target: [f32; 3]) -> Bullet {
+    let offset = [0, 1, 2].map(|axis| target[axis] - pos[axis]);
+    let length = length(offset);
+    Bullet {
+        id,
+        pos,
+        vel: offset.map(|value| value / length * 60.0),
+        owner,
+    }
+}
+
+/// Resolves one slice.
+pub fn play(sim: &Sim, state: &State, plans: &[Plan]) -> (State, Vec<Tick>) {
+    let resolved = sim.resolve(&state.encode(), &encode_plans(plans)).unwrap();
+    (
+        State::decode(&resolved.state).unwrap(),
+        decode_trace(&resolved.trace),
+    )
+}
+
 /// A match recorded in `golden.json`.
 pub struct Scenario {
     pub name: &'static str,
@@ -276,7 +343,7 @@ pub struct Scenario {
     pub slices: Vec<Vec<Plan>>,
 }
 
-pub fn scenarios() -> [Scenario; 4] {
+pub fn scenarios() -> [Scenario; 5] {
     [
         Scenario {
             name: "solo_walk_turn_jump",
@@ -298,6 +365,11 @@ pub fn scenarios() -> [Scenario; 4] {
             // Above 2^53, where a host that reads it as a double would lose bits.
             seed: 0xfedc_ba98_7654_3211,
             slices: combat(),
+        },
+        Scenario {
+            name: "blocking",
+            seed: 0,
+            slices: blocking(),
         },
     ]
 }
@@ -377,6 +449,30 @@ fn combat() -> Vec<Vec<Plan>> {
             forward(10).watch(south, 3.0),
             idle().watch(north, 1.5),
         ],
+    ]
+}
+
+/// Players 0 and 2 meet along the west wall and players 1 and 3 along the east
+/// wall, the latter in mid-air. Then players 0 and 1 push on, player 0 a little
+/// to the side, so that it gets past.
+fn blocking() -> Vec<Vec<Plan>> {
+    let leap = |frame| {
+        let jump = Frame {
+            jump: true,
+            ..frame
+        };
+        idle().hold(frame, 45).hold(jump, 1).hold(frame, 14)
+    };
+    let back = idle().hold(BACK, 60);
+    vec![
+        vec![forward(60), leap(FORWARD), back.clone(), leap(BACK)],
+        vec![
+            idle().hold(RIGHT, 4).hold(FORWARD, 56),
+            forward(60),
+            idle(),
+            idle(),
+        ],
+        vec![back.clone(), forward(60), forward(60), back],
     ]
 }
 

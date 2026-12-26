@@ -1,12 +1,11 @@
-//! Character movement: one player, one tick, against the static level.
+//! Character movement: one player, one tick, against obstacles that stand still.
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
-use rapier3d::prelude::{Capsule, Pose, Vector};
+use rapier3d::prelude::{Capsule, Pose, QueryPipeline, Vector};
 
 use crate::config::{Config, SKIN};
-use crate::level::Level;
 use crate::plan::Frame;
 use crate::state::Player;
 
@@ -14,6 +13,9 @@ use crate::state::Player;
 const MIN_STEP_WIDTH: f32 = 0.2;
 /// Upward travel lost to a collision before it counts as hitting a ceiling.
 const CEILING_TOLERANCE: f32 = 1e-4;
+/// More than the controller looks beyond the movement and the step height: the
+/// step width, the skin, and 5 cm in search of the ground.
+const LOOKAHEAD: f32 = 0.5;
 
 /// Moves characters through a level.
 pub struct Mover {
@@ -26,6 +28,7 @@ pub struct Mover {
     move_speed: f32,
     jump_velocity: f32,
     gravity: f32,
+    step_height: f32,
 }
 
 impl Mover {
@@ -56,11 +59,19 @@ impl Mover {
             move_speed: config.move_speed,
             jump_velocity: config.jump_velocity,
             gravity: config.gravity,
+            step_height: config.step_height,
         }
     }
 
+    /// A distance from the player's body beyond which nothing can influence its
+    /// next tick, whatever the input.
+    pub fn reach(&self, player: &Player) -> f32 {
+        let vertical = player.vel_y.abs().max(self.jump_velocity) + self.gravity * self.dt;
+        (self.move_speed + vertical) * self.dt + self.step_height + LOOKAHEAD
+    }
+
     /// Advances `player` by one tick of input. Returns how far it moved.
-    pub fn step(&self, level: &Level, player: &mut Player, frame: Frame) -> Vector {
+    pub fn step(&self, obstacles: &QueryPipeline, player: &mut Player, frame: Frame) -> Vector {
         player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
 
         if player.grounded {
@@ -74,7 +85,7 @@ impl Mover {
         let feet = Vector::from(player.pos);
         let movement = self.controller.move_shape(
             self.dt,
-            &level.queries(),
+            obstacles,
             &self.capsule,
             &Pose::from_translation(feet + self.feet_to_center),
             desired,

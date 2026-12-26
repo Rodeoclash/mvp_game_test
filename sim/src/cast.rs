@@ -7,14 +7,21 @@
 //! or lose ticks of movement. Measuring the distance from the capsule's axis
 //! instead never deals with a near-zero vector, because the axis stays at least
 //! a radius away from any surface.
+//!
+//! Other players are capsules too. Those are measured from axis to axis, which
+//! has an exact solution, so that a player of the same height is met with a
+//! level normal and not climbed or slid down.
 
-use rapier3d::parry::query::details::{ShapeCastOptions, contact_support_map_support_map};
+use rapier3d::parry::query::details::{
+    ShapeCastOptions, closest_points_segment_segment_with_locations,
+    contact_support_map_support_map,
+};
 use rapier3d::parry::query::{
     ClosestPoints, Contact, DefaultQueryDispatcher, NonlinearRigidMotion, QueryDispatcher,
     ShapeCastHit, ShapeCastStatus, Unsupported,
 };
 use rapier3d::parry::query::{ShapeDistance, ShapeIntersection};
-use rapier3d::parry::shape::{Capsule, Shape, SupportMap};
+use rapier3d::parry::shape::{Capsule, Segment, Shape};
 use rapier3d::prelude::{Pose, Vector};
 
 /// Distance from the target at which a cast has arrived.
@@ -43,13 +50,31 @@ fn clean_normal(normal: Vector) -> Vector {
     Vector::new(clean(normal.x), clean(normal.y), clean(normal.z)).normalize()
 }
 
-/// Advances `capsule` by the distance it can cover without touching `shape`
-/// until it arrives. Never overshoots: running out of steps reports a hit
-/// slightly early.
+/// The closest points of a capsule and a segment.
+fn capsule_segment_contact(pos12: &Pose, capsule: &Capsule, segment: &Segment) -> Contact {
+    let axis = &capsule.segment;
+    let (on_axis, on_segment) = closest_points_segment_segment_with_locations(pos12, axis, segment);
+    let (on_axis, on_segment) = (axis.point_at(&on_axis), segment.point_at(&on_segment));
+    let offset = pos12 * on_segment - on_axis;
+    // For two axes that meet, any normal is as good. Parry takes the same one.
+    let normal1 = offset.try_normalize().unwrap_or(Vector::Y);
+    Contact::new(
+        on_axis + normal1 * capsule.radius,
+        on_segment,
+        normal1,
+        pos12.rotation.inverse() * -normal1,
+        offset.length() - capsule.radius,
+    )
+}
+
+/// Advances `capsule` by the distance it can cover without touching the other
+/// shape until it arrives. `contact_at` measures from that shape to the axis of
+/// the capsule. Never overshoots: running out of steps reports a hit slightly
+/// early.
 fn cast_capsule(
     pos12: &Pose,
     velocity: Vector,
-    shape: &dyn SupportMap,
+    contact_at: impl Fn(&Pose) -> Option<Contact>,
     capsule: &Capsule,
     options: ShapeCastOptions,
 ) -> Result<Option<ShapeCastHit>, Unsupported> {
@@ -57,8 +82,7 @@ fn cast_capsule(
     let mut steps = 0;
     loop {
         let pos = Pose::from_parts(pos12.translation + velocity * time, pos12.rotation);
-        let contact = contact_support_map_support_map(&pos, shape, &capsule.segment, f32::MAX)
-            .ok_or(Unsupported)?;
+        let contact = contact_at(&pos).ok_or(Unsupported)?;
         let normal1 = clean_normal(contact.normal1);
         let gap = contact.dist - capsule.radius - options.target_distance;
         let closing_speed = -normal1.dot(velocity);
@@ -102,11 +126,19 @@ impl QueryDispatcher for CapsuleCasts {
         g2: &dyn Shape,
         options: ShapeCastOptions,
     ) -> Result<Option<ShapeCastHit>, Unsupported> {
-        match (g1.as_support_map(), g2.as_capsule()) {
-            (Some(shape), Some(capsule)) => {
-                cast_capsule(pos12, local_vel12, shape, capsule, options)
-            }
-            _ => DefaultQueryDispatcher.cast_shapes(pos12, local_vel12, g1, g2, options),
+        let Some(capsule) = g2.as_capsule() else {
+            return DefaultQueryDispatcher.cast_shapes(pos12, local_vel12, g1, g2, options);
+        };
+        let axis = &capsule.segment;
+        if let Some(target) = g1.as_capsule() {
+            let contact_at = |pos: &Pose| Some(capsule_segment_contact(pos, target, axis));
+            cast_capsule(pos12, local_vel12, contact_at, capsule, options)
+        } else if let Some(shape) = g1.as_support_map() {
+            let contact_at =
+                |pos: &Pose| contact_support_map_support_map(pos, shape, axis, f32::MAX);
+            cast_capsule(pos12, local_vel12, contact_at, capsule, options)
+        } else {
+            DefaultQueryDispatcher.cast_shapes(pos12, local_vel12, g1, g2, options)
         }
     }
 
@@ -250,6 +282,57 @@ mod tests {
         let expected = 2.0 * 2f32.sqrt() - 0.4 - GAP;
         assert!((hit.time_of_impact - expected).abs() < 1e-4);
         assert!((hit.normal1 + velocity).length() < 1e-3);
+    }
+
+    /// Casts towards another capsule of the same size at the origin.
+    fn cast_at_capsule(from: Vector, velocity: Vector) -> Option<ShapeCastHit> {
+        let pos = Pose::from_translation(from);
+        CapsuleCasts
+            .cast_shapes(&pos, velocity, &capsule(), &capsule(), options(10.0))
+            .unwrap()
+    }
+
+    #[test]
+    fn capsules_side_by_side_meet_with_a_level_normal() {
+        // As long as the axes overlap in height, up to 1 m apart.
+        for step in 0..=40 {
+            let y = step as f32 * 0.049 - 0.98;
+            let hit = cast_at_capsule(Vector::new(3.0, y, 0.0), -Vector::X).unwrap();
+            assert!((hit.time_of_impact - (3.0 - 0.8 - GAP)).abs() < 1e-4, "{y}");
+            assert_eq!(hit.normal1, Vector::X, "{y}");
+        }
+        // 0.5 off centre, they touch at sqrt(0.82^2 - 0.5^2) = 0.65.
+        let hit = cast_at_capsule(Vector::new(3.0, 0.3, 0.5), -Vector::X).unwrap();
+        assert!((hit.time_of_impact - (3.0 - 0.65)).abs() < 1e-3);
+        assert_eq!(hit.normal1.y, 0.0);
+        assert!((hit.normal1.z - 0.5 / 0.82).abs() < 1e-3);
+        // And 0.83 off they pass.
+        assert!(cast_at_capsule(Vector::new(3.0, 0.3, 0.83), -Vector::X).is_none());
+    }
+
+    #[test]
+    fn capsules_on_top_of_each_other_meet_at_the_domes() {
+        let hit = cast_at_capsule(Vector::new(0.0, 3.0, 0.0), DOWN).unwrap();
+        assert!((hit.time_of_impact - (3.0 - 1.8 - GAP)).abs() < 1e-4);
+        assert_eq!(hit.normal1, Vector::Y);
+        // The centres of the domes are 0.82 apart, 0.5 of that sideways.
+        let hit = cast_at_capsule(Vector::new(0.5, 3.0, 0.0), DOWN).unwrap();
+        assert!((hit.time_of_impact - (3.0 - 1.0 - 0.65)).abs() < 1e-3);
+        assert!((hit.normal1.x - 0.5 / 0.82).abs() < 1e-3);
+    }
+
+    #[test]
+    fn capsules_that_touch_or_overlap_can_only_move_apart() {
+        for x in [0.82, 0.8, 0.3, 1e-3] {
+            let from = Vector::new(x, 0.0, 0.0);
+            let hit = cast_at_capsule(from, -Vector::X).unwrap();
+            assert!(hit.time_of_impact < 2e-5, "{x}");
+            assert!(cast_at_capsule(from, Vector::X).is_none(), "{x}");
+            assert!(cast_at_capsule(from, Vector::Z).is_none(), "{x}");
+            assert!(cast_at_capsule(from, DOWN).is_none(), "{x}");
+        }
+        // In the very same place, every way out is free.
+        assert!(cast_at_capsule(Vector::ZERO, Vector::X).is_none());
     }
 
     #[test]

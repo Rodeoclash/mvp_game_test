@@ -3,6 +3,7 @@
 
 pub mod abi;
 pub mod angle;
+mod blocking;
 mod cast;
 mod combat;
 pub mod config;
@@ -118,7 +119,8 @@ impl Sim {
     /// encoded `plan`, without ending the slice. Previewing two plans in turn
     /// equals previewing their concatenation, if both name the same zone: a zone
     /// belongs to its plan and is not remembered in the state. Each plan has to
-    /// respect the budget by itself; the caller limits the total.
+    /// respect the budget by itself; the caller limits the total. The others
+    /// block the way from where they are in `state`.
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)
     }

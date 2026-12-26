@@ -262,7 +262,9 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Demos are files on disk and there is no database.
 - The demo list is protected by a shared secret.
 - Simulation runs at 60 ticks per second of game time.
-- Players do not collide with each other yet.
+- Players block each other and never push. Within a tick everyone moves against the others as they stood before it. If two living players then overlap, both give way: they lose their walk for that tick, then their jump if that is not enough, and at last stay where they were, without their vertical speed. So players who walk into each other stop less than a step apart, in mid-air they fall, and the result does not depend on player order.
+- The dead block nobody. Players can stand on each other.
+- The ghost walk is blocked by the other players where they stood when the slice began, so the action can go differently.
 - Full air control, no inertia.
 - View deltas are integers in hundredths of a degree.
 - Rapier's character controller moves the players, with our own capsule shape cast underneath it.

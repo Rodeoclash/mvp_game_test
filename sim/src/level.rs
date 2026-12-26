@@ -31,6 +31,10 @@ impl Level {
         }
     }
 
+    pub fn colliders(&self) -> &ColliderSet {
+        &self.colliders
+    }
+
     /// The smallest box around all geometry.
     pub fn bounds(&self) -> Aabb {
         self.bvh.root_aabb()

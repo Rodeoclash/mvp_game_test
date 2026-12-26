@@ -36,6 +36,7 @@ defmodule FpsGame.SimTest do
                "sim_validate_plan" => {:fn, [:i32, :i32], [:i32]},
                "sim_resolve" => {:fn, [:i32, :i32, :i32, :i32], [:i32]},
                "sim_preview" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
+               "sim_scores" => {:fn, [:i32, :i32], [:i32]},
                "sim_out_ptr" => {:fn, [], [:i32]},
                "sim_out_len" => {:fn, [], [:i32]}
              }
@@ -45,9 +46,21 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 3
+      assert Sim.abi_version(sim) == 4
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
+    end
+
+    test "compiles the module only once" do
+      [first, second] =
+        for _ <- 1..2 do
+          {:ok, sim} = Sim.open(Sim.config_json(), arena())
+          {:ok, module} = Wasmex.module(sim.pid)
+          module
+        end
+
+      # Wasmex gives every compiled module its own reference.
+      assert first == second
     end
 
     test "rejects a bad config" do
@@ -214,8 +227,10 @@ defmodule FpsGame.SimTest do
       # Player 2 stands 14 m in front of player 0 and dies of the fourth hit.
       plans = [plan([], zone(1.0)), plan([]), plan([])]
       assert {:ok, resolved} = Sim.resolve(sim, state, plans)
-      assert Enum.map(players(resolved.state), & &1.frags) == [1, 0, 0]
-      assert Enum.map(players(resolved.state), & &1.health) == [100, 100, 100]
+      full_health = %{frags: 0, health: 100, alive: true}
+
+      assert Sim.scores(sim, resolved.state) ==
+               {:ok, [%{full_health | frags: 1}, full_health, full_health]}
 
       # It respawned away from where it stood.
       [before, now] = for state <- [state, resolved.state], do: Enum.at(players(state), 2).pos
@@ -358,6 +373,27 @@ defmodule FpsGame.SimTest do
     end
   end
 
+  describe "scores/2" do
+    setup :open_sim
+
+    test "reads negative frags and deaths", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 2, 0)
+
+      <<before::binary-size(@state_header_bytes + 24), _health::32, _frags::32, cooldown::16, _flags, rest::binary>> =
+        state
+
+      dead = <<0::little-32, -3::little-signed-32>>
+      state = <<before::binary, dead::binary, cooldown::16, 0, rest::binary>>
+
+      assert Sim.scores(sim, state) ==
+               {:ok, [%{frags: -3, health: 0, alive: false}, %{frags: 0, health: 100, alive: true}]}
+    end
+
+    test "rejects a corrupt state", %{sim: sim} do
+      assert Sim.scores(sim, <<>>) == {:error, :bad_state}
+    end
+  end
+
   defp open_sim(_context) do
     {:ok, sim} = Sim.open(Sim.config_json(), arena())
     %{sim: sim}
@@ -388,10 +424,10 @@ defmodule FpsGame.SimTest do
   defp players(state) do
     <<_version::16, count, _header::binary-size(@state_header_bytes - 3), rest::binary>> = state
 
-    for <<pos::binary-size(12), _motion::binary-size(12), health::little-32, frags::little-signed-32,
-          _rest::binary-size(3) <-
+    for <<pos::binary-size(12),
+          _rest::binary-size(@player_bytes - 12) <-
             binary_part(rest, 0, count * @player_bytes)>> do
-      %{pos: pos, health: health, frags: frags}
+      %{pos: pos}
     end
   end
 

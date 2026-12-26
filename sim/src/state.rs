@@ -17,6 +17,8 @@ pub const VERSION: u16 = 2;
 pub const HEADER_LEN: usize = 23;
 pub const PLAYER_LEN: usize = 35;
 pub const BULLET_LEN: usize = 29;
+/// Of one player in [`State::scores`].
+pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
@@ -126,6 +128,18 @@ impl State {
                 .map(|bullet| Bullet::decode(bullet, player_count))
                 .collect::<Option<_>>()?,
         })
+    }
+
+    /// The scoreboard: per player `frags: i32`, `health: u32`, `alive: u8` (0 or
+    /// 1), little-endian.
+    pub fn scores(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(SCORE_LEN * self.players.len());
+        for player in &self.players {
+            bytes.extend(player.frags.to_le_bytes());
+            bytes.extend(player.health.to_le_bytes());
+            bytes.push(u8::from(player.is_alive()));
+        }
+        bytes
     }
 
     pub fn player_mut(&mut self, index: u32) -> Result<&mut Player, SimError> {
@@ -372,6 +386,15 @@ mod tests {
         player.turn(i32::MIN, i32::MAX);
         // 1 - 2147483648 = -59653 * 36000 + 24353
         assert_eq!((player.yaw, player.pitch), (24353, 8900));
+    }
+
+    #[test]
+    fn scores_list_frags_health_and_life() {
+        let expected = [
+            [0xfe, 0xff, 0xff, 0xff, 75, 0, 0, 0, 1],
+            [3, 0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        assert_eq!(state().scores(), expected.concat());
     }
 
     #[test]

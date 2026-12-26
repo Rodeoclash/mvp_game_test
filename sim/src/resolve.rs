@@ -1,9 +1,12 @@
 //! Resolves one slice: every player's plan, tick by tick. Also previews part of
 //! one player's slice with the same movement.
 
+use std::cell::LazyCell;
+
 use rapier3d::prelude::Vector;
 
 use crate::Sim;
+use crate::blocking::{self, Crowd};
 use crate::combat;
 use crate::error::SimError;
 use crate::plan;
@@ -56,15 +59,14 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
     let mut events = Vec::new();
 
     for tick in 0..usize::from(config.ticks_per_slice) {
-        for ((player, plan), velocity) in state.players.iter_mut().zip(&plans).zip(&mut velocities)
-        {
-            *velocity = if player.is_alive() {
-                let frame = plan.frames.get(tick).copied().unwrap_or_default();
-                mover.step(level, player, frame) / config.dt
-            } else {
-                Vector::ZERO
-            };
-        }
+        blocking::move_players(
+            &mut state.players,
+            &mut velocities,
+            |index| plans[index].frames.get(tick).copied().unwrap_or_default(),
+            mover,
+            level,
+            config,
+        );
 
         let in_flight = state.bullets.len();
         // Shots only add bullets, so the order matters for nothing but the draws
@@ -103,26 +105,40 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
 }
 
 /// Advances the player at index `player` by exactly the frames in `plan`.
-/// Nobody fires, and bullets stay where they are.
+/// Nobody fires, bullets stay where they are, and the others are in the way
+/// where they stand.
 pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
+    let Sim {
+        config,
+        level,
+        mover,
+        ..
+    } = sim;
     let mut state = State::decode(state)?;
-    let player = state.player_mut(player)?;
-    let (zone, frames) = plan::decode(plan, &sim.config)?;
-    let is_live = |player: &_| {
-        zone.is_some_and(|zone| Cone::live(player, &zone, &sim.config, &sim.level).is_some())
-    };
+    let index = player as usize;
+    let mut player = *state.player_mut(player)?;
+    let (zone, frames) = plan::decode(plan, config)?;
+    let is_live =
+        |player: &_| zone.is_some_and(|zone| Cone::live(player, &zone, config, level).is_some());
+    let crowd = LazyCell::new(|| Crowd::new(level, &state.players, config));
 
     // A valid plan has at most `ticks_per_slice` frames, which is a `u16`.
     let mut trace = Trace::new(1, frames.len() as u16);
     for frame in frames {
         let frame = frame?;
         if player.is_alive() {
-            sim.mover.step(&sim.level, player, frame);
+            let obstacles = if blocking::is_crowded(mover, &player, index, &state.players, config) {
+                crowd.around(index)
+            } else {
+                level.queries()
+            };
+            mover.step(&obstacles, &mut player, frame);
         }
-        trace.push([(&*player, is_live(player))], &[], &[]);
+        trace.push([(&player, is_live(&player))], &[], &[]);
     }
+    state.players[index] = player;
     Ok(Preview {
-        zone_live: is_live(player),
+        zone_live: is_live(&player),
         state: state.encode(),
         trace: trace.into_bytes(),
     })

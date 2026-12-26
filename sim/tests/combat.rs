@@ -6,70 +6,17 @@
 mod common;
 
 use common::{
-    BACK, FORWARD, IDLE, Plan, RIGHT, TICKS, Tick, decode_trace, encode_plans, forward, idle,
-    scenarios, sim, sim_with,
+    BACK, EAST, FORWARD, IDLE, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, forward, idle,
+    length, match_of, play, player, scenarios, sim, sim_with,
 };
 use fps_sim::plan::Frame;
-use fps_sim::rng::Rng;
 use fps_sim::state::{Bullet, Player, State};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
 
-const NORTH: i32 = 0;
-const WEST: i32 = 9000;
-const SOUTH: i32 = 18000;
-const EAST: i32 = 27000;
-
 /// Every shot goes exactly where it is aimed.
 fn exact_sim() -> Sim {
     sim_with(&[("spread_base_deg", 0.0)])
-}
-
-fn player(pos: [f32; 3], yaw: i32) -> Player {
-    Player {
-        pos,
-        vel_y: 0.0,
-        yaw,
-        pitch: 0,
-        grounded: true,
-        health: 100,
-        frags: 0,
-        cooldown: 0,
-    }
-}
-
-fn match_of(players: &[Player]) -> State {
-    State {
-        slice_index: 0,
-        rng: Rng(0),
-        next_bullet_id: 0,
-        players: players.to_vec(),
-        bullets: vec![],
-    }
-}
-
-/// A bullet of the match's usual speed, flying towards `target`.
-fn bullet(id: u32, owner: u8, pos: [f32; 3], target: [f32; 3]) -> Bullet {
-    let offset = [0, 1, 2].map(|axis| target[axis] - pos[axis]);
-    let length = length(offset);
-    Bullet {
-        id,
-        pos,
-        vel: offset.map(|value| value / length * 60.0),
-        owner,
-    }
-}
-
-fn length(vector: [f32; 3]) -> f32 {
-    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
-}
-
-fn play(sim: &Sim, state: &State, plans: &[Plan]) -> (State, Vec<Tick>) {
-    let resolved = sim.resolve(&state.encode(), &encode_plans(plans)).unwrap();
-    (
-        State::decode(&resolved.state).unwrap(),
-        decode_trace(&resolved.trace),
-    )
 }
 
 fn events(ticks: &[Tick]) -> impl Iterator<Item = (usize, Event)> {

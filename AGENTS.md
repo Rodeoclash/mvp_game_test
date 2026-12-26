@@ -102,7 +102,7 @@ mix dialyzer
 npm run check           # biome check, tsc --noEmit
 ```
 
-Both the server and the client read the built WASM file. `just start` and the test suites rebuild it first; `just test` does not, so run `just sim-build` before it after a change under `sim/`.
+Both the server and the client read the built WASM file. `just start` and the test suites rebuild it first; `just test` does not, so run `just sim-build` before it after a change under `sim/`. The server compiles the file once, when it starts: restart a running one after `just sim-build`.
 
 Image builds that fail with `UnknownIssuer` or another certificate error mean TLS inspection (Cloudflare Gateway/WARP) is active: OrbStack does not pass its CA into builds. Turn the inspection off for the build; do not disable certificate checks in a Dockerfile.
 
@@ -159,6 +159,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - Use Rapier for collision, character movement, and ray casts. Keep `enhanced-determinism` on, and never enable `parallel`, `simd8`, or `profiler`.
 - Rapier's character controller moves the players, but its capsule shape casts go through `sim/src/cast.rs`. Parry's own `f32` cast misses the 40 m floor at the 0.02 m gap the controller keeps. Do not switch back to the default query dispatcher.
 - The collision capsule is the configured player size shrunk on every side by the 0.02 m skin (`SKIN` in `sim/src/config.rs`), so that resting positions match the configured dimensions.
+- Players block each other in `sim/src/blocking.rs`. Other players are obstacles of the full configured size, like the level.
 - `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
 - Every random draw goes through `sim/src/rng.rs`, whose state is part of the world state. A shot always draws twice, whatever its spread.
 - A change that alters simulation results requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos, so once those exist, bump a sim version stored in the demo.

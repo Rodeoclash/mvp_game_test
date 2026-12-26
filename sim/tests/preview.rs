@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    FORWARD, IDLE, JUMP, Plan, TICKS, TURN_CAP, decode_trace, encode_plans, forward, idle,
-    scenarios, sim, turn_left,
+    FORWARD, IDLE, JUMP, NORTH, Plan, SOUTH, TICKS, TURN_CAP, decode_trace, encode_plans, forward,
+    idle, match_of, player, scenarios, sim, turn_left,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
@@ -61,6 +61,28 @@ fn only_the_previewed_player_changes() {
     // Everything before the player includes the slice index.
     assert_eq!(moved[..player.start], state[..player.start]);
     assert_eq!(moved[player.end..], state[player.end..]);
+}
+
+#[test]
+fn others_block_the_ghost_where_they_stand_unless_they_are_dead() {
+    let sim = sim();
+    let mut state = match_of(&[
+        player([0.0, 0.0, 3.0], NORTH),
+        player([0.0, 0.0, 0.0], SOUTH),
+    ]);
+    let plan = forward(60).encode();
+    let ghost = |state: &State| {
+        let preview = sim.preview(&state.encode(), 0, &plan).unwrap().state;
+        let after = State::decode(&preview).unwrap();
+        assert_eq!(after.players[1], state.players[1]);
+        after.players[0].pos[2]
+    };
+    // Two radii from the other's axis.
+    let blocked = ghost(&state);
+    assert!((blocked - 0.8).abs() < 0.005, "{blocked}");
+    state.players[1].health = 0;
+    let free = ghost(&state);
+    assert!((free - (3.0 - 7.0)).abs() < 0.01, "{free}");
 }
 
 #[test]

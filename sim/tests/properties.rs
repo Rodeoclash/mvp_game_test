@@ -2,10 +2,13 @@
 
 mod common;
 
-use common::{Plan, TICKS, TURN_CAP, decode_trace, encode_plans, sim};
+use common::{
+    Plan, TICKS, TURN_CAP, Tick, decode_trace, distance, encode_plans, match_of, player,
+    separation, sim,
+};
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
-use fps_sim::state::State;
+use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -84,6 +87,45 @@ fn valid_brawl() -> impl Strategy<Value = Brawl> {
     })
 }
 
+/// Up to six players in a space of 4 x 4 m, some of them in the air, with a plan
+/// each. Some overlap from the start.
+fn valid_crowd() -> impl Strategy<Value = Vec<(Player, Plan)>> {
+    let height = prop_oneof![Just(0f32), 0f32..4.0];
+    let place = (-2f32..2.0, height, -8f32..-4.0);
+    let member =
+        (place, 0i32..36000, -6f32..6.0, valid_plan()).prop_map(|((x, y, z), yaw, vel_y, plan)| {
+            let grounded = y == 0.0;
+            let member = Player {
+                grounded,
+                vel_y: if grounded { 0.0 } else { vel_y },
+                ..player([x, y, z], yaw)
+            };
+            (member, plan)
+        });
+    vec(member, 2..=6)
+}
+
+/// Farther apart than this, centre to centre, two players cannot influence each
+/// other's next tick.
+const FAR: f32 = 4.5;
+
+/// The ticks before the player at `index` first comes near anyone, given where
+/// everyone started.
+fn ticks_alone(start: &State, ticks: &[Tick], index: usize) -> usize {
+    let near = |positions: Vec<[f32; 3]>| {
+        let own = positions[index];
+        let mut others = positions.iter().enumerate();
+        others.any(|(other, pos)| other != index && distance(own, *pos) < FAR)
+    };
+    if near(start.players.iter().map(|player| player.pos).collect()) {
+        return 0;
+    }
+    ticks
+        .iter()
+        .position(|tick| near(tick.players.iter().map(|player| player.pos).collect()))
+        .unwrap_or(ticks.len())
+}
+
 /// Per slice, one plan per player.
 fn valid_match() -> impl Strategy<Value = Vec<Vec<Plan>>> {
     (1usize..=6, 1usize..=4)
@@ -107,13 +149,15 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn players_stay_in_the_arena_and_do_not_affect_each_other(slices in valid_match()) {
+    fn players_stay_in_the_arena_and_do_not_affect_each_other_from_afar(slices in valid_match()) {
         let sim = sim();
         let mut state = sim.initial_state(slices[0].len() as u32, 0).unwrap();
         for plans in &slices {
             let before = State::decode(&state).unwrap();
-            state = sim.resolve(&state, &encode_plans(plans)).unwrap().state;
+            let resolved = sim.resolve(&state, &encode_plans(plans)).unwrap();
+            state = resolved.state;
             let after = State::decode(&state).unwrap();
+            let ticks = decode_trace(&resolved.trace);
 
             for (index, plan) in plans.iter().enumerate() {
                 let player = after.players[index];
@@ -127,9 +171,54 @@ proptest! {
                     ..before.clone()
                 };
                 let resolved = sim.resolve(&alone.encode(), &plan.encode()).unwrap();
-                let alone = State::decode(&resolved.state).unwrap();
-                prop_assert_eq!(alone.players[0], player);
+                let alone = decode_trace(&resolved.trace);
+                for tick in 0..ticks_alone(&before, &ticks, index) {
+                    prop_assert_eq!(alone[tick].players[0], ticks[tick].players[index]);
+                }
             }
+        }
+    }
+
+    #[test]
+    fn blocking_does_not_depend_on_the_order_of_the_players(
+        (crowd, shuffled) in valid_crowd().prop_flat_map(|crowd| {
+            let order: Vec<_> = (0..crowd.len()).collect();
+            (Just(crowd), Just(order).prop_shuffle())
+        }),
+    ) {
+        let sim = sim();
+        let play = |crowd: &[(Player, Plan)]| {
+            let (players, plans): (Vec<_>, Vec<_>) = crowd.iter().cloned().unzip();
+            let resolved = sim.resolve(&match_of(&players).encode(), &encode_plans(&plans)).unwrap();
+            (State::decode(&resolved.state).unwrap().players, decode_trace(&resolved.trace))
+        };
+        let (end, ticks) = play(&crowd);
+        let reordered: Vec<_> = shuffled.iter().map(|index| crowd[*index].clone()).collect();
+        let (reordered_end, reordered_ticks) = play(&reordered);
+        for (new, old) in shuffled.into_iter().enumerate() {
+            prop_assert_eq!(reordered_end[new], end[old]);
+            for (reordered, tick) in reordered_ticks.iter().zip(&ticks) {
+                prop_assert_eq!(reordered.players[new], tick.players[old]);
+            }
+        }
+    }
+
+    #[test]
+    fn players_never_move_into_each_other(crowd in valid_crowd()) {
+        let (players, plans): (Vec<_>, Vec<_>) = crowd.into_iter().unzip();
+        let state = match_of(&players);
+        let resolved = sim().resolve(&state.encode(), &encode_plans(&plans)).unwrap();
+        let mut before: Vec<_> = players.iter().map(|player| player.pos).collect();
+        for tick in decode_trace(&resolved.trace) {
+            let after: Vec<_> = tick.players.iter().map(|player| player.pos).collect();
+            for a in 0..after.len() {
+                for b in 0..a {
+                    let (old, new) = (separation(before[a], before[b]), separation(after[a], after[b]));
+                    // Touching is within 1 mm, and who overlaps comes no closer.
+                    prop_assert!(new >= old.min(-1e-3) - 1e-5, "{} to {}", old, new);
+                }
+            }
+            before = after;
         }
     }
 
@@ -181,10 +270,14 @@ proptest! {
                 prop_assert_eq!(player.frags, frags[index]);
             }
 
-            // Until its death, a player walks and sees as if it were alone.
+            // Until its death, a player walks and sees as if it were alone, if
+            // nobody comes near.
             for (index, plan) in plans.iter().enumerate() {
-                let preview = sim.preview(&start, index as u32, &plan.encode()).unwrap();
-                for (alone, tick) in decode_trace(&preview.trace).iter().zip(&ticks) {
+                let alone = State { players: vec![state.players[index]], ..state.clone() };
+                let alone = State { bullets: vec![], ..alone };
+                let preview = sim.preview(&alone.encode(), 0, &plan.encode()).unwrap();
+                let undisturbed = ticks_alone(&state, &ticks, index);
+                for (alone, tick) in decode_trace(&preview.trace).iter().zip(&ticks[..undisturbed]) {
                     let (alone, together) = (alone.players[0], tick.players[index]);
                     if !together.alive {
                         break;
@@ -204,8 +297,10 @@ proptest! {
         split in any::<prop::sample::Index>(),
     ) {
         let sim = sim();
-        let start = sim.initial_state(1, 0).unwrap();
-        let start = sim.preview(&start, 0, &before.encode()).unwrap().state;
+        // With someone in the way right in front of the spawn.
+        let mut start = State::decode(&sim.initial_state(2, 0).unwrap()).unwrap();
+        start.players[1].pos = [-16.0, 0.0, 14.0];
+        let start = sim.preview(&start.encode(), 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
         // Each part names the zone again.
