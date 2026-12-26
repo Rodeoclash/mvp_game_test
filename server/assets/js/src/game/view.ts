@@ -28,7 +28,7 @@ import type { Pose } from "../wire";
 import { BodyModel, type BodyOptions } from "./bodies";
 import { Effects } from "./effects";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
-import { PLAYER, type Session } from "./session";
+import type { Session } from "./session";
 import { ZoneCone } from "./zone";
 
 const SKY_COLOR = 0xb9c7d6;
@@ -43,6 +43,8 @@ export interface ViewOptions extends BodyOptions {
   /** Horizontal field of view in degrees. */
   fov: number;
   ticksPerSlice: number;
+  /** The index of the user, who is never seen. */
+  player: number;
   playerCount: number;
 }
 
@@ -57,7 +59,7 @@ export class View {
   readonly #marker = startMarker();
   readonly #zone = new ZoneCone();
   readonly #effects = new Effects();
-  // By player index, without the user, who is never seen.
+  // By player index, without the user.
   readonly #bodies = new Map<number, BodyModel>();
   #options: ViewOptions | null = null;
   #level: Group | null = null;
@@ -97,7 +99,7 @@ export class View {
     }
     this.#bodies.clear();
     for (let player = 0; player < options.playerCount; player++) {
-      if (player === PLAYER) continue;
+      if (player === options.player) continue;
       const model = new BodyModel(player, options);
       this.#bodies.set(player, model);
       this.#scene.add(model.group);
@@ -118,12 +120,12 @@ export class View {
     this.#camera.updateMatrixWorld();
 
     const planning = session.phase === "planning";
-    const { bodies, velocities, tracers, events, zone } = session;
+    const { player: user, bodies, velocities, tracers, events, zone } = session;
     for (const [player, model] of this.#bodies) {
       model.update(bodies[player], velocities?.[player] ?? null);
     }
     this.#zone.update(this.#camera.position, zone);
-    this.#effects.update(this.#camera, tracers, events, planning);
+    this.#effects.update(this.#camera, user, tracers, events, planning);
     this.#path.visible = planning;
     this.#marker.visible = planning;
     if (planning) {

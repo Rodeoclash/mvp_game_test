@@ -7,7 +7,7 @@ import {
   type TickKind,
   takeTurn,
   tickKind,
-} from "../../src/sandbox/planning";
+} from "../../src/game/planning";
 
 describe("takeTurn", () => {
   test("spends a turn under the cap at once and keeps the fraction", () => {

@@ -1,3 +1,4 @@
+import type { PastEvent } from "../game/playback";
 import type { Frame } from "../wire";
 
 /** Hold some keys for a while, or turn left on the spot as fast as allowed. */
@@ -25,22 +26,6 @@ export function isDummyKind(kind: string): kind is DummyKind {
 }
 
 const STILL: Frame = { forward: 0, strafe: 0, jump: false, yaw: 0, pitch: 0 };
-
-// None is like the yellow of the tracers.
-const TINTS = [
-  "#e8e8e8",
-  "#2f7bff",
-  "#c93cff",
-  "#ff5a36",
-  "#12bfae",
-  "#ff6fb5",
-  "#8a5a2b",
-];
-
-/** The colour that tells the player at index `player` apart. */
-export function tintOf(player: number): string {
-  return TINTS[player % TINTS.length];
-}
 
 /**
  * One round of a dummy's script, a frame per tick. `turnCap` is the largest
@@ -77,5 +62,14 @@ export function sliceOfScript(
   return Array.from(
     { length: ticksPerSlice },
     (_, tick) => script[(start + tick) % script.length],
+  );
+}
+
+/** The hits among `events`, in words. Only the user shoots in the sandbox. */
+export function feedLines(events: readonly PastEvent[]): string[] {
+  return events.flatMap(({ event }) =>
+    event.kind === "hit"
+      ? [`${event.killed ? "killed" : "hit"} dummy ${event.victim}`]
+      : [],
   );
 }

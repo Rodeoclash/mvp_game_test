@@ -121,15 +121,6 @@ export function finalVelocities(
   });
 }
 
-/** The hits among `events`, in words. Only the user shoots in the sandbox. */
-export function feedLines(events: readonly PastEvent[]): string[] {
-  return events.flatMap(({ event }) =>
-    event.kind === "hit"
-      ? [`${event.killed ? "killed" : "hit"} dummy ${event.victim}`]
-      : [],
-  );
-}
-
 function mix(from: Vec3, to: Vec3, t: number): Vec3 {
   return {
     x: from.x + (to.x - from.x) * t,

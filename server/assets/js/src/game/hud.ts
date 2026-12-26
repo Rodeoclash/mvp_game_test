@@ -1,8 +1,9 @@
 import { byTestId } from "./dom";
-import { tintOf } from "./dummies";
 import { buildTimeline, type TickKind } from "./planning";
-import { type Body, feedLines, type PastEvent } from "./playback";
-import { PLAYER, type Session, type ZoneRefusal } from "./session";
+import type { PastEvent } from "./playback";
+import type { Session, ZoneRefusal } from "./session";
+import type { Constants } from "./settings";
+import { tintOf } from "./tint";
 
 const NOTICE_MS = 2000;
 // Ticks that the marker of a hit stays around the crosshair.
@@ -17,9 +18,22 @@ const REFUSALS: Record<ZoneRefusal, string> = {
   not_visible: "The last zone is out of sight from here",
 };
 
+/** Something else to show over the view, updated with every frame. */
+export interface HudPart {
+  update(session: Session, constants: Constants): void;
+}
+
+export interface HudOptions {
+  /** Puts what happened in a slice into words, a line for each. */
+  feedLines(events: readonly PastEvent[]): string[];
+  /** What only this kind of match shows. */
+  parts: readonly HudPart[];
+}
+
 /** Shows the state of the session over the 3D view. */
 export class Hud {
   readonly #root: HTMLElement;
+  readonly #options: HudOptions;
   readonly #phase: HTMLElement;
   readonly #sliceIndex: HTMLElement;
   readonly #ticksUsed: HTMLElement;
@@ -40,15 +54,15 @@ export class Hud {
   readonly #health: HTMLElement;
   readonly #frags: HTMLElement;
   readonly #bulletCount: HTMLElement;
-  readonly #dummies: HTMLElement;
   readonly #events: HTMLElement;
   #drawnKinds: readonly TickKind[] | null = null;
   #drawnCount = 0;
   #drawnReserved = 0;
   #noticeTimer = 0;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, options: HudOptions) {
     this.#root = root;
+    this.#options = options;
     this.#phase = byTestId(root, "phase");
     this.#sliceIndex = byTestId(root, "slice-index");
     this.#ticksUsed = byTestId(root, "ticks-used");
@@ -69,7 +83,6 @@ export class Hud {
     this.#health = byTestId(root, "health");
     this.#frags = byTestId(root, "frags");
     this.#bulletCount = byTestId(root, "bullet-count");
-    this.#dummies = byTestId(root, "dummies");
     this.#events = byTestId(root, "events");
   }
 
@@ -83,8 +96,8 @@ export class Hud {
     }, NOTICE_MS);
   }
 
-  update(session: Session, tickRate: number, fullHealth: number): void {
-    const { phase, playhead, pose, slice, ticksPerSlice } = session;
+  update(session: Session, constants: Constants): void {
+    const { player, phase, playhead, pose, slice, ticksPerSlice } = session;
     this.#root.dataset.phase = phase;
     setText(this.#phase, phase.toUpperCase());
     setText(this.#sliceIndex, String(slice.index));
@@ -98,13 +111,13 @@ export class Hud {
 
     this.#updateZone(session);
     const { bodies, events } = session;
-    setText(this.#health, String(bodies[PLAYER].health));
-    setText(this.#frags, String(slice.start.players[PLAYER].frags));
+    setText(this.#health, String(bodies[player].health));
+    setText(this.#frags, String(slice.start.players[player].frags));
     setText(this.#bulletCount, String(session.tracers.length));
-    this.#updateDummies(bodies.slice(PLAYER + 1), fullHealth);
     this.#updateFeed(events);
-    this.#updateHitMarker(playhead === null ? [] : events);
-    this.#updateBudget(session, tickRate);
+    this.#updateHitMarker(playhead === null ? [] : events, player);
+    this.#updateBudget(session, constants.tick_rate);
+    for (const part of this.#options.parts) part.update(session, constants);
   }
 
   #updateZone({ zone }: Session): void {
@@ -114,41 +127,16 @@ export class Hud {
     setText(this.#zoneRadius, zone ? `${zone.radius.toFixed(2)} m` : "");
   }
 
-  #updateDummies(dummies: readonly Body[], fullHealth: number): void {
-    if (this.#dummies.childElementCount !== dummies.length) {
-      this.#dummies.replaceChildren(
-        ...dummies.map((_, index) => {
-          const player = PLAYER + 1 + index;
-          const row = document.createElement("li");
-          row.dataset.testid = "dummy";
-          row.dataset.player = String(player);
-          row.style.setProperty("--tint", tintOf(player));
-          return row;
-        }),
-      );
-    }
-    for (const [index, { health, alive }] of dummies.entries()) {
-      const row = this.#dummies.children[index] as HTMLElement;
-      const text = `Dummy ${row.dataset.player}: ${alive ? health : "dead"}`;
-      if (row.textContent === text) continue;
-      row.textContent = text;
-      row.dataset.health = String(health);
-      row.dataset.alive = String(alive);
-      const share = `${(100 * health) / fullHealth}%`;
-      row.style.setProperty("--health", share);
-    }
-  }
-
   #updateFeed(events: readonly PastEvent[]): void {
-    const lines = feedLines(events).slice(-FEED_LINES).join("\n");
-    setText(this.#events, lines);
+    const lines = this.#options.feedLines(events).slice(-FEED_LINES);
+    setText(this.#events, lines.join("\n"));
   }
 
-  #updateHitMarker(events: readonly PastEvent[]): void {
+  #updateHitMarker(events: readonly PastEvent[], player: number): void {
     const hit = events.findLast(
       ({ event, age }) =>
         event.kind === "hit" &&
-        event.owner === PLAYER &&
+        event.owner === player &&
         age < HIT_MARKER_TICKS,
     )?.event;
     this.#hitMarker.hidden = !hit;
@@ -190,6 +178,50 @@ export class Hud {
         },
       ),
     );
+  }
+}
+
+/** Lists every player but the user, with a bar for the health. */
+export class PlayerRows implements HudPart {
+  readonly #list: HTMLElement;
+  readonly #testId: string;
+  readonly #nameOf: (player: number) => string;
+
+  /** `testId` is given to every row. */
+  constructor(
+    list: HTMLElement,
+    testId: string,
+    nameOf: (player: number) => string,
+  ) {
+    this.#list = list;
+    this.#testId = testId;
+    this.#nameOf = nameOf;
+  }
+
+  update({ bodies, player: user }: Session, constants: Constants): void {
+    if (this.#list.childElementCount !== bodies.length - 1) {
+      const players = [...bodies.keys()].filter((player) => player !== user);
+      this.#list.replaceChildren(...players.map((player) => this.#row(player)));
+    }
+    for (const row of this.#list.children as HTMLCollectionOf<HTMLElement>) {
+      const player = Number(row.dataset.player);
+      const { health, alive } = bodies[player];
+      const text = `${this.#nameOf(player)}: ${alive ? health : "dead"}`;
+      if (row.textContent === text) continue;
+      row.textContent = text;
+      row.dataset.health = String(health);
+      row.dataset.alive = String(alive);
+      const share = `${(100 * health) / constants.player_health}%`;
+      row.style.setProperty("--health", share);
+    }
+  }
+
+  #row(player: number): HTMLElement {
+    const row = document.createElement("li");
+    row.dataset.testid = this.#testId;
+    row.dataset.player = String(player);
+    row.style.setProperty("--tint", tintOf(player));
+    return row;
   }
 }
 

@@ -2,12 +2,12 @@ import { expect, test } from "vitest";
 import {
   bodiesAt,
   eventsUntil,
-  feedLines,
   finalVelocities,
   interpolate,
   poseAt,
   tracersAt,
-} from "../../src/sandbox/playback";
+} from "../../src/game/playback";
+import { feedLines } from "../../src/sandbox/dummies";
 import type { Pose, Tick, TraceEvent } from "../../src/wire";
 
 function pose(x: number, yaw = 0, pitch = 0): Pose {

@@ -1,19 +1,14 @@
+import { byTestId } from "../game/dom";
+import type { Constants, Presentation } from "../game/settings";
 import { SimError } from "../sim";
-import { byTestId } from "./dom";
 import { DUMMY_KINDS, type DummyKind, isDummyKind } from "./dummies";
 
 const STORAGE_KEY = "fps_game.sandbox.tuning";
 
-type Constants = Record<string, number>;
-
 /** The constants of a session. The keys are those of the server's config. */
 export interface Tuning {
   sim: Constants;
-  presentation: {
-    playback_speed: number;
-    mouse_sensitivity_cdeg_per_px: number;
-    zone_resize_step_m: number;
-  };
+  presentation: Presentation;
   /** The kind of each player after the user. */
   dummies: string[];
 }
@@ -38,7 +33,7 @@ export class TuningError extends Error {
 }
 
 /** The simulation checks its own constants. Nothing else checks these. */
-export function checkPresentation(presentation: Tuning["presentation"]): void {
+export function checkPresentation(presentation: Presentation): void {
   for (const [key, value] of Object.entries(presentation)) {
     if (!Number.isFinite(value) || value <= 0) {
       throw new TuningError(`bad_presentation: ${key}`);

@@ -13,7 +13,6 @@ import {
   type Vec3,
   type Zone,
 } from "../wire";
-import { type DummyKind, scriptFrames, sliceOfScript } from "./dummies";
 import {
   type Controls,
   clampTurn,
@@ -39,11 +38,6 @@ import {
   yawBetween,
 } from "./playback";
 
-/** The index of the user. Every other player is a dummy. */
-export const PLAYER = 0;
-// The same every time, so a change of constants is not mixed up with luck.
-const SEED = 0n;
-
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
 
@@ -58,12 +52,23 @@ export type ZoneRefusal =
   | "not_visible";
 
 export interface SessionOptions {
+  /** The index of the user among the players. */
+  player: number;
   tickRate: number;
   playbackSpeed: number;
   /** Metres. */
   zone: { minRadius: number; maxRadius: number; resizeStep: number };
-  /** What the players after the user do. */
-  dummies: readonly DummyKind[];
+}
+
+/** What a session tells the driver that owns it. */
+export interface SessionListener {
+  /** `Session.plan` may have changed. Can come many times per frame. */
+  onPlanChange?(): void;
+  /**
+   * The user is done. The plan is locked until the driver unlocks it or moves
+   * on with `play`, which it may do right away.
+   */
+  onCommit(plan: Uint8Array): void;
 }
 
 /** A slice as planned or as played: `path[n]` is the pose at tick `n`. */
@@ -96,16 +101,23 @@ export interface ShownZone extends Zone {
 }
 
 /**
- * A match of one user from the first spawn against scripted dummies: plan a
- * slice, commit it, watch it, plan the next. `sim` must stay initialised with
- * the same config.
+ * One user's side of a match: plan a slice, commit it, watch it, plan the next.
+ * It never resolves a slice. The driver does, or has the server do it, and
+ * hands the outcome to `play`. `sim` must stay initialised with the same
+ * config.
  */
 export class Session {
+  readonly player: number;
   readonly ticksPerSlice: number;
+  /** The largest turn per tick, in centidegrees. */
+  readonly turnCap: number;
+
+  /** Whether the plan can no longer change. The next slice unlocks it. */
+  isLocked = false;
+
   readonly #sim: Sim;
   readonly #options: SessionOptions;
-  readonly #turnCap: number;
-  readonly #scripts: Frame[][];
+  readonly #listener: SessionListener;
 
   #phase: Phase = "planning";
   #start!: SliceStart;
@@ -123,18 +135,59 @@ export class Session {
   // Ticks owed to the ghost walk, or the position in the playback.
   #clock = 0;
 
-  constructor(sim: Sim, options: SessionOptions) {
+  /** Plans from `state`, the start of a slice. */
+  constructor(
+    sim: Sim,
+    options: SessionOptions,
+    listener: SessionListener,
+    state: Uint8Array,
+  ) {
     this.#sim = sim;
     this.#options = options;
+    this.#listener = listener;
+    this.player = options.player;
     this.ticksPerSlice = sim.ticksPerSlice();
-    this.#turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
-    this.#scripts = options.dummies.map((kind) =>
-      scriptFrames(kind, options.tickRate, this.#turnCap),
-    );
-    const bytes = sim.initialState(1 + options.dummies.length, SEED);
-    const state = decodeState(bytes);
-    const velocities = state.players.map(() => ({ x: 0, y: 0, z: 0 }));
-    this.#startSlice({ bytes, state, velocities });
+    this.turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
+    this.startFrom(state);
+  }
+
+  /**
+   * Drops everything and plans from `state`, the start of a slice, without
+   * knowing what led to it.
+   */
+  startFrom(state: Uint8Array): void {
+    const decoded = decodeState(state);
+    const velocities = decoded.players.map(() => ({ x: 0, y: 0, z: 0 }));
+    this.#played = null;
+    this.#startSlice({ bytes: state, state: decoded, velocities });
+  }
+
+  /**
+   * Watches the slice that was being planned as it really went, then plans the
+   * next one. `trace` leads from the start of the former to `state`, the start
+   * of the latter.
+   */
+  play(trace: Uint8Array, state: Uint8Array): void {
+    const ticks = decodeTrace(trace);
+    const snapshots = [this.#start.state, ...ticks];
+    this.#played = {
+      ...this.#planned,
+      path: snapshots.map(({ players }) => players[this.player].pose),
+      snapshots,
+      ticks,
+    };
+    this.#startSlice({
+      bytes: state,
+      state: decodeState(state),
+      velocities: finalVelocities(snapshots, this.#options.tickRate),
+    });
+    this.#enter("action");
+  }
+
+  /** The plan so far, encoded, as committing it now would leave it. */
+  get plan(): Uint8Array {
+    const frames = [...this.#frames, ...this.#owedFrames];
+    return encodePlan(frames, this.#planned.zone);
   }
 
   get phase(): Phase {
@@ -165,7 +218,7 @@ export class Session {
         yaw: yawBetween(pose.yaw, ghost.yaw) + this.#pendingTurn.yaw,
         pitch: ghost.pitch - pose.pitch + this.#pendingTurn.pitch,
       },
-      this.#turnCap,
+      this.turnCap,
     );
     pose.yaw = wrapYaw(pose.yaw + lead.yaw);
     pose.pitch += lead.pitch;
@@ -216,7 +269,7 @@ export class Session {
     if (!zone) return null;
     const watched = this.#watched;
     const live = watched
-      ? watched.ticks[Math.floor(this.#clock)].players[PLAYER].zoneLive
+      ? watched.ticks[Math.floor(this.#clock)].players[this.player].zoneLive
       : this.#isPlannedZoneLive;
     return { ...zone, live };
   }
@@ -227,7 +280,7 @@ export class Session {
    * next tick spent for any reason.
    */
   turn(yaw: number, pitch: number): void {
-    if (this.#phase !== "planning" || this.#isFull) return;
+    if (!this.#isEditable || this.#isFull) return;
     const pending = this.#pendingTurn;
     const { pitch: from } = this.#ghost;
     const to = from + pending.pitch + pitch;
@@ -236,6 +289,7 @@ export class Session {
       pitch: Math.max(-MAX_PITCH, Math.min(MAX_PITCH, to)) - from,
     };
     this.#zoneLive = null;
+    this.#listener.onPlanChange?.();
   }
 
   /**
@@ -243,10 +297,10 @@ export class Session {
    * already there moves and keeps its size; a new one starts at the smallest.
    */
   placeZone(): ZoneRefusal | null {
-    if (this.#phase !== "planning") return null;
+    if (!this.#isEditable) return null;
     const { pose } = this;
     const ghost = this.#ghost;
-    const anchor = this.#sim.aim(this.#ghostState, PLAYER, {
+    const anchor = this.#sim.aim(this.#ghostState, this.player, {
       yaw: Math.round(yawBetween(ghost.yaw, pose.yaw)),
       pitch: Math.round(pose.pitch - ghost.pitch),
     });
@@ -257,7 +311,7 @@ export class Session {
 
   /** Grows the zone by `steps`, or shrinks it if they are negative. */
   resizeZone(steps: number): ZoneRefusal | null {
-    if (this.#phase !== "planning") return null;
+    if (!this.#isEditable) return null;
     const { zone } = this.#planned;
     if (!zone) return "no_zone";
     const radius = resizeRadius(zone.radius, steps, this.#options.zone);
@@ -266,7 +320,7 @@ export class Session {
 
   /** Brings back the zone of the slice before, if its anchor is visible. */
   reuseZone(): ZoneRefusal | null {
-    if (this.#phase !== "planning") return null;
+    if (!this.#isEditable) return null;
     const zone = this.#played?.zone;
     if (!zone) return "no_previous";
     if (!this.#fits(this.#sim.zoneReservedTicks(zone.radius))) {
@@ -276,9 +330,10 @@ export class Session {
   }
 
   removeZone(): void {
-    if (this.#phase !== "planning") return;
+    if (!this.#isEditable) return;
     this.#planned.zone = null;
     this.#planned.reserved = 0;
+    this.#listener.onPlanChange?.();
   }
 
   /** Lets wall-clock time pass. `poll` is called once per planning tick. */
@@ -302,43 +357,30 @@ export class Session {
    * of the slice.
    */
   rewind(): void {
-    if (this.#phase === "planning") this.#startSlice(this.#start);
+    if (!this.#isEditable) return;
+    this.#startSlice(this.#start);
+    this.#listener.onPlanChange?.();
   }
 
-  /** Plays the planned slice for real and starts watching it. */
+  /** Locks the plan and hands it to the driver. */
   commit(): void {
-    if (this.#phase !== "planning") return;
+    if (!this.#isEditable) return;
     // Ends the plan with the view that the player sees.
     if (this.#owesTurn) this.#spendTick(IDLE);
-    const planned = this.#planned;
-    const start = this.#start;
-    const plans = [
-      encodePlan(this.#frames, planned.zone),
-      ...this.#scripts.map((script) =>
-        encodePlan(sliceOfScript(script, planned.index, this.ticksPerSlice)),
-      ),
-    ];
-    const resolved = this.#sim.resolve(start.bytes, plans);
-    const ticks = decodeTrace(resolved.trace);
-    const snapshots = [start.state, ...ticks];
-    this.#played = {
-      ...planned,
-      path: snapshots.map(({ players }) => players[PLAYER].pose),
-      snapshots,
-      ticks,
-    };
-    this.#startSlice({
-      bytes: resolved.state,
-      state: decodeState(resolved.state),
-      velocities: finalVelocities(snapshots, this.#options.tickRate),
-    });
-    this.#enter("action");
+    this.#pendingTurn = { yaw: 0, pitch: 0 };
+    this.isLocked = true;
+    this.#listener.onCommit(this.plan);
   }
 
   /** Watches the last played slice, from its start. Keeps the plan. */
   replay(): void {
     if (!this.#played) return;
     this.#enter(this.#phase === "planning" ? "replay" : this.#phase);
+  }
+
+  /** Whether the user can change the plan right now. */
+  get #isEditable(): boolean {
+    return this.#phase === "planning" && !this.isLocked;
   }
 
   get #watched(): PlayedSlice | null {
@@ -367,10 +409,11 @@ export class Session {
     this.#frames = [];
     this.#pendingTurn = { yaw: 0, pitch: 0 };
     this.#zoneLive = null;
+    this.isLocked = false;
     this.#planned = {
       index: start.state.sliceIndex,
       start: start.state,
-      path: [start.state.players[PLAYER].pose],
+      path: [start.state.players[this.player].pose],
       kinds: [],
       zone: null,
       reserved: 0,
@@ -384,6 +427,7 @@ export class Session {
     this.#planned.zone = zone;
     this.#planned.reserved = reserved;
     this.#zoneLive = null;
+    this.#listener.onPlanChange?.();
     return null;
   }
 
@@ -404,16 +448,12 @@ export class Session {
 
   /** Whether `zone` would be live for the ghost, with the view on screen. */
   #isLive(zone: Zone): boolean {
-    const [turn] = takeTurn(this.#pendingTurn, this.#turnCap);
-    const frames = this.#owesTurn
-      ? [{ forward: 0, strafe: 0, jump: false, ...turn }]
-      : [];
-    const plan = encodePlan(frames, zone);
-    return this.#sim.preview(this.#ghostState, PLAYER, plan).zoneLive;
+    const plan = encodePlan(this.#owedFrames, zone);
+    return this.#sim.preview(this.#ghostState, this.player, plan).zoneLive;
   }
 
   #step(controls: Controls): void {
-    if (this.#isFull) return;
+    if (this.isLocked || this.#isFull) return;
     // A slice that starts in mid-air stays frozen until the first input.
     const falling = !this.#ghost.grounded && this.#frames.length > 0;
     if (falling || spendsTime(controls) || this.#owesFullTurn) {
@@ -423,23 +463,30 @@ export class Session {
 
   /** Whether the next tick would turn the ghost. */
   get #owesTurn(): boolean {
-    const [{ yaw, pitch }] = takeTurn(this.#pendingTurn, this.#turnCap);
+    const [{ yaw, pitch }] = takeTurn(this.#pendingTurn, this.turnCap);
     return yaw !== 0 || pitch !== 0;
+  }
+
+  /** The frame that brings the ghost to the view on screen, if it needs one. */
+  get #owedFrames(): Frame[] {
+    if (!this.#owesTurn) return [];
+    const [turn] = takeTurn(this.#pendingTurn, this.turnCap);
+    return [{ forward: 0, strafe: 0, jump: false, ...turn }];
   }
 
   get #owesFullTurn(): boolean {
     const { yaw, pitch } = this.#pendingTurn;
     // With a tiny cap, a tick can round down to no turn at all.
-    return Math.hypot(yaw, pitch) >= this.#turnCap && this.#owesTurn;
+    return Math.hypot(yaw, pitch) >= this.turnCap && this.#owesTurn;
   }
 
   /** Adds a frame to the plan, with as much of the pending turn as fits. */
   #spendTick(controls: Controls): void {
     const { forward, strafe, jump } = controls;
-    const [turn, rest] = takeTurn(this.#pendingTurn, this.#turnCap);
+    const [turn, rest] = takeTurn(this.#pendingTurn, this.turnCap);
     const frame = { forward, strafe, jump, ...turn };
     const plan = encodePlan([frame], this.#planned.zone);
-    const preview = this.#sim.preview(this.#ghostState, PLAYER, plan);
+    const preview = this.#sim.preview(this.#ghostState, this.player, plan);
     const [tick] = decodeTrace(preview.trace);
     this.#planned.kinds.push(tickKind(controls, this.#ghost.grounded));
     this.#planned.path.push(tick.players[0].pose);
@@ -448,5 +495,6 @@ export class Session {
     // No later tick can carry the rest of a turn that outlasts the budget.
     this.#pendingTurn = this.#isFull ? { yaw: 0, pitch: 0 } : rest;
     this.#zoneLive = this.#owesTurn ? null : preview.zoneLive;
+    this.#listener.onPlanChange?.();
   }
 }

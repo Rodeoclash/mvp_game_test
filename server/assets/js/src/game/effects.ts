@@ -11,7 +11,6 @@ import {
 } from "three";
 import type { Vec3 } from "../wire";
 import type { PastEvent, Tracer } from "./playback";
-import { PLAYER } from "./session";
 
 const TRACER_LENGTH = 1.5;
 // Bullets leave from the eye, where the user would look along them. Those of
@@ -57,16 +56,20 @@ export class Effects {
   readonly #heading = new Vector3();
   readonly #offset = new Vector3();
 
-  /** `events` is empty and the bullets are where they are, while planning. */
+  /**
+   * `player` is the user, whose eye is at the camera. While planning, only the
+   * bullets are drawn, where they are.
+   */
   update(
     camera: PerspectiveCamera,
+    player: number,
     tracers: readonly Tracer[],
     events: readonly PastEvent[],
     planning: boolean,
   ): void {
     this.#tracers.begin();
     for (const tracer of tracers) {
-      this.#drawTracer(camera, tracer, tracer.owner === PLAYER && !planning);
+      this.#drawTracer(camera, tracer, tracer.owner === player && !planning);
     }
     this.#tracers.end();
 
@@ -76,7 +79,7 @@ export class Effects {
       if (event.kind === "shot") {
         if (age >= FLASH_TICKS) continue;
         const flash = this.#flashes.next();
-        if (event.owner === PLAYER) {
+        if (event.owner === player) {
           flash.position.copy(FLASH_POSITION);
           camera.localToWorld(flash.position);
         } else {

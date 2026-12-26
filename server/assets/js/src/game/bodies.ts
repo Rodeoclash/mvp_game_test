@@ -16,8 +16,8 @@ import {
   Vector3,
 } from "three";
 import type { Vec3 } from "../wire";
-import { tintOf } from "./dummies";
 import type { Body } from "./playback";
+import { tintOf } from "./tint";
 
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 const VISOR_COLOR = 0x10151c;

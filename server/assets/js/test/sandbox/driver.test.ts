@@ -1,6 +1,9 @@
 import { beforeEach, expect, test } from "vitest";
-import { type Controls, IDLE } from "../../src/sandbox/planning";
-import { Session, type SessionOptions } from "../../src/sandbox/session";
+import { type Controls, IDLE } from "../../src/game/planning";
+import {
+  SandboxSession as Session,
+  type SandboxOptions as SessionOptions,
+} from "../../src/sandbox/driver";
 import { instantiateSim, type Sim } from "../../src/sim";
 import { decodeState, encodePlan, MAX_PITCH } from "../../src/wire";
 import { readPriv } from "../priv";
