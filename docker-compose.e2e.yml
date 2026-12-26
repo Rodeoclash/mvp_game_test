@@ -1,0 +1,31 @@
+# A project name of its own, so `down -v` never touches the dev containers, network or volumes.
+name: fps-game-e2e
+
+services:
+  app:
+    build: .
+    environment:
+      SECRET_KEY_BASE: e2e-only-not-a-secret-e2e-only-not-a-secret-e2e-only-not-a-secre
+      PHX_HOST: localhost
+      PORT: "4000"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:4000/health/live"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+    # Shares the app's network, so the tests use localhost, which the HTTPS redirect excludes.
+    network_mode: "service:app"
+    depends_on:
+      app:
+        condition: service_healthy
+    working_dir: /e2e
+    command: sh -c "npm ci && npx playwright test"
+    volumes:
+      - ./playwright:/e2e
+      - node-modules:/e2e/node_modules
+
+volumes:
+  node-modules:

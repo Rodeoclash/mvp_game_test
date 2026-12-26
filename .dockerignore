@@ -3,6 +3,8 @@
 server/_build
 server/deps
 server/cover
+server/priv/static/assets
+server/priv/static/sim
 sim/target
 playwright
 demos
