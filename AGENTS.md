@@ -68,6 +68,8 @@ server/                 Mix project (Phoenix)
   rel/                  Release scripts
   test/                 Mirrors lib/; shared helpers in test/support/
 playwright/             End-to-end browser tests, npm project
+scripts/                deploy.sh, run by `just deploy`
+.github/workflows/      cd.yml (build and deploy the image), rollback.yml
 ```
 
 ## Development Commands
@@ -92,6 +94,8 @@ just test-all           # sim-test, server-test, client-test, e2e
 just check              # every static check below
 just shell server       # shell in a dev container (sim or server)
 ```
+
+`just deploy <sha>` is the exception: it is for the GitHub Actions runner and uses `curl` and `jq` there. To deploy or roll back by hand, run the CD or Rollback workflow instead.
 
 For a one-off command, use the same containers: `docker compose run --rm server mix format`, `docker compose run --rm sim cargo fmt`.
 
@@ -178,7 +182,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 
 ### Dependencies
 
-- Pin exactly: `==` for Wasmex and Mix tooling deps, `=` in `sim/Cargo.toml`, exact versions in `package.json`, tag and digest for Docker images, a committed lockfile for each ecosystem.
+- Pin exactly: `==` for Wasmex and Mix tooling deps, `=` in `sim/Cargo.toml`, exact versions in `package.json`, tag and digest for Docker images, the full commit SHA with a version comment for GitHub Actions, a committed lockfile for each ecosystem.
 - No `curl ... | sh` installers.
 
 ## Important Files
@@ -191,8 +195,10 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | `docker/sim.dev.Dockerfile`, `docker/server.dev.Dockerfile` | Pinned toolchains for development |
 | `docker-compose.yml` | Development containers |
 | `docker-compose.e2e.yml` | Production image, once with long and once with short room timers, plus Playwright, for `just e2e` |
-| `Dockerfile` | Production image, deployed by Coolify |
-| `README.md` | Quick start and Coolify settings |
+| `Dockerfile` | Production image, built by GitHub Actions and run by Coolify |
+| `.github/workflows/cd.yml` | Builds the image, pushes it to GHCR, and deploys it on every push to `main` that changes more than Markdown |
+| `scripts/deploy.sh` | Makes Coolify run the image of one commit and waits until it is live |
+| `README.md` | Quick start, deploy setup, and rollback |
 | `server/config/config.exs` | Defaults for all config keys, including the game constants |
 | `server/config/runtime.exs` | Environment-derived values (port, host, secret key base, room timers) |
 | `server/lib/fps_game/application.ex` | Supervision tree |
@@ -219,8 +225,8 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - **Bundling:** esbuild through Mix aliases (`assets.build`, `assets.deploy`). No Vite or webpack.
 - **WASM host on the server:** Wasmex. No Rustler NIF for the simulation; a native build can drift from the browser's WASM build.
 - **Rust target:** `wasm32-unknown-unknown`.
-- **Deploy:** Coolify builds the root `Dockerfile` on every push to `main`. Settings are in `README.md`.
-- **No CI and no git hooks.** Nothing runs the checks for you; follow the testing rule below.
+- **Deploy:** every push to `main` goes live, unless it changes only Markdown files. GitHub Actions builds the root `Dockerfile`, pushes the image to GHCR, and tells Coolify to run it. The server builds nothing. Settings are in `README.md`.
+- **CI builds and deploys the image only.** It runs no tests or checks, and there are no git hooks. Run them locally through `just` before every commit; follow the testing rule below.
 
 ## Testing & QA
 

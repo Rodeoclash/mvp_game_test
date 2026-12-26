@@ -67,18 +67,29 @@ Open `http://localhost:4000/sandbox` to plan slices alone, without a clock, and 
 
 The tuning panel edits every constant for your browser only and restarts from the first slice. To keep good values, press "Copy as JSON" and put them in `server/config/config.exs`. `sim` holds the game constants, `presentation` the display settings, and `dummies` what each dummy does (`still`, `strafe`, `square`, or `jump`), in spawn order.
 
-## Deploy (Coolify)
+## Deploy
 
-Create a new resource from the git repository with these settings:
+Every push to `main` goes live through GitHub Actions (`.github/workflows/cd.yml`), unless it changes only Markdown files:
+
+1. It builds the root `Dockerfile` and pushes the image to `ghcr.io/rodeoclash/mvp_game_test`, tagged with the commit SHA and `main`.
+2. It sets that SHA as the image tag of the application in Coolify, starts a deployment, and waits until Coolify has finished it and `https://<DEPLOY_HOST>/health/live` answers `ok`.
+
+The server only pulls and runs the image; it builds nothing. No tests run in Actions, so run them before you push. To deploy `main` again, run the CD workflow by hand from the Actions tab.
+
+### One-time setup
+
+**1. Coolify application.** Create a resource of type Docker Image, on [Coolify Cloud](https://app.coolify.io). If an older application still builds this repository from git, delete it first, or it keeps building on the server at every push.
 
 | Setting | Value |
 | --- | --- |
-| Build pack | Dockerfile |
-| Base directory | `/` |
-| Dockerfile location | `/Dockerfile` |
-| Port | `4000` |
-| Health check path | `/health/live` |
-| Auto-deploy | on push to `main` |
+| Image | `ghcr.io/rodeoclash/mvp_game_test` |
+| Tag | `main`; the first deploy replaces it with a commit SHA |
+| Domain | `https://` and the public domain |
+| Ports exposes | `4000` |
+| Port mappings | empty. With one, Coolify stops the old container before it knows that the new one works |
+| Health check | enabled, `GET` on path `/health/live`, port `4000`, return code `200` |
+
+The image is built for `linux/amd64`, so the server must be x86-64.
 
 Environment variables:
 
@@ -88,6 +99,24 @@ Environment variables:
 | `PHX_HOST` | the public domain, without `https://`. It must be the one that players open, or the server refuses their connections to rooms |
 | `PLANNING_SECONDS` | optional, whole seconds to plan a slice (10) |
 | `MATCH_SECONDS` | optional, whole seconds that a match lasts (600) |
+
+**2. GitHub.** In the repository, under Settings > Secrets and variables > Actions, create:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `COOLIFY_TOKEN` | a Coolify API token with the permissions `read`, `write`, and `deploy`, from Keys & Tokens > API tokens |
+| Variable | `COOLIFY_APP_UUID` | the UUID of the application, the last part of its address in Coolify |
+| Variable | `DEPLOY_HOST` | the public domain, without `https://`, the same as `PHX_HOST` |
+
+**3. Image access.** The first run of the CD workflow creates the package in GHCR. GitHub makes new packages private, so that run's deploy fails until the server can pull the image. Either make the package public (on GitHub, open the package > Package settings > Change visibility), or run `docker login ghcr.io` on the server, as the user that Coolify connects with, using a personal access token that has only `read:packages`. Then re-run the failed job.
+
+### Roll back
+
+Run the Rollback workflow from the Actions tab with the full SHA of an earlier commit on `main` that the CD workflow has built. It puts that commit's image live without a build. The next deploy puts the newest commit live again, so revert the bad one first.
+
+If a new container does not become healthy, Coolify keeps the old one running and the workflow fails. The application still has the new tag then, so roll back before you restart it in Coolify.
+
+### Good to know
 
 - Players connect to rooms by WebSocket, under the path `/socket`. A proxy or firewall in front of Coolify has to let that through.
 - Run one instance only. Each room lives in the memory of one server, and a second one would not know it.

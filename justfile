@@ -79,6 +79,10 @@ check:
     {{ server }} mix dialyzer
     {{ server }} npm run check --prefix assets/js
 
+# Put the image of a commit live through Coolify; GitHub Actions runs this, see README.md
+deploy sha:
+    scripts/deploy.sh {{ quote(sha) }}
+
 # Open a shell in a service container (sim or server)
 shell service:
     docker compose run --rm {{ service }} bash
