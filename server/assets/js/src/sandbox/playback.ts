@@ -3,16 +3,23 @@ import type { Pose } from "../wire";
 const FULL_TURN = 36_000;
 const HALF_TURN = FULL_TURN / 2;
 
+/** The turn from one yaw to another, the short way round. */
+export function yawBetween(from: number, to: number): number {
+  return ((to - from + FULL_TURN + HALF_TURN) % FULL_TURN) - HALF_TURN;
+}
+
+/** Brings any yaw into the range from 0 up to a full turn. */
+export function wrapYaw(yaw: number): number {
+  return ((yaw % FULL_TURN) + FULL_TURN) % FULL_TURN;
+}
+
 /** The pose a fraction `t` of the way between two ticks. */
 export function interpolate(from: Pose, to: Pose, t: number): Pose {
-  // The yaw wraps, so take the short way round.
-  const yawDelta =
-    ((to.yaw - from.yaw + FULL_TURN + HALF_TURN) % FULL_TURN) - HALF_TURN;
   return {
     x: from.x + (to.x - from.x) * t,
     y: from.y + (to.y - from.y) * t,
     z: from.z + (to.z - from.z) * t,
-    yaw: (from.yaw + yawDelta * t + FULL_TURN) % FULL_TURN,
+    yaw: wrapYaw(from.yaw + yawBetween(from.yaw, to.yaw) * t),
     pitch: from.pitch + (to.pitch - from.pitch) * t,
     grounded: to.grounded,
   };

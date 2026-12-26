@@ -1,5 +1,3 @@
-import { type Frame, MAX_FRAME_TURN } from "../wire";
-
 /** The keys that act on one tick. */
 export interface Controls {
   forward: number;
@@ -7,6 +5,13 @@ export interface Controls {
   jump: boolean;
   wait: boolean;
 }
+
+export const IDLE: Readonly<Controls> = {
+  forward: 0,
+  strafe: 0,
+  jump: false,
+  wait: false,
+};
 
 /** A change of view in centidegrees. Positive is left and up. */
 export interface Turn {
@@ -25,19 +30,24 @@ export interface Segment {
   ticks: number;
 }
 
+/** Shortens `turn` to at most `cap`, in the same direction. */
+export function clampTurn(turn: Turn, cap: number): Turn {
+  const length = Math.hypot(turn.yaw, turn.pitch);
+  if (length <= cap) return turn;
+  // Multiplies first, so that a turn along one axis reaches the cap exactly.
+  return {
+    yaw: (turn.yaw * cap) / length,
+    pitch: (turn.pitch * cap) / length,
+  };
+}
+
 /**
  * Splits `pending` into the whole centidegrees that one tick can turn, at most
  * `cap` long, and the rest.
  */
 export function takeTurn(pending: Turn, cap: number): [Turn, Turn] {
-  const limit = Math.min(cap, MAX_FRAME_TURN);
-  const length = Math.hypot(pending.yaw, pending.pitch);
-  const [scale, divisor] = length > limit ? [limit, length] : [1, 1];
-  // Multiplies first, so that a turn along one axis reaches the cap exactly.
-  const turn = {
-    yaw: Math.trunc((pending.yaw * scale) / divisor),
-    pitch: Math.trunc((pending.pitch * scale) / divisor),
-  };
+  const { yaw, pitch } = clampTurn(pending, cap);
+  const turn = { yaw: Math.trunc(yaw), pitch: Math.trunc(pitch) };
   const rest = {
     yaw: pending.yaw - turn.yaw,
     pitch: pending.pitch - turn.pitch,
@@ -45,34 +55,21 @@ export function takeTurn(pending: Turn, cap: number): [Turn, Turn] {
   return [turn, rest];
 }
 
-/**
- * The input frame for the next tick, or `null` if nothing in it spends time.
- * `falling` means that the clock runs even without input.
- */
-export function buildFrame(
-  controls: Controls,
-  turn: Turn,
-  falling: boolean,
-): Frame | null {
+/** Whether the keys alone make the clock run. */
+export function spendsTime(controls: Controls): boolean {
   const { forward, strafe, jump, wait } = controls;
-  const active =
-    forward !== 0 ||
-    strafe !== 0 ||
-    turn.yaw !== 0 ||
-    turn.pitch !== 0 ||
-    jump ||
-    wait ||
-    falling;
-  return active
-    ? { forward, strafe, jump, yaw: turn.yaw, pitch: turn.pitch }
-    : null;
+  return forward !== 0 || strafe !== 0 || jump || wait;
 }
 
-/** `grounded` is whether the player stood on the ground before the tick. */
-export function tickKind(frame: Frame, grounded: boolean): TickKind {
-  if (frame.forward !== 0 || frame.strafe !== 0) return "moving";
-  if (frame.yaw !== 0 || frame.pitch !== 0) return "turning";
-  return frame.jump || !grounded ? "airborne" : "waiting";
+/**
+ * What a spent tick went to. Turning is free while something else runs the
+ * clock, so it only counts when nothing else does. `grounded` is whether the
+ * player stood on the ground before the tick.
+ */
+export function tickKind(controls: Controls, grounded: boolean): TickKind {
+  if (controls.forward !== 0 || controls.strafe !== 0) return "moving";
+  if (controls.jump || !grounded) return "airborne";
+  return controls.wait ? "waiting" : "turning";
 }
 
 /** The timeline of a slice of `ticksPerSlice` ticks, in order. */

@@ -4,16 +4,21 @@ import {
   decodeTrace,
   encodePlan,
   type Frame,
+  MAX_FRAME_TURN,
+  MAX_PITCH,
   type Pose,
 } from "../wire";
 import {
-  buildFrame,
   type Controls,
+  clampTurn,
+  IDLE,
+  spendsTime,
   type TickKind,
+  type Turn,
   takeTurn,
   tickKind,
 } from "./planning";
-import { interpolate, poseAt } from "./playback";
+import { interpolate, poseAt, wrapYaw, yawBetween } from "./playback";
 
 const PLAYER = 0;
 
@@ -53,7 +58,8 @@ export class Session {
 
   // The ghost before the latest tick, to draw it moving between ticks.
   #previousGhost!: Pose;
-  #pendingTurn = { yaw: 0, pitch: 0 };
+  // The turn of the hand that no frame carries yet.
+  #pendingTurn!: Turn;
   // Ticks owed to the ghost walk, or the position in the playback.
   #clock = 0;
 
@@ -61,7 +67,7 @@ export class Session {
     this.#sim = sim;
     this.#options = options;
     this.ticksPerSlice = sim.ticksPerSlice();
-    this.#turnCap = sim.turnCap();
+    this.#turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
     this.#startSlice(sim.initialState(1));
   }
 
@@ -81,18 +87,41 @@ export class Session {
     return this.#phase === "planning" ? null : this.#clock;
   }
 
-  /** What to look at right now, between ticks. */
+  /**
+   * What to look at right now, between ticks. While planning, the view follows
+   * the hand ahead of the ghost, by at most what one tick can turn.
+   */
   get pose(): Pose {
-    return this.#phase === "planning"
-      ? interpolate(this.#previousGhost, this.#ghost, this.#clock)
-      : poseAt(this.slice.path, this.#clock);
+    if (this.#phase !== "planning") return poseAt(this.slice.path, this.#clock);
+    const ghost = this.#ghost;
+    const pose = interpolate(this.#previousGhost, ghost, this.#clock);
+    // Measured from the drawn pose, so that spending a tick does not show.
+    const lead = clampTurn(
+      {
+        yaw: yawBetween(pose.yaw, ghost.yaw) + this.#pendingTurn.yaw,
+        pitch: ghost.pitch - pose.pitch + this.#pendingTurn.pitch,
+      },
+      this.#turnCap,
+    );
+    pose.yaw = wrapYaw(pose.yaw + lead.yaw);
+    pose.pitch += lead.pitch;
+    return pose;
   }
 
-  /** Queues a turn of the ghost's view, in centidegrees. */
+  /**
+   * Turns the view, in centidegrees. On the spot this spends a tick for each
+   * full turn cap, however long the hand takes. Anything less waits for the
+   * next tick spent for any reason.
+   */
   turn(yaw: number, pitch: number): void {
     if (this.#phase !== "planning" || this.#isFull) return;
-    this.#pendingTurn.yaw += yaw;
-    this.#pendingTurn.pitch += pitch;
+    const pending = this.#pendingTurn;
+    const { pitch: from } = this.#ghost;
+    const to = from + pending.pitch + pitch;
+    this.#pendingTurn = {
+      yaw: pending.yaw + yaw,
+      pitch: Math.max(-MAX_PITCH, Math.min(MAX_PITCH, to)) - from,
+    };
   }
 
   /** Lets wall-clock time pass. `poll` is called once per planning tick. */
@@ -119,6 +148,9 @@ export class Session {
   /** Plays the planned slice for real and starts watching it. */
   commit(): void {
     if (this.#phase !== "planning") return;
+    // Ends the plan with the view that the player sees.
+    const [{ yaw, pitch }] = takeTurn(this.#pendingTurn, this.#turnCap);
+    if (yaw !== 0 || pitch !== 0) this.#spendTick(IDLE);
     const { index, path, kinds } = this.#planned;
     const plan = encodePlan(this.#frames);
     const { state, trace } = this.#sim.resolve(this.#startState, [plan]);
@@ -150,7 +182,6 @@ export class Session {
     this.#phase = phase;
     this.#clock = 0;
     this.#previousGhost = this.#ghost;
-    this.#pendingTurn = { yaw: 0, pitch: 0 };
   }
 
   #startSlice(state: Uint8Array): void {
@@ -158,36 +189,40 @@ export class Session {
     this.#startState = state;
     this.#ghostState = state;
     this.#frames = [];
+    this.#pendingTurn = { yaw: 0, pitch: 0 };
     this.#planned = { index: sliceIndex, path: [players[PLAYER]], kinds: [] };
     this.#enter("planning");
   }
 
   #step(controls: Controls): void {
-    if (this.#isFull) {
-      this.#pendingTurn = { yaw: 0, pitch: 0 };
-      return;
-    }
-    const ghost = this.#ghost;
-    const [turn, rest] = takeTurn(this.#pendingTurn, this.#turnCap);
+    if (this.#isFull) return;
     // A slice that starts in mid-air stays frozen until the first input.
-    const falling = !ghost.grounded && this.#frames.length > 0;
-    const frame = buildFrame(controls, turn, falling);
-    if (!frame) return;
+    const falling = !this.#ghost.grounded && this.#frames.length > 0;
+    if (falling || spendsTime(controls) || this.#owesFullTurn) {
+      this.#spendTick(controls);
+    }
+  }
 
+  get #owesFullTurn(): boolean {
+    const pending = this.#pendingTurn;
+    if (Math.hypot(pending.yaw, pending.pitch) < this.#turnCap) return false;
+    // With a tiny cap, a tick can round down to no turn at all.
+    const [{ yaw, pitch }] = takeTurn(pending, this.#turnCap);
+    return yaw !== 0 || pitch !== 0;
+  }
+
+  /** Adds a frame to the plan, with as much of the pending turn as fits. */
+  #spendTick(controls: Controls): void {
+    const { forward, strafe, jump } = controls;
+    const [turn, rest] = takeTurn(this.#pendingTurn, this.#turnCap);
+    const frame = { forward, strafe, jump, ...turn };
     const plan = encodePlan([frame]);
     const preview = this.#sim.preview(this.#ghostState, PLAYER, plan);
-    const [moved] = decodeTrace(preview.trace, 0);
-    if (frame.pitch !== 0 && moved.pitch === ghost.pitch) {
-      // Looking further up or down than the simulation allows costs no time.
-      this.#pendingTurn.pitch = 0;
-      this.#step(controls);
-      return;
-    }
-
-    this.#pendingTurn = rest;
+    this.#planned.kinds.push(tickKind(controls, this.#ghost.grounded));
+    this.#planned.path.push(...decodeTrace(preview.trace, 0));
     this.#ghostState = preview.state;
     this.#frames.push(frame);
-    this.#planned.path.push(moved);
-    this.#planned.kinds.push(tickKind(frame, ghost.grounded));
+    // No later tick can carry the rest of a turn that outlasts the slice.
+    this.#pendingTurn = this.#isFull ? { yaw: 0, pitch: 0 } : rest;
   }
 }

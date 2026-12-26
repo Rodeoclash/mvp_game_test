@@ -49,7 +49,7 @@ What a player sees while planning:
 The budget is the slice itself: `ACTION_SECONDS` of game time.
 
 - Moving advances the clock.
-- Turning advances the clock, limited by a maximum turn rate (`TURN_RATE_DEG_PER_S`, 360 to start). Moving and turning overlap: 0.5 s of walking allows up to 0.5 s worth of turning at no extra cost. Turning on the spot spends time by itself.
+- Turning advances the clock, limited by a maximum turn rate (`TURN_RATE_DEG_PER_S`, 360 to start). Moving and turning overlap: 0.5 s of walking allows up to 0.5 s worth of turning at no extra cost. Turning on the spot spends time by itself: the cost is the angle turned divided by the turn rate, however fast or slowly the mouse moved.
 - Holding the Wait key advances the clock with no movement, for plans such as "hold, then step out".
 - Time reserved for the overwatch zone is unavailable for movement (section 4.2).
 - Any time left at the end is spent standing still.

@@ -147,6 +147,45 @@ test("a mouse turn costs time at the turn-rate cap", async ({
   expect((await position(page))[0]).toBeLessThan(startX);
 });
 
+test("a slow turn costs as much as a fast one", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const { tuning } = await (await request.get("/api/sandbox")).json();
+  const { tick_rate, turn_rate_deg_per_s } = tuning.sim;
+  // 100 degrees to the right is not a whole number of ticks.
+  const degrees = 100;
+  const pixels =
+    (degrees * 100) / tuning.presentation.mouse_sensitivity_cdeg_per_px;
+  const ticks = (degrees / turn_rate_deg_per_s) * tick_rate;
+
+  const turnAndWalk = async (steps: number) => {
+    await page.reload();
+    await expectPhase(page, "PLANNING");
+    for (let i = 0; i < steps; i++) {
+      await moveMouse(page, pixels / steps);
+      await waitForFrames(page, 1);
+    }
+    const used = page.getByTestId("ticks-used");
+    await expect(used).toHaveText(String(Math.floor(ticks)));
+    await waitForFrames(page, 5);
+    await expect(used).toHaveText(String(Math.floor(ticks)));
+    // Committing spends one more tick on the rest of the turn.
+    await page.keyboard.press("Enter");
+    await expectPhase(page, "ACTION");
+    await expect(used).toHaveText(String(Math.ceil(ticks)));
+    await expectPhase(page, "PLANNING");
+
+    // The direction of a walk shows the yaw.
+    const [startX, , startZ] = await position(page);
+    await holdUntil(page, "w", 60);
+    await waitForFrames(page, 5);
+    const [x, , z] = await position(page);
+    return (Math.atan2(x - startX, startZ - z) * 180) / Math.PI;
+  };
+
+  expect(Math.abs((await turnAndWalk(1)) - degrees)).toBeLessThan(0.3);
+  expect(Math.abs((await turnAndWalk(50)) - degrees)).toBeLessThan(0.3);
+});
+
 test("the tuning panel applies, refuses and resets", async ({ page }) => {
   const field = (name: string) => page.locator(`input[name="${name}"]`);
   const status = page.getByTestId("tuning-status");

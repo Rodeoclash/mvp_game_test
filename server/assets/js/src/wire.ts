@@ -14,6 +14,9 @@ const TRACE_RECORD_BYTES = 21;
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
 
+/** The furthest up or down that a state can look, in centidegrees. */
+export const MAX_PITCH = 8900;
+
 /** One player's input for one tick. Turns are in centidegrees. */
 export interface Frame {
   forward: number;

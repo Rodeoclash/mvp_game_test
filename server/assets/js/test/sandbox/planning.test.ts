@@ -1,15 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
-  buildFrame,
   buildTimeline,
   type Controls,
+  IDLE,
   type TickKind,
   takeTurn,
   tickKind,
 } from "../../src/sandbox/planning";
-
-const IDLE: Controls = { forward: 0, strafe: 0, jump: false, wait: false };
-const NO_TURN = { yaw: 0, pitch: 0 };
 
 describe("takeTurn", () => {
   test("spends a turn under the cap at once and keeps the fraction", () => {
@@ -48,47 +45,17 @@ describe("takeTurn", () => {
       expect(turn.pitch + rest.pitch).toBeCloseTo(pending.pitch);
     }
   });
-
-  test("a cap beyond what a frame can hold does not overflow it", () => {
-    const [turn] = takeTurn({ yaw: 50_000, pitch: 0 }, 60_000);
-    expect(turn.yaw).toBe(32_767);
-  });
 });
 
-describe("buildFrame", () => {
-  test("no input spends no time", () => {
-    expect(buildFrame(IDLE, NO_TURN, false)).toBeNull();
-  });
-
-  test("carries the movement, jump and turn", () => {
-    const controls = { forward: 1, strafe: -1, jump: true, wait: false };
-    expect(buildFrame(controls, { yaw: 5, pitch: -6 }, false)).toEqual({
-      forward: 1,
-      strafe: -1,
-      jump: true,
-      yaw: 5,
-      pitch: -6,
-    });
-  });
-
-  test("waiting and falling each spend an idle frame", () => {
-    const idle = { forward: 0, strafe: 0, jump: false, yaw: 0, pitch: 0 };
-    expect(buildFrame({ ...IDLE, wait: true }, NO_TURN, false)).toEqual(idle);
-    expect(buildFrame(IDLE, NO_TURN, true)).toEqual(idle);
-  });
-});
-
-test.each<[TickKind, Partial<Controls>, number, boolean]>([
-  ["moving", { forward: 1 }, 100, true],
-  ["moving", { strafe: -1 }, 0, false],
-  ["turning", {}, 100, true],
-  ["waiting", { wait: true }, 0, true],
-  ["airborne", { jump: true }, 0, true],
-  ["airborne", {}, 0, false],
-])("a tick is %s with %o, yaw %i, grounded %s", (kind, keys, yaw, grounded) => {
-  const turn = { yaw, pitch: 0 };
-  const frame = buildFrame({ ...IDLE, ...keys }, turn, !grounded);
-  expect(frame && tickKind(frame, grounded)).toBe(kind);
+test.each<[TickKind, Partial<Controls>, boolean]>([
+  ["moving", { forward: 1 }, true],
+  ["moving", { strafe: -1 }, false],
+  ["turning", {}, true],
+  ["waiting", { wait: true }, true],
+  ["airborne", { jump: true }, true],
+  ["airborne", {}, false],
+])("a tick is %s with %o, grounded %s", (kind, keys, grounded) => {
+  expect(tickKind({ ...IDLE, ...keys }, grounded)).toBe(kind);
 });
 
 describe("buildTimeline", () => {

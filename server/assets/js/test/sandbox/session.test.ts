@@ -1,16 +1,17 @@
 import { beforeEach, expect, test } from "vitest";
-import type { Controls } from "../../src/sandbox/planning";
+import { type Controls, IDLE } from "../../src/sandbox/planning";
 import { Session } from "../../src/sandbox/session";
 import { instantiateSim, type Sim } from "../../src/sim";
+import { decodeState, encodePlan, MAX_PITCH } from "../../src/wire";
 import { readPriv } from "../priv";
 
 const wasm = readPriv("static/sim/sim.wasm");
 const config = readPriv("sim_fixtures/config.json");
 const map = readPriv("static/maps/arena01.json");
 
-const IDLE: Controls = { forward: 0, strafe: 0, jump: false, wait: false };
 const FORWARD: Controls = { ...IDLE, forward: 1 };
 const JUMP: Controls = { ...IDLE, jump: true };
+const WAIT: Controls = { ...IDLE, wait: true };
 
 // A power of two, so that adding up ticks is exact.
 const TICK_RATE = 64;
@@ -61,15 +62,119 @@ test("a flick plays out at the turn cap", () => {
   expect(session.pose.yaw).toBe(9000);
 });
 
+test("a slow turn costs as much as a flick of the same angle", () => {
+  for (let i = 0; i < 45; i++) {
+    session.turn(-200, 0);
+    plan(2, IDLE);
+  }
+  expect(session.slice.kinds).toEqual(Array(15).fill("turning"));
+  expect(session.slice.path.at(-1)?.yaw).toBe(27_000);
+});
+
+test("the view follows the hand before the turn costs anything", () => {
+  session.turn(-250, 125.5);
+  expect(session.pose).toMatchObject({ yaw: 35_750, pitch: 125.5 });
+  plan(10, IDLE);
+  expect(session.pose).toMatchObject({ yaw: 35_750, pitch: 125.5 });
+  expect(session.slice.kinds).toEqual([]);
+});
+
+test("the view does not jump when a slow turn spends a tick", () => {
+  let turned = 0;
+  for (let i = 0; i < 100; i++) {
+    session.turn(50, 0);
+    turned += 50;
+    session.update(0.25 / TICK_RATE, () => IDLE);
+    expect(session.pose.yaw).toBeCloseTo(turned);
+  }
+  expect(session.slice.kinds).toHaveLength(8);
+});
+
+test("the view leads a flick by no more than one tick", () => {
+  session.turn(9000, 0);
+  expect(session.pose.yaw).toBe(600);
+  plan(1, IDLE);
+  expect(session.pose.yaw).toBe(600);
+  session.update(0.5 / TICK_RATE, () => IDLE);
+  expect(session.pose.yaw).toBe(900);
+});
+
+test.each([
+  ["moving", FORWARD],
+  ["waiting", WAIT],
+  ["airborne", JUMP],
+])("a tick spent %s carries the pending turn for free", (kind, controls) => {
+  session.turn(500, 0);
+  plan(5, IDLE);
+  plan(1, controls);
+  expect(session.slice.kinds).toEqual([kind]);
+  expect(session.slice.path.at(-1)?.yaw).toBe(500);
+  session.turn(599, 0);
+  plan(1, controls);
+  expect(session.slice.kinds).toHaveLength(2);
+  expect(session.slice.path.at(-1)?.yaw).toBe(1099);
+});
+
+test("committing spends one tick on the pending turn", () => {
+  session.turn(1500, -100);
+  plan(10, IDLE);
+  expect(session.slice.kinds).toHaveLength(2);
+  const { yaw, pitch } = session.pose;
+  session.commit();
+  expect(session.slice.kinds).toEqual(Array(3).fill("turning"));
+  finishPlayback();
+  expect(session.pose).toMatchObject({ yaw, pitch });
+  plan(5, WAIT);
+  expect(session.pose).toMatchObject({ yaw, pitch });
+});
+
+test("a full slice ignores the mouse and drops the rest of the turn", () => {
+  plan(59, WAIT);
+  session.turn(1000, 0);
+  expect(session.pose.yaw).toBe(600);
+  plan(1, WAIT);
+  expect(session.pose.yaw).toBe(600);
+  session.turn(300, 300);
+  plan(5, IDLE);
+  expect(session.pose).toMatchObject({ yaw: 600, pitch: 0 });
+  session.commit();
+  expect(session.slice.kinds).toHaveLength(60);
+  finishPlayback();
+  expect(session.pose.yaw).toBe(600);
+});
+
+test("a cap beyond what a frame can hold does not overflow it", () => {
+  const constants = JSON.parse(new TextDecoder().decode(config));
+  constants.turn_rate_deg_per_s = 600 * constants.tick_rate;
+  sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
+  session = new Session(sim, { tickRate: TICK_RATE, playbackSpeed: 1 });
+  session.turn(35_000, 0);
+  plan(1, IDLE);
+  expect(session.slice.path.at(-1)?.yaw).toBe(32_767);
+  plan(5, IDLE);
+  expect(session.slice.kinds).toHaveLength(1);
+  expect(session.pose.yaw).toBe(35_000);
+});
+
 test("looking past the pitch limit costs no time", () => {
   session.turn(0, 20_000);
   plan(30, IDLE);
-  const used = session.slice.kinds.length;
   expect(session.pose.pitch).toBe(8900);
-  expect(used).toBe(15);
-  session.turn(0, 500);
+  expect(session.slice.kinds).toHaveLength(14);
+  session.turn(0, 5000);
   plan(5, IDLE);
-  expect(session.slice.kinds).toHaveLength(used);
+  expect(session.pose.pitch).toBe(8900);
+  expect(session.slice.kinds).toHaveLength(14);
+  // Looking back down starts at the limit, not at where the hand went.
+  session.turn(0, -100);
+  expect(session.pose.pitch).toBe(8800);
+});
+
+test.each([1, -1])("the simulation has the same pitch limit, %i", (sign) => {
+  const frame = { forward: 0, strafe: 0, jump: false, yaw: 0 };
+  const plan = encodePlan(Array(16).fill({ ...frame, pitch: sign * 600 }));
+  const { state } = sim.preview(sim.initialState(1), 0, plan);
+  expect(decodeState(state).players[0].pitch).toBe(sign * MAX_PITCH);
 });
 
 test("the committed slice ends where the ghost stood", () => {
@@ -111,6 +216,7 @@ test("a replay keeps the plan", () => {
   session.commit();
   finishPlayback();
   plan(5, FORWARD);
+  session.turn(400, 0);
   const planned = session.slice;
   session.replay();
   expect(session.phase).toBe("replay");
@@ -118,6 +224,7 @@ test("a replay keeps the plan", () => {
   finishPlayback();
   expect(session.slice).toBe(planned);
   expect(session.slice.kinds).toHaveLength(5);
+  expect(session.pose.yaw).toBe(400);
 });
 
 test("rewinding clears the plan and any turn still owed", () => {
