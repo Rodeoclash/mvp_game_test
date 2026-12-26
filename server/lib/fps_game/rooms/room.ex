@@ -13,9 +13,6 @@ defmodule FpsGame.Rooms.Room do
 
   require Logger
 
-  # Stands still for the whole slice: no frames and no zone, see sim/src/plan.rs.
-  @empty_plan <<0::little-16, 0>>
-
   # `players` is in slot order. `match` is nil in the lobby. `empty_timer` runs while nobody is
   # connected.
   @enforce_keys [:config, :config_json, :map_json, :playback_ms]
@@ -260,7 +257,7 @@ defmodule FpsGame.Rooms.Room do
 
   defp resolve(room) do
     match = room.match
-    plans = Enum.map(room.players, &(&1.plan || @empty_plan))
+    plans = Enum.map(room.players, &(&1.plan || Sim.empty_plan()))
     room = %{room | players: Enum.map(room.players, &Player.reset/1)}
 
     case Sim.resolve(match.sim, match.resolved.state, plans) do

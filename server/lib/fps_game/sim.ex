@@ -142,6 +142,10 @@ defmodule FpsGame.Sim do
     end
   end
 
+  @doc "The encoded plan of a player who stands still for the whole slice and has no zone."
+  @spec empty_plan() :: binary()
+  def empty_plan, do: <<0::little-16, 0>>
+
   @doc "Checks one player's encoded plan."
   @spec validate_plan(t(), plan :: binary()) :: :ok | {:error, error()}
   def validate_plan(%__MODULE__{} = sim, plan) when is_binary(plan) do

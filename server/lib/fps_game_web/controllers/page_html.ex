@@ -6,5 +6,7 @@ defmodule FpsGameWeb.PageHTML do
   """
   use FpsGameWeb, :html
 
+  import FpsGameWeb.GameComponents
+
   embed_templates "page_html/*"
 end

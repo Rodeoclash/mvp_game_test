@@ -1,0 +1,85 @@
+defmodule FpsGameWeb.RoomChannel do
+  @moduledoc """
+  A player's connection to a room, on the topic `room:<room id>`.
+
+  ## Joining
+
+  The parameters are `{"name": string, "token": string | null}`. The reply is
+  `{"token": string, "slot": integer}`, or an error with the `reason` `not_found`, `in_progress`,
+  `full` or `bad_name`.
+
+  The reply always arrives before the first event. A client that joins again with its token
+  returns to its slot and is told everything about the room as it is now. If two connections use the
+  same token, only the latest one gets events.
+
+  ## Events from the server
+
+  `lobby`, `started`, `slice`, `status` and `finished`, with the payloads described in
+  `FpsGameWeb.RoomJSON`.
+
+  ## Events from the client
+
+    * `ready`, `{"ready": boolean}`
+    * `plan`, `{"plan": string}`, an encoded plan in Base64
+    * `leave`, which disconnects the player and closes the channel
+
+  Each is answered with `ok`, or with an error whose `reason` is the name of an error of
+  `FpsGame.Rooms`.
+  """
+  use FpsGameWeb, :channel
+
+  alias FpsGame.Rooms
+  alias FpsGameWeb.RoomJSON
+
+  require Logger
+
+  # The room sends its first messages while this runs. They wait in the mailbox until the reply is
+  # on its way.
+  @impl true
+  def join("room:" <> room_id, params, socket) do
+    case Rooms.join(room_id, Map.get(params, "name", ""), params["token"], self()) do
+      {:ok, %{token: token, slot: slot}} ->
+        {:ok, %{token: token, slot: slot}, assign(socket, room_id: room_id, token: token)}
+
+      {:error, error} ->
+        {:error, %{reason: error}}
+    end
+  end
+
+  @impl true
+  def handle_in("ready", params, socket) do
+    %{"ready" => ready?} = params
+    {:reply, to_reply(Rooms.set_ready(socket.assigns.room_id, socket.assigns.token, ready?)), socket}
+  end
+
+  def handle_in("plan", params, socket) do
+    %{"plan" => encoded} = params
+
+    result =
+      case Base.decode64(encoded) do
+        {:ok, plan} -> Rooms.put_plan(socket.assigns.room_id, socket.assigns.token, plan)
+        :error -> {:error, :bad_plan_encoding}
+      end
+
+    {:reply, to_reply(result), socket}
+  end
+
+  def handle_in("leave", _params, socket) do
+    :ok = Rooms.leave(socket.assigns.room_id, socket.assigns.token)
+    {:stop, :normal, :ok, socket}
+  end
+
+  @impl true
+  def handle_info({:room, event, payload}, socket) do
+    push(socket, Atom.to_string(event), RoomJSON.event(event, payload))
+    {:noreply, socket}
+  end
+
+  def handle_info(message, socket) do
+    Logger.warning("Room channel received an unexpected message: #{inspect(message)}")
+    {:noreply, socket}
+  end
+
+  defp to_reply(:ok), do: :ok
+  defp to_reply({:error, error}), do: {:error, %{reason: error}}
+end

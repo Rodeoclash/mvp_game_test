@@ -76,13 +76,13 @@ config :fps_game, FpsGameWeb.Endpoint,
   live_view: [signing_salt: "HHF99TZZ"]
 
 # How the client shows the game. None of these reach the simulation core.
+config :fps_game, FpsGameWeb.Presentation,
+  # Hundredths of a degree turned per pixel of mouse movement
+  mouse_sensitivity_cdeg_per_px: 10.0,
+  # Metres that one step of the mouse wheel adds to the radius of a zone
+  zone_resize_step_m: 0.25
+
 config :fps_game, FpsGameWeb.SandboxController,
-  presentation: [
-    # Hundredths of a degree turned per pixel of mouse movement
-    mouse_sensitivity_cdeg_per_px: 10.0,
-    # Metres that one step of the mouse wheel adds to the radius of a zone
-    zone_resize_step_m: 0.25
-  ],
   # The players to shoot at, in spawn order after the user's. The kinds are in
   # assets/js/src/sandbox/dummies.ts.
   dummies: ~w(square still strafe jump)
@@ -94,6 +94,9 @@ config :fps_game,
 config :logger, :default_formatter,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]
+
+# Keep the tokens of players out of the logs
+config :phoenix, :filter_parameters, ["password", "token"]
 
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason

@@ -1,0 +1,18 @@
+<%!-- The client shows one of these sections at a time. --%>
+<div data-room={@room_id} data-bootstrap-url={~p"/api/room"}>
+  <p data-testid="room-message" role="status">Loading…</p>
+
+  <form data-testid="room-name-form" hidden>
+    <label>
+      Your name
+      <input type="text" name="name" data-testid="room-name" autocomplete="nickname" required />
+    </label>
+    <button type="submit" data-testid="room-join">Join</button>
+  </form>
+
+  <section data-testid="room-lobby" hidden></section>
+
+  <div class="sandbox" data-testid="room-game" hidden>
+    <.hud players_testid="players" enter_help="Ready, or not ready yet" />
+  </div>
+</div>

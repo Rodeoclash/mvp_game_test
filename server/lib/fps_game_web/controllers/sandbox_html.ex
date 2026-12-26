@@ -4,5 +4,7 @@ defmodule FpsGameWeb.SandboxHTML do
   """
   use FpsGameWeb, :html
 
+  import FpsGameWeb.GameComponents
+
   embed_templates "sandbox_html/*"
 end
