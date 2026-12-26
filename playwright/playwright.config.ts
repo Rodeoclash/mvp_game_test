@@ -10,7 +10,13 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    // Headless Firefox has no WebGL without a GPU, so this one needs a display.
+    // It stops drawing windows that are covered, so only one runs at a time.
+    {
+      name: "firefox",
+      use: { ...devices["Desktop Firefox"], headless: false },
+      workers: 1,
+    },
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
 });

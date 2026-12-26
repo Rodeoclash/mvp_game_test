@@ -44,6 +44,19 @@ config :fps_game, FpsGameWeb.Endpoint,
   pubsub_server: FpsGame.PubSub,
   live_view: [signing_salt: "HHF99TZZ"]
 
+# How the client shows the game. None of these reach the simulation core.
+config :fps_game, FpsGameWeb.SandboxController,
+  presentation: [
+    # Speed of action-phase playback, 1.0 being real time
+    playback_speed: 0.5,
+    # Metres from the feet to the camera
+    eye_height: 1.6,
+    # Horizontal field of view
+    fov_deg: 90.0,
+    # Hundredths of a degree turned per pixel of mouse movement
+    mouse_sensitivity_cdeg_per_px: 10.0
+  ]
+
 config :fps_game,
   generators: [timestamp_type: :utc_datetime]
 

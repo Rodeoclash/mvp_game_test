@@ -1,0 +1,230 @@
+.sandbox {
+  --moving: #35c46a;
+  --turning: #3f8cff;
+  --waiting: #f2b632;
+  --airborne: #b06bff;
+  --unspent: rgb(255 255 255 / 14%);
+
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: #fff;
+  font:
+    14px / 1.4 system-ui,
+    sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sandbox [hidden] {
+  display: none;
+}
+
+.sandbox-view {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+
+.sandbox-status,
+.sandbox-help,
+.sandbox-hint,
+.sandbox-budget,
+.sandbox-panel,
+.sandbox-error {
+  position: absolute;
+  border-radius: 8px;
+  background: rgb(12 17 24 / 78%);
+}
+
+.sandbox-status,
+.sandbox-help,
+.sandbox-hint,
+.sandbox-crosshair,
+.sandbox-budget {
+  pointer-events: none;
+}
+
+.sandbox-status {
+  top: 16px;
+  left: 50%;
+  padding: 8px 24px;
+  text-align: center;
+  transform: translateX(-50%);
+}
+
+.sandbox-phase {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.sandbox[data-phase="action"] .sandbox-phase {
+  color: #ff7a5c;
+}
+
+.sandbox[data-phase="replay"] .sandbox-phase {
+  color: #6fd3ff;
+}
+
+.sandbox-help {
+  top: 16px;
+  left: 16px;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 12px 16px;
+}
+
+.sandbox-help dt {
+  font-weight: 700;
+}
+
+.sandbox-help dd {
+  margin: 0;
+}
+
+.sandbox-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border: 1px solid #000;
+  border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -50%);
+}
+
+.sandbox-hint {
+  top: 58%;
+  left: 50%;
+  padding: 6px 16px;
+  transform: translateX(-50%);
+}
+
+body[data-pointer-locked] .sandbox-hint,
+.sandbox:not([data-phase="planning"]) .sandbox-hint {
+  display: none;
+}
+
+.sandbox-budget {
+  right: 5%;
+  bottom: 24px;
+  left: 5%;
+  padding: 12px 16px;
+}
+
+.sandbox-budget-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.sandbox-readout {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.sandbox-timeline {
+  position: relative;
+  height: 44px;
+  margin-top: 6px;
+  border: 2px solid #fff;
+  border-radius: 6px;
+}
+
+.sandbox-segments {
+  display: flex;
+  height: 100%;
+}
+
+/* A new kind of segment needs a colour here and an entry in the legend. */
+.sandbox [data-kind="moving"] {
+  background: var(--moving);
+}
+
+.sandbox [data-kind="turning"] {
+  background: var(--turning);
+}
+
+.sandbox [data-kind="waiting"] {
+  background: var(--waiting);
+}
+
+.sandbox [data-kind="airborne"] {
+  background: var(--airborne);
+}
+
+.sandbox [data-kind="unspent"] {
+  background: var(--unspent);
+}
+
+.sandbox-playhead {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 4px;
+  margin-left: -2px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #000;
+}
+
+.sandbox-legend {
+  display: flex;
+  gap: 16px;
+}
+
+.sandbox-legend i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 3px;
+}
+
+.sandbox-panel {
+  top: 16px;
+  right: 16px;
+  max-height: calc(100% - 180px);
+  padding: 12px 16px;
+  overflow: auto;
+}
+
+.sandbox-panel fieldset {
+  margin: 0 0 8px;
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: 6px;
+}
+
+.sandbox-panel label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 2px 0;
+}
+
+.sandbox-panel input {
+  width: 90px;
+}
+
+.sandbox-panel output {
+  display: block;
+  min-height: 1.4em;
+  margin: 6px 0;
+}
+
+.sandbox-panel output[data-status="error"] {
+  color: #ff8d8d;
+  font-weight: 700;
+}
+
+.sandbox-error {
+  top: 40%;
+  left: 50%;
+  padding: 16px 24px;
+  transform: translateX(-50%);
+}

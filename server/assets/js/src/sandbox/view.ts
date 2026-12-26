@@ -1,0 +1,208 @@
+import {
+  BufferAttribute,
+  BufferGeometry,
+  CanvasTexture,
+  Color,
+  CylinderGeometry,
+  DirectionalLight,
+  DoubleSide,
+  DynamicDrawUsage,
+  type Group,
+  HemisphereLight,
+  Line,
+  LineBasicMaterial,
+  MathUtils,
+  Mesh,
+  MeshBasicMaterial,
+  PerspectiveCamera,
+  Points,
+  PointsMaterial,
+  RepeatWrapping,
+  RingGeometry,
+  Scene,
+  SRGBColorSpace,
+  type Texture,
+  WebGLRenderer,
+} from "three";
+import type { Pose } from "../wire";
+import { buildLevel, disposeLevel, type LevelMap } from "./level";
+import type { Session } from "./session";
+
+const SKY_COLOR = 0xb9c7d6;
+const PATH_COLOR = 0xff4fa3;
+const START_COLOR = 0x18c7ff;
+// Height of the path and the marker over the ground, to keep them visible.
+const PATH_LIFT = 0.04;
+const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
+
+export interface ViewOptions {
+  arenaScale: number;
+  eyeHeight: number;
+  /** Horizontal field of view in degrees. */
+  fov: number;
+  ticksPerSlice: number;
+}
+
+/** Draws the level, the planned path and the start marker in first person. */
+export class View {
+  readonly #renderer: WebGLRenderer;
+  readonly #map: LevelMap;
+  readonly #grid: Texture;
+  readonly #scene = new Scene();
+  readonly #camera = new PerspectiveCamera(60, 1, 0.05, 1000);
+  readonly #path = new PathLine();
+  readonly #marker = startMarker();
+  #options: ViewOptions | null = null;
+  #level: Group | null = null;
+
+  constructor(canvas: HTMLCanvasElement, map: LevelMap) {
+    this.#renderer = new WebGLRenderer({ canvas, antialias: true });
+    this.#map = map;
+    this.#grid = gridTexture(this.#renderer.capabilities.getMaxAnisotropy());
+    this.#camera.rotation.order = "YXZ";
+    this.#scene.background = new Color(SKY_COLOR);
+    const sun = new DirectionalLight(0xffffff, 1.6);
+    sun.position.set(0.5, 1, 0.3);
+    this.#scene.add(
+      new HemisphereLight(0xffffff, 0x8b8f99, 2),
+      sun,
+      this.#path.line,
+      this.#path.dots,
+      this.#marker,
+    );
+    window.addEventListener("resize", () => this.#resize());
+  }
+
+  /** Rebuilds the level, for a new session. */
+  load(options: ViewOptions): void {
+    if (this.#level) {
+      this.#scene.remove(this.#level);
+      disposeLevel(this.#level);
+    }
+    this.#options = options;
+    this.#level = buildLevel(this.#map, options.arenaScale, this.#grid);
+    this.#scene.add(this.#level);
+    this.#path.reserve(options.ticksPerSlice + 1);
+    this.#resize();
+  }
+
+  draw(session: Session): void {
+    if (!this.#options) return;
+    const { x, y, z, yaw, pitch } = session.pose;
+    this.#camera.position.set(x, y + this.#options.eyeHeight, z);
+    this.#camera.rotation.set(
+      pitch * RADIANS_PER_CENTIDEGREE,
+      yaw * RADIANS_PER_CENTIDEGREE,
+      0,
+    );
+
+    const planning = session.phase === "planning";
+    this.#path.visible = planning;
+    this.#marker.visible = planning;
+    if (planning) {
+      const { path } = session.slice;
+      this.#path.update(path);
+      this.#marker.position.set(path[0].x, path[0].y + PATH_LIFT, path[0].z);
+    }
+    this.#renderer.render(this.#scene, this.#camera);
+  }
+
+  #resize(): void {
+    if (!this.#options) return;
+    const { innerWidth, innerHeight, devicePixelRatio } = window;
+    const aspect = innerWidth / innerHeight;
+    const halfWidth = Math.tan(MathUtils.degToRad(this.#options.fov / 2));
+    this.#camera.aspect = aspect;
+    // Three.js wants the vertical field of view.
+    this.#camera.fov = MathUtils.radToDeg(2 * Math.atan(halfWidth / aspect));
+    this.#camera.updateProjectionMatrix();
+    this.#renderer.setPixelRatio(devicePixelRatio);
+    this.#renderer.setSize(innerWidth, innerHeight, false);
+  }
+}
+
+/** The ghost's path: a line with a dot per tick, so spacing shows speed. */
+class PathLine {
+  readonly line: Line;
+  readonly dots: Points;
+  readonly #geometry = new BufferGeometry();
+  #drawn: readonly Pose[] = [];
+  #drawnCount = 0;
+
+  constructor() {
+    this.line = new Line(
+      this.#geometry,
+      new LineBasicMaterial({ color: PATH_COLOR }),
+    );
+    this.dots = new Points(
+      this.#geometry,
+      new PointsMaterial({ color: PATH_COLOR, size: 0.07 }),
+    );
+    // The bounds would need recomputing on every tick.
+    this.line.frustumCulled = false;
+    this.dots.frustumCulled = false;
+  }
+
+  set visible(visible: boolean) {
+    this.line.visible = visible;
+    this.dots.visible = visible;
+  }
+
+  reserve(count: number): void {
+    this.#geometry.dispose();
+    const position = new BufferAttribute(new Float32Array(3 * count), 3);
+    position.setUsage(DynamicDrawUsage);
+    this.#geometry.setAttribute("position", position);
+    this.#drawn = [];
+    this.#drawnCount = 0;
+  }
+
+  update(path: readonly Pose[]): void {
+    if (path !== this.#drawn) {
+      this.#drawn = path;
+      this.#drawnCount = 0;
+    }
+    if (path.length === this.#drawnCount) return;
+    const { position } = this.#geometry.attributes;
+    for (let i = this.#drawnCount; i < path.length; i++) {
+      position.setXYZ(i, path[i].x, path[i].y + PATH_LIFT, path[i].z);
+    }
+    position.needsUpdate = true;
+    this.#drawnCount = path.length;
+    this.#geometry.setDrawRange(0, path.length);
+  }
+}
+
+function startMarker(): Mesh {
+  const material = new MeshBasicMaterial({
+    color: START_COLOR,
+    side: DoubleSide,
+  });
+  const ring = new RingGeometry(0.3, 0.4, 32).rotateX(-Math.PI / 2);
+  const post = new CylinderGeometry(0.02, 0.02, 1).translate(0, 0.5, 0);
+  const marker = new Mesh(ring, material);
+  marker.add(new Mesh(post, material));
+  return marker;
+}
+
+/** One square metre: white, with a darker line along the edges. */
+function gridTexture(anisotropy: number): Texture {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("no 2D canvas context");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, size, size);
+  context.strokeStyle = "#9a9a9a";
+  context.lineWidth = 6;
+  context.strokeRect(0, 0, size, size);
+
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  return texture;
+}

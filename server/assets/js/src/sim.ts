@@ -1,5 +1,7 @@
 // Mirrors sim/src/abi.rs and server/lib/fps_game/sim.ex. Change them together.
 
+import { fetchOk } from "./http";
+
 const ERROR_NAMES: Record<number, string> = {
   1: "not_initialised",
   2: "bad_config",
@@ -74,8 +76,8 @@ export class SimError extends Error {
 }
 
 /**
- * One instance of the simulation core. States, plans and traces are opaque
- * bytes: store them and pass them back unchanged.
+ * One instance of the simulation core. States, plans and traces are bytes in
+ * the formats of `wire.ts`. Pass states back unchanged.
  */
 export class Sim {
   readonly #exports: SimExports;
@@ -110,7 +112,8 @@ export class Sim {
 
   /** Largest view delta per tick, in centidegrees. 0 before `init`. */
   turnCap(): number {
-    return this.#exports.sim_turn_cap();
+    // Can use all 32 bits, which WASM returns as a signed integer.
+    return this.#exports.sim_turn_cap() >>> 0;
   }
 
   /** The state at match start, with player `i` standing at spawn `i`. */
@@ -206,10 +209,7 @@ export async function instantiateSim(bytes: BufferSource): Promise<Sim> {
 }
 
 export async function loadSim(url: string): Promise<Sim> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`GET ${url} returned ${response.status}`);
-  }
+  const response = await fetchOk(url);
   return instantiateSim(await response.arrayBuffer());
 }
 

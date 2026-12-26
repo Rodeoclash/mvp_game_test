@@ -4,6 +4,8 @@ import { Socket } from "phoenix";
 import { LiveSocket } from "phoenix_live_view";
 import { hooks as colocatedHooks } from "phoenix-colocated/fps_game";
 import topbar from "../../vendor/topbar";
+import { runSandbox } from "./sandbox";
+import "./sandbox/sandbox.css";
 import { runSelfcheck } from "./selfcheck";
 
 interface LiveReloader {
@@ -44,6 +46,9 @@ window.liveSocket = liveSocket;
 
 const selfcheckRoot = document.querySelector<HTMLElement>("[data-selfcheck]");
 if (selfcheckRoot) runSelfcheck(selfcheckRoot);
+
+const sandboxRoot = document.querySelector<HTMLElement>("[data-sandbox]");
+if (sandboxRoot) runSandbox(sandboxRoot);
 
 // phoenix_live_reload development features:
 //

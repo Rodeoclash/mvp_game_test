@@ -22,7 +22,7 @@ services:
       app:
         condition: service_healthy
     working_dir: /e2e
-    command: sh -c "npm ci && npx playwright test"
+    command: sh -c "npm ci && xvfb-run -a npx playwright test"
     volumes:
       - ./playwright:/e2e
       - node-modules:/e2e/node_modules

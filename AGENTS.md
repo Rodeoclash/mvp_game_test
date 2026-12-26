@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** the movement-only simulation core, its Elixir and browser wrappers, a self-check page, the test suites, and the production image exist. Zones, bullets, damage, respawn, rooms, channels, rendering, the ghost walk, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
+> **State of the repo:** the movement-only simulation core, its Elixir and browser wrappers, a self-check page, a movement-only single-player sandbox (`/sandbox`: ghost walk, playback, tuning panel), the test suites, and the production image exist. Zones, bullets, damage, respawn, rooms, channels, the player model, and match demos do not. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -42,7 +42,7 @@ Architectural rules that must hold:
 - **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan, and traces include an enemy only for ticks where it was in line of sight.
 - **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
-- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` and `sim_preview` outputs are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex` and `server/assets/js/src/sim.ts`.
+- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` and `sim_preview` outputs are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`.
 - **No database.** Rooms live in memory. Demos are files on disk.
 
 ## Key Directories
@@ -56,6 +56,7 @@ server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, components
   assets/js/            TypeScript client, npm project: src/ and test/
+    src/sandbox/        Single-player sandbox: session, planning, view, HUD, tuning
   config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
   priv/sim_fixtures/    Test config and golden demos, shared by every test suite
   priv/static/maps/     Level data files
@@ -162,7 +163,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 
 ### TypeScript (client)
 
-- `strict: true`, `noEmit: true`, bundled by esbuild through Mix aliases.
+- `strict: true`, `noEmit: true`, bundled by esbuild through Mix aliases. Imported CSS ends up in `app.css`, next to `app.js`.
 - Biome formats and lints: 2-space indent, line width 80, double quotes. Suppress a rule inline with `biome-ignore`; do not relax `biome.json`.
 - The client holds no game rules. Preview comes from the WASM module; playback comes from the server trace.
 
@@ -191,13 +192,15 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | `sim/src/abi.rs` | WASM entry points of the simulation core |
 | `server/assets/js/src/app.ts` | Client entry point |
 | `server/assets/js/src/sim.ts` | Browser wrapper around the WASM module |
+| `server/assets/js/src/wire.ts` | Browser encoding of plans and decoding of states and traces |
+| `server/assets/js/src/sandbox/session.ts` | Planning and playback of the sandbox, without DOM or rendering |
 | `server/priv/sim_fixtures/golden.json` | Golden demos; written only by `just sim-bless` |
 | `server/priv/static/maps/arena01.json` | The arena |
 | `server/priv/static/robots.txt` | Must disallow everything; rooms are found by link only |
 
 ## Runtime/Tooling Preferences
 
-- **Versions via pinned images.** Rust, Elixir, Erlang, and Node versions are pinned by tag and digest in the Dockerfiles. `mise.toml` pins only `just`. The root `Dockerfile` and `docker/` repeat the Rust and Elixir pins; change them together. The Playwright image in `docker-compose.e2e.yml` must match `@playwright/test` in `playwright/package.json`.
+- **Versions via pinned images.** Rust, Elixir, Erlang, and Node versions are pinned by tag and digest in the Dockerfiles. `mise.toml` pins only `just`. The root `Dockerfile` and `docker/` repeat the Rust, Elixir, and Node pins; change them together. The Playwright image in `docker-compose.e2e.yml` must match `@playwright/test` in `playwright/package.json`.
 - **JavaScript:** npm with `package-lock.json`. Not Bun, not Yarn, not pnpm.
 - **Biome and TypeScript:** npm devDependencies, run through `npm run check` (part of `just check`).
 - **Bundling:** esbuild through Mix aliases (`assets.build`, `assets.deploy`). No Vite or webpack.
@@ -216,6 +219,8 @@ After any change, run the suite for the area touched (`just sim-test`, `just ser
 | `just server-test` | ExUnit, `stream_data` | 85% |
 | `just client-test` | Vitest | none |
 | `just e2e` | Playwright in Chromium, Firefox, and WebKit, against the production image | none |
+
+Firefox runs with a window, under `xvfb-run`, because it has no WebGL when headless without a GPU.
 
 Rules:
 

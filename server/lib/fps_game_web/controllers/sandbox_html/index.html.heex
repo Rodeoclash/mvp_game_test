@@ -1,0 +1,67 @@
+<div class="sandbox" data-sandbox>
+  <canvas class="sandbox-view" data-testid="view"></canvas>
+  <div class="sandbox-crosshair"></div>
+
+  <div class="sandbox-status">
+    <div class="sandbox-phase" data-testid="phase">LOADING</div>
+    <div>Slice <span data-testid="slice-index"></span></div>
+    <div>Position <span data-testid="ghost-position"></span></div>
+  </div>
+
+  <dl class="sandbox-help">
+    <dt>W A S D</dt>
+    <dd>Move</dd>
+    <dt>Mouse</dt>
+    <dd>Turn</dd>
+    <dt>Space</dt>
+    <dd>Jump</dd>
+    <dt>F (hold)</dt>
+    <dd>Wait</dd>
+    <dt>R</dt>
+    <dd>Rewind and clear the plan</dd>
+    <dt>Enter</dt>
+    <dd>Commit the slice</dd>
+    <dt>V</dt>
+    <dd>Watch the last slice again</dd>
+    <dt>`</dt>
+    <dd>Tuning panel</dd>
+    <dt>Esc</dt>
+    <dd>Release the mouse</dd>
+  </dl>
+
+  <div class="sandbox-hint">Click to look around with the mouse</div>
+
+  <div class="sandbox-budget">
+    <div class="sandbox-budget-header">
+      <div class="sandbox-readout">
+        <span data-testid="seconds-used"></span> / <span data-testid="seconds-per-slice"></span> s
+      </div>
+      <div class="sandbox-legend">
+        <span><i data-kind="moving"></i>Moving</span>
+        <span><i data-kind="turning"></i>Standing turn</span>
+        <span><i data-kind="waiting"></i>Waiting</span>
+        <span><i data-kind="airborne"></i>Airborne</span>
+        <span><i data-kind="unspent"></i>Unspent</span>
+      </div>
+      <div>
+        <span data-testid="ticks-used"></span> / <span data-testid="ticks-per-slice"></span> ticks
+      </div>
+    </div>
+    <div class="sandbox-timeline">
+      <div class="sandbox-segments" data-testid="timeline-segments"></div>
+      <div class="sandbox-playhead" data-testid="playhead" hidden></div>
+    </div>
+  </div>
+
+  <aside class="sandbox-panel" data-testid="tuning-panel" hidden>
+    <form data-testid="tuning-form" novalidate>
+      <button type="submit" data-testid="tuning-apply">Apply and restart</button>
+      <button type="button" data-testid="tuning-copy">Copy as JSON</button>
+      <button type="button" data-testid="tuning-reset">Reset to server defaults</button>
+      <output data-testid="tuning-status"></output>
+      <div data-testid="tuning-fields"></div>
+    </form>
+  </aside>
+
+  <p class="sandbox-error" data-testid="sandbox-error" role="alert" hidden></p>
+</div>

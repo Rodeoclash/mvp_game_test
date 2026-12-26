@@ -22,3 +22,6 @@ declare module "*/vendor/topbar" {
   };
   export default topbar;
 }
+
+// Bundled by esbuild into app.css.
+declare module "*.css";

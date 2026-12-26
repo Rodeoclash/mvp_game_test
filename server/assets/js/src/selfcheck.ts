@@ -1,3 +1,4 @@
+import { fetchOk } from "./http";
 import { loadSim, type Sim } from "./sim";
 
 interface Scenario {
@@ -76,12 +77,4 @@ function resultParagraph(text: string): HTMLParagraphElement {
   paragraph.dataset.testid = "selfcheck-result";
   paragraph.textContent = text;
   return paragraph;
-}
-
-async function fetchOk(url: string): Promise<Response> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`GET ${url} returned ${response.status}`);
-  }
-  return response;
 }

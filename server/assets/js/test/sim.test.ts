@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "vitest";
 import { instantiateSim, type Sim } from "../src/sim";
+import { readPriv } from "./priv";
 
 interface Golden {
   scenarios: {
@@ -16,12 +16,6 @@ const map = readPriv("static/maps/arena01.json");
 const golden: Golden = JSON.parse(
   new TextDecoder().decode(readPriv("sim_fixtures/golden.json")),
 );
-
-function readPriv(path: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(
-    readFileSync(new URL(`../../../priv/${path}`, import.meta.url)),
-  );
-}
 
 function plan(...frames: number[][]): Uint8Array {
   return Uint8Array.from([frames.length, 0, ...frames.flat()]);

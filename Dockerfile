@@ -1,5 +1,7 @@
 # renovate: datasource=docker depName=rust
 ARG RUST_VERSION=1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e
+# renovate: datasource=docker depName=node
+ARG NODE_VERSION=26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 # renovate: datasource=docker depName=hexpm/elixir
 ARG ELIXIR_VERSION=1.20.5-erlang-29.2-debian-trixie-20261123@sha256:46ab8c100ae19b27d71a327b5d7e3727674ca7d6e337604cc5a913805d5cee17
 # renovate: datasource=docker depName=debian
@@ -14,6 +16,13 @@ RUN rustup target add wasm32-unknown-unknown
 COPY sim/Cargo.toml sim/Cargo.lock ./
 COPY sim/src src
 RUN cargo build --release --locked --target wasm32-unknown-unknown
+
+FROM node:${NODE_VERSION} AS node_modules
+
+WORKDIR /build
+
+COPY server/assets/js/package.json server/assets/js/package-lock.json ./
+RUN npm ci --omit=dev
 
 FROM hexpm/elixir:${ELIXIR_VERSION} AS build
 
@@ -39,6 +48,7 @@ RUN mix assets.setup
 COPY server/priv priv
 COPY server/lib lib
 COPY server/assets assets
+COPY --from=node_modules /build/node_modules assets/js/node_modules
 COPY --from=sim /build/target/wasm32-unknown-unknown/release/fps_sim.wasm priv/static/sim/sim.wasm
 RUN mix assets.deploy
 RUN mix compile
