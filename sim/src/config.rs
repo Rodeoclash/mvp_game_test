@@ -8,6 +8,11 @@ use crate::error::SimError;
 
 const TICK_RATES: RangeInclusive<u32> = 1..=240;
 
+/// Gap in metres kept between a player's collision capsule and the level. The
+/// capsule is the player size shrunk by this much on every side, so that capsule
+/// plus gap is the configured size.
+pub const SKIN: f32 = 0.02;
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -51,6 +56,9 @@ impl Config {
         ];
         if !floats.iter().all(|value| value.is_finite() && *value > 0.0)
             || !TICK_RATES.contains(&config.tick_rate)
+            || config.player_radius <= SKIN
+            // Shrinking takes `SKIN` off the radius and off both ends, so the
+            // capsule's segment is as long as that of the full-size player.
             || config.player_height < 2.0 * config.player_radius
             || config.max_slope_deg >= 90.0
         {
@@ -171,6 +179,15 @@ mod tests {
             Err(SimError::BadConfig)
         );
         assert!(parse_with("player_height", json!(0.8)).is_ok());
+    }
+
+    #[test]
+    fn player_must_be_wider_than_the_skin() {
+        assert_eq!(
+            parse_with("player_radius", json!(SKIN)),
+            Err(SimError::BadConfig)
+        );
+        assert!(parse_with("player_radius", json!(0.03)).is_ok());
     }
 
     #[test]

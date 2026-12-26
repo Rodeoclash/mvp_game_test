@@ -9,12 +9,10 @@ use rapier3d::prelude::{RigidBodySet, Vector};
 
 use crate::angle::{PITCH_RANGE, YAW_RANGE};
 use crate::cast::CapsuleCasts;
-use crate::config::Config;
+use crate::config::{Config, SKIN};
 use crate::plan::Frame;
 use crate::state::Player;
 
-/// Gap kept between the character and the level.
-const SKIN: f32 = 0.02;
 /// Free depth a step must have to be climbed.
 const MIN_STEP_WIDTH: f32 = 0.2;
 /// Upward travel lost to a collision before it counts as hitting a ceiling.
@@ -28,6 +26,7 @@ pub struct Mover {
     /// Always empty: queries need a body set, but level colliders have no body.
     bodies: RigidBodySet,
     controller: KinematicCharacterController,
+    /// The player's shape shrunk by `SKIN` on every side.
     capsule: Capsule,
     /// From the feet to the centre of the capsule.
     feet_to_center: Vector,
@@ -66,7 +65,10 @@ impl Mover {
                 snap_to_ground: Some(CharacterLength::Absolute(config.step_height)),
                 ..KinematicCharacterController::default()
             },
-            capsule: Capsule::new_y(half_height - config.player_radius, config.player_radius),
+            capsule: Capsule::new_y(
+                half_height - config.player_radius,
+                config.player_radius - SKIN,
+            ),
             feet_to_center: Vector::new(0.0, half_height, 0.0),
             dt: config.dt,
             move_speed: config.move_speed,

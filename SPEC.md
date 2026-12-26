@@ -264,3 +264,4 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Full air control, no inertia.
 - View deltas are integers in hundredths of a degree.
 - Rapier's character controller moves the players, with our own capsule shape cast underneath it.
+- The collision capsule is the player size shrunk on every side by the 0.02 m skin the controller keeps, so resting positions match the configured dimensions.
