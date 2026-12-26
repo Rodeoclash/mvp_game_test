@@ -334,15 +334,24 @@ test("a zone is only live while its anchor is in view", () => {
   expect(session.zone?.live).toBe(true);
 });
 
-test("rewinding keeps the zone", () => {
+test("rewinding removes the zone but not the one of the last slice", () => {
   watchDummy();
   session.resizeZone(4);
+  const { zone } = session;
+  session.commit();
+  finishPlayback();
+
+  session.placeZone();
+  session.resizeZone(8);
   plan(10, FORWARD);
-  const { reserved } = session.slice;
   session.rewind();
-  expect(session.slice.kinds).toEqual([]);
-  expect(session.slice.reserved).toBe(reserved);
-  expect(session.zone).toMatchObject({ radius: 1.5, live: true });
+  expect(session.zone).toBeNull();
+  expect(session.slice).toMatchObject({ kinds: [], reserved: 0 });
+  expect(session.reuseZone()).toBeNull();
+  expect(session.zone).toEqual(zone);
+  session.rewind();
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60);
 });
 
 test("the zone of the last slice can be used again if it is visible", () => {

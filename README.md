@@ -29,7 +29,7 @@ Open `http://localhost:4000/sandbox` to plan a slice in first person, commit it,
 | Mouse wheel | Resize the zone; a larger one leaves less time to move |
 | Right click | Remove the zone |
 | E | Use the last slice's zone again, if its anchor is in view |
-| R | Rewind to the start of the slice; the zone stays |
+| R | Rewind to the start of the slice and clear the plan, zone included |
 | Enter | Commit the slice and watch it |
 | V | Watch the last slice again |
 | ` (backquote) | Open or close the tuning panel |

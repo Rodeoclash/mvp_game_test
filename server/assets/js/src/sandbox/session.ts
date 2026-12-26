@@ -298,15 +298,11 @@ export class Session {
   }
 
   /**
-   * Clears the frames of the plan and puts the ghost back at the start of the
-   * slice. The zone stays.
+   * Clears the whole plan, zone included, and puts the ghost back at the start
+   * of the slice.
    */
   rewind(): void {
-    if (this.#phase !== "planning") return;
-    const { zone, reserved } = this.#planned;
-    this.#startSlice(this.#start);
-    this.#planned.zone = zone;
-    this.#planned.reserved = reserved;
+    if (this.#phase === "planning") this.#startSlice(this.#start);
   }
 
   /** Plays the planned slice for real and starts watching it. */

@@ -385,8 +385,17 @@ test("a zone is removed, used again and turned away from", async ({ page }) => {
   const { sim } = await getTuning(page);
   await look(page, sim.fov_deg / 2 + 10, 0);
   await expect(status).toHaveText("not live");
+
+  // Clears this slice's zone, but not the memory of the last one's.
+  const usable = page.getByTestId("ticks-usable");
+  await expect(usable).not.toHaveText("60");
   await page.keyboard.press("r");
+  await expect(status).toHaveText("none");
+  await expect(usable).toHaveText("60");
+  await expect(page.getByTestId("ticks-used")).toHaveText("0");
+  await page.keyboard.press("e");
   await expect(status).toHaveText("live");
+  await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
 });
 
 test("combat screenshots", async ({ page }, testInfo) => {
