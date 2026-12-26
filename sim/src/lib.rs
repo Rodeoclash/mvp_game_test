@@ -18,7 +18,7 @@ use crate::config::Config;
 pub use crate::error::SimError;
 use crate::map::{Map, Spawn};
 use crate::movement::Mover;
-pub use crate::resolve::Resolved;
+pub use crate::resolve::{Preview, Resolved};
 use crate::state::{Player, State};
 
 /// A match's constants and level, ready to simulate slices.
@@ -37,6 +37,17 @@ impl Sim {
             spawns: map.spawns,
             config,
         })
+    }
+
+    /// Ticks in one slice, and so the most frames a plan can have.
+    pub fn ticks_per_slice(&self) -> u32 {
+        self.config.ticks_per_slice.into()
+    }
+
+    /// Largest view delta per tick, in centidegrees. Saturates at `i32::MAX`,
+    /// far above any delta a plan can encode.
+    pub fn turn_cap(&self) -> u32 {
+        self.config.turn_cap.min(i32::MAX.into()) as u32
     }
 
     /// The encoded state at match start, with player `i` standing at spawn `i`.
@@ -74,6 +85,13 @@ impl Sim {
     pub fn resolve(&self, state: &[u8], plans: &[u8]) -> Result<Resolved, SimError> {
         resolve::resolve(self, state, plans)
     }
+
+    /// Advances only the player at index `player` by exactly the frames in its
+    /// encoded `plan`, without ending the slice. Previewing two plans in turn
+    /// equals previewing their concatenation; the caller limits the total.
+    pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
+        resolve::preview(self, state, player, plan)
+    }
 }
 
 #[cfg(test)]
@@ -99,6 +117,16 @@ mod tests {
                 grounded: true,
             }
         );
+    }
+
+    #[test]
+    fn derived_config_is_readable() {
+        let sim = Sim::new(CONFIG, MAP).unwrap();
+        assert_eq!(sim.ticks_per_slice(), 60);
+        assert_eq!(sim.turn_cap(), 600);
+        let unlimited = config_with("turn_rate_deg_per_s", json!(1e38));
+        let sim = Sim::new(&unlimited, MAP).unwrap();
+        assert_eq!(sim.turn_cap(), i32::MAX as u32);
     }
 
     #[test]

@@ -27,6 +27,14 @@ function plan(...frames: number[][]): Uint8Array {
   return Uint8Array.from([frames.length, 0, ...frames.flat()]);
 }
 
+/** Adds the idle frames that resolving plays after a short plan. */
+function padToSlice(plan: Uint8Array): Uint8Array {
+  const padded = new Uint8Array(2 + 7 * sim.ticksPerSlice());
+  padded.set(plan);
+  new DataView(padded.buffer).setUint16(0, sim.ticksPerSlice(), true);
+  return padded;
+}
+
 const IDLE = [0, 0, 0, 0, 0, 0, 0];
 const FORWARD = [1, 0, 0, 0, 0, 0, 0];
 
@@ -38,7 +46,12 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(1);
+  expect(sim.abiVersion()).toBe(2);
+});
+
+test("reports the derived config", () => {
+  expect(sim.ticksPerSlice()).toBe(60);
+  expect(sim.turnCap()).toBe(600);
 });
 
 test.each(golden.scenarios)(
@@ -54,6 +67,25 @@ test.each(golden.scenarios)(
     expect(hashes).toEqual(scenario.slices.map((slice) => slice.hash));
   },
 );
+
+test("preview equals resolve on the solo golden scenario", () => {
+  const scenario = golden.scenarios.find(
+    ({ name }) => name === "solo_walk_turn_jump",
+  );
+  if (!scenario) throw new Error("scenario is missing");
+
+  let state = sim.initialState(1);
+  for (const slice of scenario.slices) {
+    const plans = slice.plans.map((hex) => Uint8Array.fromHex(hex));
+    const resolved = sim.resolve(state, plans);
+    const preview = sim.preview(state, 0, padToSlice(plans[0]));
+    // The header differs: only resolving moves on to the next slice.
+    expect(preview.state.slice(0, 7)).toEqual(state.slice(0, 7));
+    expect(preview.state.slice(7)).toEqual(resolved.state.slice(7));
+    expect(preview.trace).toEqual(resolved.trace);
+    state = resolved.state;
+  }
+});
 
 test("results survive later calls and memory growth", () => {
   const start = sim.initialState(1);
@@ -98,6 +130,11 @@ describe("errors", () => {
       "plan_turn_rate",
       10,
       () => sim.validatePlan(plan([0, 0, 0, 0xff, 0x7f, 0, 0])),
+    ],
+    [
+      "bad_player_index",
+      11,
+      () => sim.preview(sim.initialState(2), 2, plan(FORWARD)),
     ],
   ])("%s", (name, code, call) => {
     expect(call).toThrow(expect.objectContaining({ name, code }));

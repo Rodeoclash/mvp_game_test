@@ -66,7 +66,7 @@ pub fn split_first(bytes: &[u8]) -> Result<(&[[u8; FRAME_LEN]], &[u8]), SimError
 pub fn decode_frames(
     frames: &[[u8; FRAME_LEN]],
     config: &Config,
-) -> Result<impl Iterator<Item = Result<Frame, SimError>>, SimError> {
+) -> Result<impl ExactSizeIterator<Item = Result<Frame, SimError>>, SimError> {
     if frames.len() > usize::from(config.ticks_per_slice) {
         return Err(SimError::PlanTooLong);
     }
@@ -76,13 +76,21 @@ pub fn decode_frames(
         .map(move |frame| Frame::decode(frame, turn_cap)))
 }
 
-/// Checks that `bytes` is exactly one valid plan.
-pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
+/// Decodes and validates `bytes` as exactly one plan.
+pub fn decode(
+    bytes: &[u8],
+    config: &Config,
+) -> Result<impl ExactSizeIterator<Item = Result<Frame, SimError>>, SimError> {
     let (frames, rest) = split_first(bytes)?;
     if !rest.is_empty() {
         return Err(SimError::BadPlanEncoding);
     }
-    decode_frames(frames, config)?.try_for_each(|frame| frame.map(drop))
+    decode_frames(frames, config)
+}
+
+/// Checks that `bytes` is exactly one valid plan.
+pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
+    decode(bytes, config)?.try_for_each(|frame| frame.map(drop))
 }
 
 #[cfg(test)]

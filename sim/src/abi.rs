@@ -10,9 +10,9 @@ use std::mem::MaybeUninit;
 use std::{ptr, slice};
 
 use crate::error::SimError;
-use crate::{Resolved, Sim};
+use crate::{Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -72,6 +72,19 @@ pub unsafe extern "C" fn sim_init(
     status(Sim::new(config, map).map(|sim| SIM.set(Some(sim))))
 }
 
+/// Ticks in one slice, or 0 before a successful [`sim_init`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_ticks_per_slice() -> u32 {
+    SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::ticks_per_slice))
+}
+
+/// Largest view delta per tick in centidegrees, or 0 before a successful
+/// [`sim_init`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_turn_cap() -> u32 {
+    SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
+}
+
 /// Outputs the encoded state at match start.
 #[unsafe(no_mangle)]
 pub extern "C" fn sim_initial_state(player_count: u32) -> u32 {
@@ -117,6 +130,39 @@ pub unsafe extern "C" fn sim_resolve(
         output.extend(trace);
         OUTPUT.set(output);
     }))
+}
+
+/// Advances one player by exactly the frames in its plan. Outputs,
+/// little-endian: `u32 state_len`, the encoded state, then that player's trace.
+///
+/// # Safety
+///
+/// Each pointer must be valid for reads of its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_preview(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    plan_ptr: *const u8,
+    plan_len: usize,
+) -> u32 {
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, plan) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(plan_ptr, plan_len),
+        )
+    };
+    status(
+        with_sim(|sim| sim.preview(state, player, plan)).map(|preview| {
+            let Preview { state, trace } = preview;
+            let mut output = Vec::with_capacity(4 + state.len() + trace.len());
+            output.extend((state.len() as u32).to_le_bytes());
+            output.extend(state);
+            output.extend(trace);
+            OUTPUT.set(output);
+        }),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -179,6 +225,10 @@ mod tests {
             assert_eq!(validate_plan(&bytes), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_resolve(ptr, len, ptr, len) }, 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_preview(ptr, len, 0, ptr, len) }, 1);
+            assert_eq!(sim_ticks_per_slice(), 0);
+            assert_eq!(sim_turn_cap(), 0);
             assert_eq!(sim_out_len(), 0);
         });
     }
@@ -234,6 +284,49 @@ mod tests {
 
             assert_eq!(resolve(&state[1..], &plans), 4);
             assert_eq!(resolve(&state, &plans[..9]), 5);
+        });
+    }
+
+    #[test]
+    fn preview_outputs_state_and_trace() {
+        with_fresh_instance(|| {
+            let preview = |state: &[u8], player: u32, plan: &[u8]| {
+                // SAFETY: both slices are readable.
+                unsafe {
+                    sim_preview(
+                        state.as_ptr(),
+                        state.len(),
+                        player,
+                        plan.as_ptr(),
+                        plan.len(),
+                    )
+                }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(2).unwrap();
+            let plan = [1, 0, 1, 0, 0, 0, 0, 0, 0];
+            assert_eq!(preview(&state, 1, &plan), 0);
+
+            let expected = sim.preview(&state, 1, &plan).unwrap();
+            let output = output();
+            let state_end = 4 + 7 + 25 * 2;
+            assert_eq!(output[..4], (7 + 25 * 2u32).to_le_bytes());
+            assert_eq!(output[4..state_end], expected.state);
+            assert_eq!(output[state_end..], expected.trace);
+
+            assert_eq!(preview(&state[1..], 1, &plan), 4);
+            assert_eq!(preview(&state, 1, &plan[..8]), 5);
+            assert_eq!(preview(&state, 2, &plan), 11);
+        });
+    }
+
+    #[test]
+    fn derived_config_is_readable_after_init() {
+        with_fresh_instance(|| {
+            assert_eq!(init(CONFIG, MAP), 0);
+            assert_eq!(sim_ticks_per_slice(), 60);
+            assert_eq!(sim_turn_cap(), 600);
         });
     }
 

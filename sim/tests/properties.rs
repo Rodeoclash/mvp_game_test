@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Plan, TICKS, TURN_CAP, encode_plans, sim};
+use common::{Plan, TICKS, TURN_CAP, decode_trace, encode_plans, sim};
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
 use fps_sim::state::State;
@@ -97,6 +97,28 @@ proptest! {
                 prop_assert_eq!(alone.players[0], player);
             }
         }
+    }
+
+    #[test]
+    fn chained_previews_equal_one_preview_of_both_plans(
+        before in valid_plan(),
+        plan in valid_plan(),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let sim = sim();
+        let start = sim.initial_state(1).unwrap();
+        let start = sim.preview(&start, 0, &before.encode()).unwrap().state;
+        let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
+
+        let (first, second) = plan.0.split_at(split.index(plan.0.len() + 1));
+        let first = sim.preview(&start, 0, &Plan(first.to_vec()).encode()).unwrap();
+        let second = sim
+            .preview(&first.state, 0, &Plan(second.to_vec()).encode())
+            .unwrap();
+        prop_assert_eq!(second.state, whole.state);
+        let mut points = decode_trace(&first.trace);
+        points.extend(decode_trace(&second.trace));
+        prop_assert_eq!(points, decode_trace(&whole.trace));
     }
 
     #[test]

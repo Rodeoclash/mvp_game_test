@@ -42,7 +42,7 @@ Architectural rules that must hold:
 - **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan, and traces include an enemy only for ticks where it was in line of sight.
 - **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
-- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` output are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex` and `server/assets/js/src/sim.ts`.
+- **One wire contract.** The ABI and the binary formats live in `sim/src/abi.rs`, `sim/src/plan.rs`, and `sim/src/state.rs`; the trace and the `sim_resolve` and `sim_preview` outputs are written in `sim/src/resolve.rs` and `sim/src/abi.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex` and `server/assets/js/src/sim.ts`.
 - **No database.** Rooms live in memory. Demos are files on disk.
 
 ## Key Directories

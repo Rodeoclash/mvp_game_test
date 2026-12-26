@@ -19,7 +19,8 @@ defmodule FpsGame.Sim do
     7 => :plan_too_long,
     8 => :plan_bad_move,
     9 => :plan_bad_flags,
-    10 => :plan_turn_rate
+    10 => :plan_turn_rate,
+    11 => :bad_player_index
   }
 
   @enforce_keys [:pid, :store, :memory]
@@ -42,9 +43,13 @@ defmodule FpsGame.Sim do
           | :plan_bad_move
           | :plan_bad_flags
           | :plan_turn_rate
+          | :bad_player_index
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
+
+  @typedoc "The outcome of a preview. `trace` covers only the previewed player."
+  @type previewed :: %{state: binary(), trace: binary()}
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
   @spec wasm_path() :: Path.t()
@@ -90,6 +95,14 @@ defmodule FpsGame.Sim do
   @spec abi_version(t()) :: non_neg_integer()
   def abi_version(%__MODULE__{} = sim), do: call_returning!(sim, "sim_abi_version", [])
 
+  @doc "Ticks in one slice, and so the most frames a plan can have."
+  @spec ticks_per_slice(t()) :: pos_integer()
+  def ticks_per_slice(%__MODULE__{} = sim), do: call_returning!(sim, "sim_ticks_per_slice", [])
+
+  @doc "Largest view delta per tick, in hundredths of a degree."
+  @spec turn_cap(t()) :: non_neg_integer()
+  def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
+
   @doc "The state at match start, with each player standing at the spawn of the same index."
   @spec initial_state(t(), player_count :: pos_integer()) :: {:ok, binary()} | {:error, error()}
   def initial_state(%__MODULE__{} = sim, player_count) when is_integer(player_count) do
@@ -116,15 +129,34 @@ defmodule FpsGame.Sim do
     end
   end
 
-  # Calls a function taking a pointer and length per input and returning a status code.
+  @doc """
+  Advances one player by exactly the frames in its encoded plan, without ending the slice.
+
+  `player` is the player's index. Everyone else stays as they are. Previewing two plans in turn
+  equals previewing their concatenation. Only the length of each plan is limited, not the total.
+  """
+  @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
+          {:ok, previewed()} | {:error, error()}
+  def preview(%__MODULE__{} = sim, state, player, plan)
+      when is_binary(state) and is_integer(player) and is_binary(plan) do
+    with :ok <- call_with_inputs(sim, "sim_preview", [state, player, plan]) do
+      <<state_len::little-32, state::binary-size(state_len), trace::binary>> = read_output(sim)
+      {:ok, %{state: state, trace: trace}}
+    end
+  end
+
+  # Calls a function returning a status code. It takes a pointer and length per binary input;
+  # integers are passed as they are.
   defp call_with_inputs(sim, name, inputs) do
-    buffers = Enum.map(inputs, &copy_in(sim, &1))
-    status = call_returning!(sim, name, Enum.concat(buffers))
-    Enum.each(buffers, &call!(sim, "sim_free", &1))
+    params = Enum.map(inputs, &to_params(sim, &1))
+    status = call_returning!(sim, name, Enum.concat(params))
+    for [_ptr, _len] = buffer <- params, do: call!(sim, "sim_free", buffer)
     to_result(status)
   end
 
-  defp copy_in(sim, input) do
+  defp to_params(_sim, input) when is_integer(input), do: [input]
+
+  defp to_params(sim, input) when is_binary(input) do
     len = byte_size(input)
     ptr = call_returning!(sim, "sim_alloc", [len])
     :ok = Memory.write_binary(sim.store, sim.memory, ptr, input)

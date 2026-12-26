@@ -23,9 +23,12 @@ defmodule FpsGame.SimTest do
                "sim_alloc" => {:fn, [:i32], [:i32]},
                "sim_free" => {:fn, [:i32, :i32], []},
                "sim_init" => {:fn, [:i32, :i32, :i32, :i32], [:i32]},
+               "sim_ticks_per_slice" => {:fn, [], [:i32]},
+               "sim_turn_cap" => {:fn, [], [:i32]},
                "sim_initial_state" => {:fn, [:i32], [:i32]},
                "sim_validate_plan" => {:fn, [:i32, :i32], [:i32]},
                "sim_resolve" => {:fn, [:i32, :i32, :i32, :i32], [:i32]},
+               "sim_preview" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_out_ptr" => {:fn, [], [:i32]},
                "sim_out_len" => {:fn, [], [:i32]}
              }
@@ -35,7 +38,9 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 1
+      assert Sim.abi_version(sim) == 2
+      assert Sim.ticks_per_slice(sim) == @ticks_per_slice
+      assert Sim.turn_cap(sim) == @turn_cap
     end
 
     test "rejects a bad config" do
@@ -213,6 +218,48 @@ defmodule FpsGame.SimTest do
     end
   end
 
+  describe "preview/4" do
+    setup :open_sim
+
+    test "equals resolving the solo golden scenario" do
+      %{"scenarios" => scenarios} = JSON.decode!(read_priv!("sim_fixtures/golden.json"))
+      %{"slices" => slices} = Enum.find(scenarios, &(&1["name"] == "solo_walk_turn_jump"))
+      {:ok, sim} = Sim.open(read_priv!("sim_fixtures/config.json"), arena())
+      {:ok, state} = Sim.initial_state(sim, 1)
+
+      Enum.reduce(slices, state, fn %{"plans" => [plan]}, state ->
+        plan = Base.decode16!(plan, case: :lower)
+        assert {:ok, resolved} = Sim.resolve(sim, state, [plan])
+        assert {:ok, preview} = Sim.preview(sim, state, 0, pad_to_slice(plan))
+
+        # The headers differ: only resolving moves on to the next slice.
+        assert binary_part(preview.state, 0, 7) == binary_part(state, 0, 7)
+        assert binary_part(preview.state, 7, 25) == binary_part(resolved.state, 7, 25)
+        assert preview.trace == resolved.trace
+        resolved.state
+      end)
+    end
+
+    test "moves only the given player", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 3)
+      <<before::binary-size(32), player::binary-size(25), rest::binary>> = state
+
+      assert {:ok, preview} = Sim.preview(sim, state, 1, plan([frame(forward: 1)]))
+
+      assert <<^before::binary-size(32), moved::binary-size(25), ^rest::binary>> = preview.state
+      assert moved != player
+      assert <<1, 1::little-16, _record::binary-size(21)>> = preview.trace
+    end
+
+    test "rejects bad input", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 2)
+
+      assert Sim.preview(sim, state, 2, plan([])) == {:error, :bad_player_index}
+      assert Sim.preview(sim, <<>>, 0, plan([])) == {:error, :bad_state}
+      assert Sim.preview(sim, state, 0, plan([frame(jump: 2)])) == {:error, :plan_bad_flags}
+    end
+  end
+
   defp open_sim(_context) do
     {:ok, sim} = Sim.open(Sim.config_json(), arena())
     %{sim: sim}
@@ -224,7 +271,14 @@ defmodule FpsGame.SimTest do
     :fps_game |> Application.app_dir(Path.join("priv", path)) |> File.read!()
   end
 
-  defp plan(frames), do: IO.iodata_to_binary([<<length(frames)::little-16>> | frames])
+  defp plan(frames), do: plan(frames, length(frames))
+  defp plan(frames, count), do: IO.iodata_to_binary([<<count::little-16>> | frames])
+
+  # Adds the idle frames that resolving plays after a short plan.
+  defp pad_to_slice(plan) do
+    <<count::little-16, frames::binary>> = plan
+    plan([frames | List.duplicate(frame([]), @ticks_per_slice - count)], @ticks_per_slice)
+  end
 
   defp frame(fields) do
     [forward, strafe, flags, yaw, pitch] =

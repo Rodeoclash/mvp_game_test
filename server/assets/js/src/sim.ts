@@ -11,9 +11,11 @@ const ERROR_NAMES: Record<number, string> = {
   8: "plan_bad_move",
   9: "plan_bad_flags",
   10: "plan_turn_rate",
+  11: "bad_player_index",
 };
 
-const RESOLVE_HEADER_BYTES = 12;
+const HASH_BYTES = 8;
+const STATE_LEN_BYTES = 4;
 
 interface SimExports {
   memory: WebAssembly.Memory;
@@ -26,6 +28,8 @@ interface SimExports {
     mapPtr: number,
     mapLen: number,
   ): number;
+  sim_ticks_per_slice(): number;
+  sim_turn_cap(): number;
   sim_initial_state(playerCount: number): number;
   sim_validate_plan(planPtr: number, planLen: number): number;
   sim_resolve(
@@ -34,8 +38,21 @@ interface SimExports {
     plansPtr: number,
     plansLen: number,
   ): number;
+  sim_preview(
+    statePtr: number,
+    stateLen: number,
+    player: number,
+    planPtr: number,
+    planLen: number,
+  ): number;
   sim_out_ptr(): number;
   sim_out_len(): number;
+}
+
+/** The outcome of a preview. `trace` covers only the previewed player. */
+export interface Preview {
+  state: Uint8Array;
+  trace: Uint8Array;
 }
 
 /** The outcome of one slice. `hash` is 16 lowercase hex digits. */
@@ -86,6 +103,16 @@ export class Sim {
     check(code);
   }
 
+  /** Ticks in one slice, the most frames a plan can have. 0 before `init`. */
+  ticksPerSlice(): number {
+    return this.#exports.sim_ticks_per_slice();
+  }
+
+  /** Largest view delta per tick, in centidegrees. 0 before `init`. */
+  turnCap(): number {
+    return this.#exports.sim_turn_cap();
+  }
+
   /** The state at match start, with player `i` standing at spawn `i`. */
   initialState(playerCount: number): Uint8Array {
     check(this.#exports.sim_initial_state(playerCount));
@@ -122,13 +149,33 @@ export class Sim {
     check(code);
 
     const output = this.#outputView();
-    const header = new DataView(output.buffer, output.byteOffset);
-    const stateEnd = RESOLVE_HEADER_BYTES + header.getUint32(8, true);
-    return {
-      state: output.slice(RESOLVE_HEADER_BYTES, stateEnd),
-      trace: output.slice(stateEnd),
-      hash: header.getBigUint64(0, true).toString(16).padStart(16, "0"),
-    };
+    const hash = new DataView(output.buffer, output.byteOffset)
+      .getBigUint64(0, true)
+      .toString(16)
+      .padStart(16, "0");
+    return { ...copyStateAndTrace(output.subarray(HASH_BYTES)), hash };
+  }
+
+  /**
+   * Advances the player at index `player` by exactly the frames in `plan`,
+   * without ending the slice. Everyone else stays as they are. Previewing two
+   * plans in turn equals previewing their concatenation. Only the length of
+   * each plan is limited, not the total.
+   */
+  preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
+    const statePtr = this.#copyIn(state);
+    const planPtr = this.#copyIn(plan);
+    const code = this.#exports.sim_preview(
+      statePtr,
+      state.length,
+      player,
+      planPtr,
+      plan.length,
+    );
+    this.#exports.sim_free(statePtr, state.length);
+    this.#exports.sim_free(planPtr, plan.length);
+    check(code);
+    return copyStateAndTrace(this.#outputView());
   }
 
   // WASM returns pointers as signed 32-bit integers.
@@ -164,6 +211,16 @@ export async function loadSim(url: string): Promise<Sim> {
     throw new Error(`GET ${url} returned ${response.status}`);
   }
   return instantiateSim(await response.arrayBuffer());
+}
+
+// Reads `u32 state_len`, the state, then the trace.
+function copyStateAndTrace(output: Uint8Array): Preview {
+  const header = new DataView(output.buffer, output.byteOffset);
+  const stateEnd = STATE_LEN_BYTES + header.getUint32(0, true);
+  return {
+    state: output.slice(STATE_LEN_BYTES, stateEnd),
+    trace: output.slice(stateEnd),
+  };
 }
 
 function check(code: number): void {
