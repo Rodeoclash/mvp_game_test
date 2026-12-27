@@ -339,9 +339,9 @@ test("combat screenshots", async ({ page }, testInfo) => {
   const bullets = async () =>
     Number(await page.getByTestId("bullet-count").textContent());
 
-  // Half a slice ends with bullets still in the air.
+  // Half a slice of slow bullets ends with some still in the air.
   await retune(page, {
-    sim: { action_seconds: 0.5 },
+    sim: { action_seconds: 0.5, bullet_speed: 60, bullet_damage: 25 },
     presentation: { playback_speed: 0.05 },
     dummies: ["jump", "still", "still", "strafe"],
   });

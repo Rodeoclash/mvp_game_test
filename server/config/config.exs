@@ -65,8 +65,8 @@ config :fps_game, FpsGame.Sim,
     # Added for the largest zone
     spread_zone_radius_deg: 0.0,
     fire_interval_ticks: 6,
-    bullet_speed: 60.0,
-    bullet_damage: 25,
+    bullet_speed: 200.0,
+    bullet_damage: 20,
     player_health: 100
   ]
 

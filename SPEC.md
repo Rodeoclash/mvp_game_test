@@ -118,7 +118,7 @@ A seeded random roll picks the shot's deviation inside that cone. All randomness
 - Shots are aimed at the target's position with lead for its current velocity, then deviated by the spread roll. A shot hits or misses because of where the bullet goes.
 - If two players enter each other's zones in the same slice, both fire. Mutual kills are possible. A player killed mid-slice stops firing; bullets already in flight continue.
 - One weapon: a submachine gun. Unlimited ammunition, no reloading.
-- `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 25: four hits to kill.
+- `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 20: five hits to kill.
 
 ## 6. Match rules, win and lose
 
@@ -161,8 +161,8 @@ Every value below lives in one config file, is passed into the simulation at mat
 | `SPREAD_TARGET_SPEED_DEG` | 0 | Spread added for a target running at `MOVE_SPEED` |
 | `SPREAD_ZONE_RADIUS_DEG` | 0 | Spread added for the largest zone |
 | `FIRE_INTERVAL_TICKS` | 6 | Ticks between shots (10 shots per second) |
-| `BULLET_SPEED` | 60 m/s | Bullet travel speed |
-| `BULLET_DAMAGE` | 25 | Damage per hit |
+| `BULLET_SPEED` | 200 m/s | Bullet travel speed |
+| `BULLET_DAMAGE` | 20 | Damage per hit |
 | `PLAYER_HEALTH` | 100 | Starting health |
 | `EYE_HEIGHT` | 1.6 m | From the feet to the eye, which sees, shoots, and carries the camera |
 | `FOV_DEG` | 90 | Horizontal field of view, which also decides whether a zone is live |
@@ -240,7 +240,7 @@ A playtest needs steps 1 to 5. Step 6 follows the first playtest.
 
 ## 12. Risks and open questions
 
-- **Very little game time per match.** With 10 s of planning and 2 s of playback, a 10-minute match is 50 to 100 slices, which is 50 to 100 seconds of game time. At four hits per kill across a DM1-sized arena, scores may be very low. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, and `ARENA_SCALE`. Check this in the first playtest.
+- **Very little game time per match.** With 10 s of planning and 2 s of playback, a 10-minute match is 50 to 100 slices, which is 50 to 100 seconds of game time. At five hits per kill across a DM1-sized arena, scores may be very low. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, and `ARENA_SCALE`. Check this in the first playtest.
 - **Turtling.** Standing still buys the largest zone, and a zone can be re-used with one key. If camping dominates, the candidates are a slice limit on re-use, an objective, or an accuracy penalty on large zones.
 - **Zone mode.** Which of the three variants is fun is unknown. World-anchored is the starting guess.
 - **Planning load.** Ten seconds to ghost-walk, place a zone, and press Ready may be too tight for new players or too slow for experienced ones.
