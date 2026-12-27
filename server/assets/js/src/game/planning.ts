@@ -1,4 +1,4 @@
-import type { Turn } from "../wire";
+import { type Frame, isInstant, MAX_POWER, type Turn } from "../wire";
 
 /** The keys that act on one tick. */
 export interface Controls {
@@ -16,7 +16,7 @@ export const IDLE: Readonly<Controls> = {
 };
 
 /** What a tick of the slice was spent on. */
-export type TickKind = "moving" | "turning" | "waiting" | "airborne";
+export type TickKind = "moving" | "waiting" | "airborne";
 
 export type SegmentKind = TickKind | "unspent" | "reserved";
 
@@ -36,7 +36,7 @@ export interface Spending {
   bursts: readonly boolean[];
   /** Burst ticks that are left. */
   burstLeft: number;
-  /** Ticks at the end that belong to the zone or the throw. */
+  /** Ticks at the end that belong to the zone. */
   reserved: number;
 }
 
@@ -65,21 +65,64 @@ export function takeTurn(pending: Turn, cap: number): [Turn, Turn] {
   return [turn, rest];
 }
 
-/** Whether the keys alone make the clock run. */
-export function spendsTime(controls: Controls): boolean {
-  const { forward, strafe, jump, wait } = controls;
-  return forward !== 0 || strafe !== 0 || jump || wait;
+/** Whether the keys walk or jump. */
+export function isMove({ forward, strafe, jump }: Controls): boolean {
+  return forward !== 0 || strafe !== 0 || jump;
 }
 
 /**
- * What a spent tick went to. Turning is free while something else runs the
- * clock, so it only counts when nothing else does. `grounded` is whether the
- * player stood on the ground before the tick.
+ * What a spent tick went to. `grounded` is whether the player stood on the
+ * ground before the tick.
  */
 export function tickKind(controls: Controls, grounded: boolean): TickKind {
   if (controls.forward !== 0 || controls.strafe !== 0) return "moving";
-  if (controls.jump || !grounded) return "airborne";
-  return controls.wait ? "waiting" : "turning";
+  return controls.jump || !grounded ? "airborne" : "waiting";
+}
+
+/**
+ * Adds `frame` to the end of `frames`. One that takes no tick joins a turn right
+ * before it, so that a plan never has more frames than it may.
+ */
+export function appendFrame(frames: Frame[], frame: Frame): void {
+  const last = frames.at(-1);
+  if (!last || last.power > 0 || !isInstant(last) || !isInstant(frame)) {
+    frames.push(frame);
+    return;
+  }
+  frames.pop();
+  const joined = {
+    ...frame,
+    yaw: shortestYaw(last.yaw + frame.yaw),
+    pitch: last.pitch + frame.pitch,
+  };
+  // Two turns can cancel out, and a frame of zeros would wait for a tick.
+  if (isInstant(joined)) frames.push(joined);
+}
+
+/** The same frames with their turns, but without the throw. */
+export function withoutThrow(frames: readonly Frame[]): Frame[] {
+  const rest: Frame[] = [];
+  for (const frame of frames) {
+    const turn = { ...frame, power: 0 };
+    if (!isInstant(frame) || isInstant(turn)) appendFrame(rest, turn);
+  }
+  return rest;
+}
+
+/** The same turn the short way round, at most half a circle either way. */
+export function shortestYaw(yaw: number): number {
+  return yaw - 36_000 * Math.round(yaw / 36_000);
+}
+
+/** The power of a throw after `steps` turns of the wheel. */
+export function changePower(
+  power: number,
+  steps: number,
+  powerStep: number,
+): number {
+  const changed = Math.round(power + steps * powerStep);
+  const least = Math.max(1, Math.round(powerStep));
+  return Math.min(MAX_POWER, Math.max(least, changed));
 }
 
 /** The radius of a zone after `steps` turns of the wheel, within its limits. */

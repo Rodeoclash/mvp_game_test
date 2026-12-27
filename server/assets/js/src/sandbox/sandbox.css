@@ -1,6 +1,5 @@
 .sandbox {
   --moving: #35c46a;
-  --turning: #3f8cff;
   --waiting: #f2b632;
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
@@ -30,40 +29,76 @@
   height: 100%;
 }
 
+/*
+ * What is shown over the view. Each part has a cell of its own, so nothing overlaps:
+ *
+ *   info    status    combat
+ *   help and messages combat
+ *   health  budget    loadout
+ *
+ * Fits from 960 by 540 up.
+ */
+.sandbox-hud {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  grid-template-areas:
+    "info status combat"
+    "messages messages combat"
+    "health budget loadout";
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: 212px minmax(0, 1fr) 212px;
+  gap: 12px;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.sandbox-info,
 .sandbox-status,
 .sandbox-help,
 .sandbox-hint,
 .sandbox-notice,
 .sandbox-combat,
+.sandbox-health,
 .sandbox-budget,
+.sandbox-loadout,
 .sandbox-panel,
 .sandbox-error {
-  position: absolute;
   border-radius: 8px;
   background: rgb(12 17 24 / 78%);
 }
 
-.sandbox-status,
-.sandbox-help,
-.sandbox-hint,
-.sandbox-crosshair,
-.sandbox-hit-marker,
-.sandbox-notice,
-.sandbox-combat,
-.sandbox-budget {
-  pointer-events: none;
+.sandbox-panel,
+.sandbox-error {
+  position: absolute;
+}
+
+.sandbox-info {
+  grid-area: info;
+  align-self: start;
+  justify-self: start;
+  padding: 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sandbox kbd {
+  padding: 0 5px;
+  border: 1px solid rgb(255 255 255 / 60%);
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 700;
 }
 
 .sandbox-status {
-  top: 16px;
-  left: 50%;
-  padding: 8px 24px;
+  grid-area: status;
+  align-self: start;
+  justify-self: center;
+  padding: 6px 24px;
   text-align: center;
-  transform: translateX(-50%);
 }
 
 .sandbox-phase {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 800;
   letter-spacing: 0.12em;
 }
@@ -96,7 +131,8 @@
   color: var(--zone-live);
 }
 
-.sandbox-grenade[data-grenade="armed"] {
+.sandbox-grenade[data-grenade="armed"],
+.sandbox-grenade[data-grenade="set"] {
   color: #ffa21f;
 }
 
@@ -119,14 +155,20 @@
   font-weight: 700;
 }
 
+/* Leaves the column on the right free. */
 .sandbox-help {
-  top: 16px;
-  left: 16px;
+  z-index: 1;
   display: grid;
-  grid-template-columns: auto auto;
-  gap: 2px 12px;
+  grid-area: messages;
+  grid-template-columns: repeat(2, auto minmax(0, 1fr));
+  gap: 1px 10px;
+  align-self: start;
+  max-height: 100%;
   margin: 0;
-  padding: 12px 16px;
+  padding: 8px 12px;
+  overflow: hidden;
+  background: rgb(12 17 24 / 92%);
+  font-size: 12px;
 }
 
 .sandbox-help dt {
@@ -135,6 +177,11 @@
 
 .sandbox-help dd {
   margin: 0;
+}
+
+.sandbox-crosshair,
+.sandbox-hit-marker {
+  pointer-events: none;
 }
 
 .sandbox-crosshair {
@@ -175,42 +222,98 @@
   height: 68px;
 }
 
+/* Centred on the screen, under the crosshair. */
+.sandbox-messages {
+  display: flex;
+  grid-area: messages;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  align-items: center;
+  align-self: end;
+  gap: 6px;
+}
+
+.sandbox-hint,
 .sandbox-notice {
-  top: 64%;
-  left: 50%;
-  padding: 6px 16px;
+  padding: 4px 16px;
+}
+
+.sandbox-notice {
   color: #ffd0a8;
   font-weight: 700;
-  transform: translateX(-50%);
 }
 
 .sandbox-combat {
-  top: 16px;
-  right: 16px;
-  width: 220px;
-  padding: 12px 16px;
+  box-sizing: border-box;
+  grid-area: combat;
+  align-self: start;
+  width: 100%;
+  max-height: 100%;
+  padding: 8px 12px;
+  overflow: hidden;
 }
 
 /* Both want the same corner. */
-.sandbox-panel:not([hidden]) ~ .sandbox-combat {
+.sandbox-panel:not([hidden]) ~ .sandbox-hud .sandbox-combat {
   display: none;
 }
 
-.sandbox-score {
+.sandbox-frags,
+.sandbox-health > div:first-child {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   font-variant-numeric: tabular-nums;
 }
 
+.sandbox-frags strong {
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.sandbox-health,
+.sandbox-loadout {
+  box-sizing: border-box;
+  align-self: end;
+  width: 100%;
+  padding: 8px 12px;
+}
+
+.sandbox-health {
+  grid-area: health;
+}
+
+.sandbox-health strong {
+  font-size: 32px;
+  line-height: 1.1;
+}
+
+.sandbox-health-bar {
+  height: 12px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background:
+    linear-gradient(#3fe06f 0 0) no-repeat left / var(--health, 100%) 100%,
+    #5a2020;
+}
+
+.sandbox-loadout {
+  grid-area: loadout;
+  font-variant-numeric: tabular-nums;
+}
+
 .sandbox-combat ul {
-  margin: 8px 0;
+  margin: 4px 0;
   padding: 0;
   list-style: none;
 }
 
 .sandbox-combat li {
-  margin: 4px 0;
+  margin: 3px 0;
   padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border-left: 8px solid var(--tint);
   background:
     linear-gradient(rgb(63 224 111 / 45%) 0 0) no-repeat left / var(--health)
@@ -223,46 +326,47 @@
   white-space: pre-line;
 }
 
-.sandbox-hint {
-  top: 58%;
-  left: 50%;
-  padding: 6px 16px;
-  transform: translateX(-50%);
-}
-
 body[data-pointer-locked] .sandbox-hint,
 .sandbox:not([data-phase="planning"]) .sandbox-hint {
   display: none;
 }
 
+.sandbox-help:not([hidden]) ~ .sandbox-messages .sandbox-hint {
+  display: none;
+}
+
 .sandbox-budget {
-  right: 5%;
-  bottom: 24px;
-  left: 5%;
-  padding: 12px 16px;
+  box-sizing: border-box;
+  grid-area: budget;
+  align-self: end;
+  justify-self: center;
+  width: 100%;
+  max-width: 760px;
+  padding: 6px 12px 8px;
 }
 
 .sandbox-budget-header {
   display: flex;
+  white-space: nowrap;
   align-items: baseline;
   justify-content: space-between;
 }
 
 .sandbox-readout {
-  font-size: 24px;
+  font-size: 18px;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
 
 .sandbox-readout small {
   color: var(--reserved);
-  font-size: 16px;
+  font-size: 13px;
 }
 
 .sandbox-timeline {
   position: relative;
-  height: 44px;
-  margin-top: 6px;
+  height: 32px;
+  margin-top: 4px;
   border: 2px solid #fff;
   border-radius: 6px;
 }
@@ -275,10 +379,6 @@ body[data-pointer-locked] .sandbox-hint,
 /* A new kind of segment needs a colour here and an entry in the legend. */
 .sandbox [data-kind="moving"] {
   background: var(--moving);
-}
-
-.sandbox [data-kind="turning"] {
-  background: var(--turning);
 }
 
 .sandbox [data-kind="waiting"] {
@@ -303,11 +403,11 @@ body[data-pointer-locked] .sandbox-hint,
 
 /* A band along the top, as a burst can be of any kind. */
 .sandbox-segments [data-burst="true"] {
-  box-shadow: inset 0 14px 0 var(--burst);
+  box-shadow: inset 0 10px 0 var(--burst);
 }
 
 .sandbox-segments [data-kind="unspent"][data-burst="true"] {
-  box-shadow: inset 0 14px 0 rgb(37 230 255 / 45%);
+  box-shadow: inset 0 10px 0 rgb(37 230 255 / 45%);
 }
 
 .sandbox [data-kind="burst"] {
@@ -315,12 +415,6 @@ body[data-pointer-locked] .sandbox-hint,
 }
 
 .sandbox-burst {
-  display: flex;
-  justify-content: space-between;
-  font-variant-numeric: tabular-nums;
-}
-
-.sandbox-burst span:first-child {
   color: var(--burst);
 }
 
@@ -336,18 +430,21 @@ body[data-pointer-locked] .sandbox-hint,
 
 .sandbox-legend {
   display: flex;
-  gap: 16px;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .sandbox-legend i {
   display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-right: 6px;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
   border-radius: 3px;
 }
 
 .sandbox-panel {
+  z-index: 1;
   top: 16px;
   right: 16px;
   max-height: calc(100% - 180px);

@@ -1,6 +1,7 @@
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
+import type { Vec3 } from "../wire";
 import type { Refusal, Session } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
@@ -8,7 +9,7 @@ import { tintOf } from "./tint";
 const NOTICE_MS = 2000;
 // Ticks that the marker of a hit stays around the crosshair.
 const HIT_MARKER_TICKS = 8;
-const FEED_LINES = 8;
+const FEED_LINES = 5;
 
 const REFUSALS: Record<Refusal, string> = {
   no_surface: "Nothing to anchor a zone to there",
@@ -17,8 +18,7 @@ const REFUSALS: Record<Refusal, string> = {
   no_previous: "The last slice had no zone",
   not_visible: "The last zone is out of sight from here",
   no_grenade: "Your next grenade is not ready yet",
-  no_target: "Nothing to throw a grenade at there",
-  no_throw_budget: "Not enough time left to throw a grenade",
+  no_throw_budget: "No time left to throw a grenade",
 };
 
 /** Something else to show over the view, updated with every frame. */
@@ -57,12 +57,14 @@ export class Hud {
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
   readonly #grenade: HTMLElement;
-  readonly #grenadeDistance: HTMLElement;
+  readonly #grenadePower: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
   readonly #liveGrenades: HTMLElement;
   readonly #notice: HTMLElement;
   readonly #hitMarker: HTMLElement;
+  readonly #help: HTMLElement;
   readonly #health: HTMLElement;
+  readonly #healthBar: HTMLElement;
   readonly #frags: HTMLElement;
   readonly #bulletCount: HTMLElement;
   readonly #events: HTMLElement;
@@ -92,12 +94,14 @@ export class Hud {
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
     this.#grenade = byTestId(root, "grenade");
-    this.#grenadeDistance = byTestId(root, "grenade-distance");
+    this.#grenadePower = byTestId(root, "grenade-power");
     this.#grenadeStatus = byTestId(root, "grenade-status");
     this.#liveGrenades = byTestId(root, "live-grenades");
     this.#notice = byTestId(root, "zone-notice");
     this.#hitMarker = byTestId(root, "hit-marker");
+    this.#help = byTestId(root, "help");
     this.#health = byTestId(root, "health");
+    this.#healthBar = byTestId(root, "health-bar");
     this.#frags = byTestId(root, "frags");
     this.#bulletCount = byTestId(root, "bullet-count");
     this.#events = byTestId(root, "events");
@@ -111,6 +115,11 @@ export class Hud {
     this.#noticeTimer = window.setTimeout(() => {
       this.#notice.hidden = true;
     }, NOTICE_MS);
+  }
+
+  /** Shows the keys, or hides them again. */
+  toggleHelp(): void {
+    this.#help.hidden = !this.#help.hidden;
   }
 
   update(session: Session, constants: Constants): void {
@@ -129,7 +138,10 @@ export class Hud {
     this.#updateZone(session);
     this.#updateGrenades(session, constants);
     const { bodies, events } = session;
-    setText(this.#health, String(bodies[player]?.health ?? ""));
+    const health = bodies[player]?.health ?? 0;
+    setText(this.#health, String(health));
+    const share = `${(100 * health) / constants.player_health}%`;
+    this.#healthBar.style.setProperty("--health", share);
     setText(this.#frags, String(slice.start.players[player].frags));
     setText(this.#bulletCount, String(session.tracers.length));
     this.#updateFeed(events);
@@ -146,14 +158,10 @@ export class Hud {
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
-    const [state, text] = grenadeStatus(session);
+    const { state, text, power } = grenadeStatus(session);
     this.#grenade.dataset.grenade = state;
     setText(this.#grenadeStatus, text);
-    const distance = session.slice.grenade?.distance;
-    setText(
-      this.#grenadeDistance,
-      distance === undefined ? "" : `${distance.toFixed(1)} m`,
-    );
+    setText(this.#grenadePower, power ?? "");
 
     const { grenades, pose, player } = session;
     const list = this.#liveGrenades;
@@ -234,18 +242,47 @@ export class Hud {
   }
 }
 
-/** A keyword for the style, and the words. */
-function grenadeStatus({
+export interface GrenadeStatus {
+  /** A keyword for the style. */
+  state: "armed" | "set" | "ready" | "waiting";
+  text: string;
+  /** The power of the throw and how far it gets, if there is one. */
+  power: string | null;
+}
+
+/** What the grenade of the user is up to in the slice on screen. */
+export function grenadeStatus({
   slice,
   phase,
+  armedPower,
+  armedThrow,
   grenadeWait,
-}: Session): [string, string] {
-  if (slice.grenade) {
-    return ["armed", phase === "planning" ? "armed" : "thrown"];
+}: Pick<
+  Session,
+  "slice" | "phase" | "armedPower" | "armedThrow" | "grenadeWait"
+>): GrenadeStatus {
+  if (armedPower !== null) {
+    const power = powerText(armedPower, armedThrow?.path);
+    return { state: "armed", text: "armed", power };
   }
-  if (grenadeWait === 0) return ["ready", "ready"];
+  if (slice.grenade) {
+    const text = phase === "planning" ? "set" : "thrown";
+    const power = powerText(slice.grenade.power, slice.grenade.path);
+    return { state: "set", text, power };
+  }
+  if (grenadeWait === 0) return { state: "ready", text: "ready", power: null };
   const slices = grenadeWait === 1 ? "slice" : "slices";
-  return ["waiting", `ready in ${grenadeWait} ${slices}`];
+  const text = `ready in ${grenadeWait} ${slices}`;
+  return { state: "waiting", text, power: null };
+}
+
+/** `path` is where the grenade goes, if there still is time to throw it. */
+function powerText(power: number, path: readonly Vec3[] = []): string {
+  const [first] = path;
+  const last = path.at(-1);
+  if (!first || !last) return `${power}%`;
+  const metres = Math.hypot(last.x - first.x, last.z - first.z);
+  return `${power}%, ${metres.toFixed(1)} m`;
 }
 
 export interface PlayerRowsOptions {

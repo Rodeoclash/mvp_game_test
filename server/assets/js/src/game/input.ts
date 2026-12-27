@@ -67,6 +67,8 @@ export interface InputOptions {
   /** Centidegrees for each pixel that the mouse moves. */
   mouseSensitivity(): number;
   onEnter(): void;
+  /** Shows or hides the keys. */
+  onHelp(): void;
   onRefusal(refusal: Refusal): void;
 }
 
@@ -93,6 +95,10 @@ export function listen(
   const actions: Record<string, () => Refusal | null | undefined> = {
     KeyE: () => session()?.reuseZone(),
     KeyG: () => session()?.toggleThrow(),
+    KeyH: () => {
+      options.onHelp();
+      return null;
+    },
   };
 
   window.addEventListener("keydown", (event) => {

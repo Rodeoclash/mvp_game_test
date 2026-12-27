@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   DUMMY_KINDS,
   type DummyKind,
-  scriptFrames,
+  scriptTicks,
   sliceOfScript,
 } from "../../src/sandbox/dummies";
 import { instantiateSim } from "../../src/sim";
@@ -27,13 +27,12 @@ async function simWith(changes: Record<string, number>) {
 test.each(
   DUMMY_KINDS.flatMap((kind) => [
     { kind, changes: {} },
-    // A turn cap of 700, which does not divide a quarter turn.
-    { kind, changes: { turn_rate_deg_per_s: 420, action_seconds: 0.7 } },
+    { kind, changes: { action_seconds: 0.7 } },
     { kind, changes: { turn_rate_deg_per_s: 0.1 } },
   ]),
 )("$kind only makes valid plans with $changes", async ({ kind, changes }) => {
   const sim = await simWith(changes);
-  const script = scriptFrames(kind, constants.tick_rate, sim.turnCap());
+  const script = scriptTicks(kind, constants.tick_rate);
   const ticks = sim.ticksPerSlice();
   // Nobody has banked anything at first, and neither does a dummy later on.
   const state = sim.initialState(1, 0n);
@@ -45,7 +44,7 @@ test.each(
 /** Where the dummy stands after each slice, relative to its spawn. */
 async function walk(kind: DummyKind, slices: number) {
   const sim = await simWith({});
-  const script = scriptFrames(kind, constants.tick_rate, sim.turnCap());
+  const script = scriptTicks(kind, constants.tick_rate);
   let state = sim.initialState(DUMMY + 1, 0n);
   const start = decodeState(state).players[DUMMY].pose;
   return Array.from({ length: slices }, (_, slice) => {
@@ -64,11 +63,11 @@ test("a strafing dummy goes left for a slice and comes back", async () => {
 });
 
 test("a dummy walks a square across slices", async () => {
-  // Four sides of 39 ticks and four turns of 15 take 216 ticks, and
-  // 18 slices are five rounds.
-  const places = await walk("square", 18);
+  // Four sides of 39 ticks take 156, and the turns none. 13 slices are five
+  // rounds.
+  const places = await walk("square", 13);
   expect(Math.hypot(places[0].x, places[0].z)).toBeGreaterThan(4);
-  const end = places[17];
+  const end = places[12];
   expect(end.x).toBeCloseTo(0, 1);
   expect(end.z).toBeCloseTo(0, 1);
 });

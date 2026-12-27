@@ -4,6 +4,7 @@ import {
   decodeState,
   decodeTrace,
   encodePlan,
+  IDLE_FRAME,
   type Tick,
   type Zone,
 } from "../src/wire";
@@ -37,9 +38,16 @@ function validate(plan: Uint8Array): void {
 
 /** Adds the idle frames that resolving plays after a short plan. */
 function padToSlice(plan: Uint8Array): Uint8Array {
-  const padded = new Uint8Array(3 + 7 * sim.ticksPerSlice());
+  const count = (plan.length - 3) / 8;
+  const isTimed = (_: unknown, i: number) => {
+    const frame = plan.slice(3 + 8 * i, 11 + 8 * i);
+    return frame.slice(0, 3).some(Boolean) || !frame.some(Boolean);
+  };
+  const timed = Array.from({ length: count }, isTimed).filter(Boolean).length;
+  const frames = count + sim.ticksPerSlice() - timed;
+  const padded = new Uint8Array(3 + 8 * frames);
   padded.set(plan);
-  new DataView(padded.buffer).setUint16(0, sim.ticksPerSlice(), true);
+  new DataView(padded.buffer).setUint16(0, frames, true);
   return padded;
 }
 
@@ -48,9 +56,9 @@ function zone(radius: number): Zone {
   return { anchor: { x: -16, y: 0.9, z: 2 }, radius };
 }
 
-const WALK = { forward: 1, strafe: 0, jump: false, yaw: 0, pitch: 0 };
-const IDLE = [0, 0, 0, 0, 0, 0, 0];
-const FORWARD = [1, 0, 0, 0, 0, 0, 0];
+const WALK = { ...IDLE_FRAME, forward: 1 };
+const IDLE = [0, 0, 0, 0, 0, 0, 0, 0];
+const FORWARD = [1, 0, 0, 0, 0, 0, 0, 0];
 
 let sim: Sim;
 
@@ -60,12 +68,13 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(7);
+  expect(sim.abiVersion()).toBe(8);
 });
 
 test("reports the derived config", () => {
   expect(sim.ticksPerSlice()).toBe(60);
   expect(sim.turnCap()).toBe(600);
+  expect(sim.grenadeReservedTicks()).toBe(0);
 });
 
 test.each(golden.scenarios)(
@@ -152,7 +161,7 @@ test("a preview reports when the zone is live", () => {
   expect(sim.preview(state, 0, encodePlan([])).zoneLive).toBe(false);
 
   // Turning away at 6 degrees a tick, the anchor leaves the view past 45.
-  const turn = { ...WALK, forward: 0, yaw: 600 };
+  const turn = { ...WALK, yaw: 600 };
   const plan = encodePlan(Array(15).fill(turn), zone(1));
   const away = sim.preview(state, 0, plan);
   expect(away.zoneLive).toBe(false);
@@ -221,32 +230,59 @@ test("bullets in flight are frozen between slices", () => {
   expect(players[0].cooldown).toBe(1);
 });
 
-test("a throw flies as foretold, goes off and hurts, and cools down", () => {
-  expect(sim.grenadeReservedTicks()).toBe(36);
-  // The floor 10 m ahead of spawn 0, and 4 m short of player 2.
-  const target = { x: -16, y: 0, z: 6 };
-  const start = sim.initialState(3, 0n);
-  const path = sim.grenadePath(start, 0, target);
-  expect(path).toHaveLength(90);
-
-  const throwing = encodePlan(Array(24).fill({ ...WALK, forward: 0 }), {
-    target,
+test("turns and throws take no tick", () => {
+  const start = sim.initialState(1, 0n);
+  const turn = { ...IDLE_FRAME, yaw: 12_000, pitch: 4000 };
+  const around = encodePlan([turn, WALK, turn, IDLE_FRAME, turn]);
+  sim.validatePlan(start, 0, around);
+  const { trace, state } = sim.preview(start, 0, around);
+  const yaws = decodeTrace(trace).map(({ players }) => players[0].pose.yaw);
+  expect(yaws).toEqual([12_000, 24_000]);
+  // The last one only shows in the state.
+  expect(decodeState(state).players[0].pose).toMatchObject({
+    yaw: 0,
+    pitch: 8900,
   });
+  expect(sim.burst(start, 0, around)).toEqual({
+    left: 0,
+    turnCap: 600,
+    standingTurnCap: null,
+    banks: 59,
+  });
+  const jump = encodePlan([{ ...IDLE_FRAME, jump: true }]);
+  expect(sim.burst(start, 0, jump).standingTurnCap).toBe(600);
+});
+
+test("a throw flies as foretold, goes off and hurts, and comes back", () => {
+  const start = sim.initialState(3, 0n);
+  // After 5 ticks, a bit up and towards player 2, 14 m ahead.
+  const throwing = encodePlan([
+    ...Array(5).fill(IDLE_FRAME),
+    { ...IDLE_FRAME, pitch: 1000, power: 70 },
+    IDLE_FRAME,
+  ]);
   sim.validatePlan(start, 0, throwing);
+  const path = sim.grenadePath(start, 0, throwing);
+  expect(path).toHaveLength(90);
+  expect(sim.grenadePath(start, 0, plan())).toEqual([]);
+
   const first = sim.resolve(start, [throwing, plan(), plan()]);
   const firstTicks = decodeTrace(first.trace);
-  expect(firstTicks.map(({ grenades }) => grenades)).toEqual(
-    path.slice(0, 60).map((pos, i) => [{ owner: 0, pos, fuse: 89 - i }]),
-  );
+  expect(firstTicks.map(({ grenades }) => grenades)).toEqual([
+    ...Array(5).fill([]),
+    ...path.slice(0, 55).map((pos, i) => [{ owner: 0, pos, fuse: 89 - i }]),
+  ]);
   const between = decodeState(first.state);
-  expect(between.grenades).toEqual([{ owner: 0, pos: path[59], fuse: 30 }]);
+  expect(between.grenades).toEqual([
+    { owner: 0, pos: path[54], fuse: 35, wait: 2 },
+  ]);
   expect(between.players).toHaveLength(3);
 
   const second = sim.resolve(first.state, [plan(), plan(), plan()]);
   const ticks = decodeTrace(second.trace);
-  expect(ticks[28].grenades).toEqual([{ owner: 0, pos: path[88], fuse: 1 }]);
-  expect(ticks[29].grenades).toEqual([]);
-  const [blast, ...hits] = ticks[29].events;
+  expect(ticks[33].grenades).toEqual([{ owner: 0, pos: path[88], fuse: 1 }]);
+  expect(ticks[34].grenades).toEqual([]);
+  const [blast, ...hits] = ticks[34].events;
   expect(blast).toEqual({ kind: "blast", owner: 0, point: path[89] });
   expect(hits).toMatchObject([
     { kind: "blast_hit", owner: 0, victim: 2, killed: false },
@@ -254,11 +290,15 @@ test("a throw flies as foretold, goes off and hurts, and cools down", () => {
   const [hit] = hits;
   if (hit.kind !== "blast_hit") throw new Error("not a blast hit");
   expect(hit.damage).toBeGreaterThan(0);
-  expect(ticks[29].players[2].health).toBe(100 - hit.damage);
+  expect(ticks[34].players[2].health).toBe(100 - hit.damage);
   expect(ticks.flatMap(({ events }) => events)).toHaveLength(2);
 
   const end = decodeState(second.state);
-  expect(end.grenades).toEqual([{ owner: 0, pos: path[89], fuse: -30 }]);
+  expect(end.grenades).toEqual([
+    { owner: 0, pos: path[89], fuse: -25, wait: 1 },
+  ]);
+  const third = sim.resolve(second.state, [plan(), plan(), plan()]);
+  expect(decodeState(third.state).grenades).toEqual([]);
 });
 
 test.each(BOT_STYLES)("a bot of style %s makes a valid plan", (style) => {
@@ -290,22 +330,22 @@ test("banked time makes for a burst", () => {
   expect(sim.burst(start, 0, plan())).toEqual({
     left: 0,
     turnCap: 600,
+    standingTurnCap: null,
     banks: 60,
   });
   const { state } = sim.resolve(start, [plan(...Array(20).fill(FORWARD))]);
   expect(decodeState(state).players[0].banked).toBe(40);
-  const fast = encodePlan([
-    ...Array(39).fill(WALK),
-    { ...WALK, forward: 0, yaw: 900 },
-  ]);
+  const fast = encodePlan([...Array(39).fill(WALK), { ...WALK, yaw: 900 }]);
   expect(sim.burst(state, 0, encodePlan([WALK]))).toEqual({
     left: 39,
     turnCap: 900,
+    standingTurnCap: null,
     banks: 59,
   });
   expect(sim.burst(state, 0, fast)).toEqual({
     left: 0,
     turnCap: 600,
+    standingTurnCap: null,
     banks: 20,
   });
   // The same plan is only valid with the time for it.
@@ -365,9 +405,13 @@ describe("errors", () => {
       7,
       () => validate(plan(...Array<number[]>(61).fill(IDLE))),
     ],
-    ["plan_bad_move", 8, () => validate(plan([2, 0, 0, 0, 0, 0, 0]))],
-    ["plan_bad_flags", 9, () => validate(plan([0, 0, 2, 0, 0, 0, 0]))],
-    ["plan_turn_rate", 10, () => validate(plan([0, 0, 0, 0xff, 0x7f, 0, 0]))],
+    ["plan_bad_move", 8, () => validate(plan([2, 0, 0, 0, 0, 0, 0, 0]))],
+    ["plan_bad_flags", 9, () => validate(plan([0, 0, 2, 0, 0, 0, 0, 0]))],
+    [
+      "plan_turn_rate",
+      10,
+      () => validate(plan([1, 0, 0, 0, 0xff, 0x7f, 0, 0])),
+    ],
     [
       "bad_player_index",
       11,
@@ -380,9 +424,9 @@ describe("errors", () => {
       () => validate(encodePlan(Array(13).fill(WALK), zone(4))),
     ],
     [
-      "plan_bad_target",
+      "plan_bad_throw",
       14,
-      () => validate(encodePlan([], { target: { x: Number.NaN, y: 0, z: 0 } })),
+      () => validate(encodePlan([{ ...IDLE_FRAME, power: 101 }])),
     ],
   ])("%s", (name, code, call) => {
     expect(call).toThrow(expect.objectContaining({ name, code }));

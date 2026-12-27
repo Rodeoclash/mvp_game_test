@@ -157,6 +157,17 @@ export function eventsUntil(ticks: readonly Tick[], tick: number): PastEvent[] {
     );
 }
 
+/** The ticks since the latest shot of `player` among `events`, if there is one. */
+export function shotAge(
+  events: readonly PastEvent[],
+  player: number,
+): number | null {
+  const shot = events.findLast(
+    ({ event }) => event.kind === "shot" && event.owner === player,
+  );
+  return shot?.age ?? null;
+}
+
 /** What to add to the words for a hit that was not one of a bullet. */
 export function weaponNote(event: TraceEvent): string {
   if (event.kind !== "blast_hit") return "";

@@ -1,5 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
+  armThrow,
+  between,
+  drawnArc,
+  expectNoOverlaps,
   expectPhase,
   holdUntil,
   look,
@@ -8,6 +12,7 @@ import {
   position,
   tapFor,
   waitForFrames,
+  wheelTo,
 } from "./helpers";
 import {
   cover,
@@ -30,8 +35,9 @@ async function distanceTo(page: Page, [x, y, z]: number[]): Promise<number> {
 /** Turns a quarter to the right. */
 async function turnRight(page: Page): Promise<void> {
   await look(page, 90, 0);
-  // Walking before the turn is over would lead through a curve.
-  await expect(page.getByTestId("ticks-used")).toHaveText("15");
+  // Which takes no time.
+  await waitForFrames(page, 2);
+  await expect(page.getByTestId("ticks-used")).toHaveText("0");
 }
 
 /**
@@ -365,6 +371,49 @@ test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
   await bob.screenshot({
     path: `test-results/room-campus-gallery-${testInfo.project.name}.png`,
   });
+});
+
+test("the arc of a throw follows the view and the power in a room", async ({
+  matchOf,
+}) => {
+  const [ann] = await matchOf("Ann", "Bob");
+  // She looks east from (-16, -14).
+  await armThrow(ann, 0);
+  const level = await drawnArc(ann);
+  expect(between(level.end, [-8.18, 0.05, -14])).toBeLessThan(0.1);
+  await look(ann, 0, -20);
+  const up = await drawnArc(ann);
+  expect(between(up.end, [-5.3, 0.05, -14])).toBeLessThan(0.1);
+  await wheelTo(ann, "grenade-power", /^80%/, "up");
+  const stronger = await drawnArc(ann);
+  expect(between(stronger.end, [-3.16, 0.05, -14])).toBeLessThan(0.1);
+  await expect(ann.getByTestId("ticks-used")).toHaveText("0");
+});
+
+test("nothing overlaps in the HUD of a full room", async ({
+  lobbyOf,
+}, testInfo) => {
+  const pages = await lobbyOf("Ann");
+  const [ann] = pages;
+  for (let bots = 0; bots < 5; bots++) await addBot(ann, "camper");
+  await startMatch(pages);
+  await expect(ann.getByTestId("player")).toHaveCount(5);
+  for (const [width, height] of [
+    [960, 540],
+    [1280, 720],
+  ]) {
+    await ann.setViewportSize({ width, height });
+    await expect(ann.getByTestId("help")).toBeHidden();
+    await expectNoOverlaps(ann);
+    await ann.keyboard.press("h");
+    await expect(ann.getByTestId("help")).toBeVisible();
+    await expectNoOverlaps(ann);
+    await ann.keyboard.press("h");
+    await waitForFrames(ann, 3);
+    await ann.screenshot({
+      path: `test-results/room-hud-${width}-${testInfo.project.name}.png`,
+    });
+  }
 });
 
 test("one player and a bot play a match", async ({ lobbyOf }) => {

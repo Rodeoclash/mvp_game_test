@@ -5,25 +5,28 @@ import {
   encodePlan,
   type Frame,
   type Grenade,
+  IDLE_FRAME,
   MAX_FRAME_TURN,
   MAX_PITCH,
   type Pose,
   type State,
-  type Throw,
   type Tick,
   type Turn,
   type Vec3,
   type Zone,
 } from "../wire";
 import {
+  appendFrame,
   type Controls,
+  changePower,
   clampTurn,
-  IDLE,
+  isMove,
   resizeRadius,
-  spendsTime,
+  shortestYaw,
   type TickKind,
   takeTurn,
   tickKind,
+  withoutThrow,
 } from "./planning";
 import {
   type Bodies,
@@ -45,12 +48,13 @@ import {
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
 
-// The wheel brings a throw no closer than this many metres.
-const MIN_THROW_DISTANCE = 1;
+// The power of the first throw, in percent. In the middle, so that the wheel shows
+// what it does either way.
+const FIRST_POWER = 70;
 
 export type Phase = "planning" | "action" | "replay";
 
-/** Why a zone was not placed or resized, or a throw not aimed. */
+/** Why a zone was not placed or resized, or a throw not armed or made. */
 export type Refusal =
   | "no_surface"
   | "no_budget"
@@ -58,7 +62,6 @@ export type Refusal =
   | "no_previous"
   | "not_visible"
   | "no_grenade"
-  | "no_target"
   | "no_throw_budget";
 
 export interface SessionOptions {
@@ -68,10 +71,8 @@ export interface SessionOptions {
   playbackSpeed: number;
   /** Metres. */
   zone: { minRadius: number; maxRadius: number; resizeStep: number };
-  /** Metres that one step of the wheel moves a throw. */
-  throwStep: number;
-  /** Ticks from the blast of a grenade until its owner has the next one. */
-  grenadeCooldownTicks: number;
+  /** Percent by which one step of the wheel changes the power of a throw. */
+  powerStep: number;
 }
 
 /** What a session tells the driver that owns it. */
@@ -86,10 +87,10 @@ export interface SessionListener {
 }
 
 /** A throw with where it goes: a place for each tick, up to the blast. */
-export interface PlannedThrow extends Throw {
+export interface PlannedThrow {
+  /** In percent of the highest speed. */
+  power: number;
   path: readonly Vec3[];
-  /** Metres from the thrower to the target, across the ground. */
-  distance: number;
 }
 
 /** A slice as planned or as played: `path[n]` is the pose at tick `n`. */
@@ -102,10 +103,10 @@ interface Slice {
   bursts: boolean[];
   /** What the plan leaves of the banked time, and what it banks. */
   burst: Burst;
-  /** A slice has a zone or a throw or neither, but never both. */
   zone: Zone | null;
+  /** The throw that the plan makes. One that is only armed is not here. */
   grenade: PlannedThrow | null;
-  /** Ticks at the end that the zone or the throw takes from the plan. */
+  /** Ticks at the end that the zone and the throw take from the plan. */
   reserved: number;
 }
 
@@ -151,12 +152,23 @@ export class Session {
   #planned!: Slice;
   #played: PlayedSlice | null = null;
 
+  // Where the ghost stands and looks after all frames so far.
+  #ghost!: Pose;
   // The ghost before the latest tick, to draw it moving between ticks.
   #previousGhost!: Pose;
   // The turn cap before the latest tick.
   #previousTurnCap!: number;
+  // Whether the latest tick walked or jumped, so that turns take time.
+  #isMoving = false;
   // The turn of the hand that no frame carries yet.
   #pendingTurn!: Turn;
+  // What a throw has already turned of what the coming tick can.
+  #tickTurn!: Turn;
+  // The power of the throw that is armed, which follows the view until it is made.
+  #armedPower: number | null = null;
+  #lastPower = FIRST_POWER;
+  // The armed throw, or `undefined` until someone asks again.
+  #armedThrow: PlannedThrow | null | undefined;
   // Whether the planned zone is live, or `null` until someone asks again.
   #zoneLive: boolean | null = null;
   // Ticks owed to the ghost walk, or the position in the playback.
@@ -212,9 +224,9 @@ export class Session {
 
   /** The plan so far, encoded, as committing it now would leave it. */
   get plan(): Uint8Array {
-    const frames = [...this.#frames, ...this.#owedFrames];
-    const { zone, grenade } = this.#planned;
-    return encodePlan(frames, zone ?? grenade);
+    const frames = [...this.#frames];
+    for (const frame of this.#owedFrames) appendFrame(frames, frame);
+    return encodePlan(frames, this.#planned.zone);
   }
 
   get phase(): Phase {
@@ -233,12 +245,18 @@ export class Session {
 
   /**
    * What to look at right now, between ticks. While planning, the view follows
-   * the hand ahead of the ghost, by at most what one tick can turn.
+   * the hand ahead of the ghost. If the ghost moves, that is by at most what one
+   * tick can turn.
    */
   get pose(): Pose {
     if (this.#phase !== "planning") return poseAt(this.slice.path, this.#clock);
     const ghost = this.#ghost;
     const pose = interpolate(this.#previousGhost, ghost, this.#clock);
+    if (this.#isStanding) {
+      pose.yaw = wrapYaw(ghost.yaw + this.#pendingTurn.yaw);
+      pose.pitch = ghost.pitch + this.#pendingTurn.pitch;
+      return pose;
+    }
     // The cap drops at the end of a burst. The view must not, so it eases.
     const { turnCap } = this;
     const cap =
@@ -257,10 +275,13 @@ export class Session {
   }
 
   /**
-   * The largest turn of the next tick, in centidegrees. It is larger in a burst.
+   * The largest turn of the next tick, in centidegrees, for a ghost that is not
+   * standing. It is larger in a burst.
    */
   get turnCap(): number {
-    return Math.min(this.#planned.burst.turnCap, MAX_FRAME_TURN);
+    const { turnCap, standingTurnCap } = this.#planned.burst;
+    const cap = this.#isMoving ? turnCap : (standingTurnCap ?? turnCap);
+    return Math.min(cap, MAX_FRAME_TURN);
   }
 
   /** Every player. While planning, as they stood when the slice began. */
@@ -307,9 +328,20 @@ export class Session {
     const last = this.slice.start.grenades.find(
       ({ owner }) => owner === this.player,
     );
-    if (!last) return 0;
-    const ticks = last.fuse + this.#options.grenadeCooldownTicks;
-    return Math.ceil(ticks / this.ticksPerSlice);
+    // One with a long fuse can still be live after the wait.
+    return last ? Math.max(1, last.wait) : 0;
+  }
+
+  /** The throw that is armed, as it would go right now. */
+  get armedThrow(): PlannedThrow | null {
+    if (!this.#isEditable) return null;
+    if (this.#armedThrow === undefined) this.#armedThrow = this.#aimedThrow();
+    return this.#armedThrow;
+  }
+
+  /** The power of the throw that is armed, in percent, or `null` for none. */
+  get armedPower(): number | null {
+    return this.#isEditable ? this.#armedPower : null;
   }
 
   /**
@@ -334,12 +366,11 @@ export class Session {
   }
 
   /**
-   * Turns the view, in centidegrees. On the spot this spends a tick for each
-   * full turn cap, however long the hand takes. Anything less waits for the
-   * next tick spent for any reason.
+   * Turns the view, in centidegrees. That is free for a ghost that stands on the
+   * ground. Otherwise each tick takes its share of the turn.
    */
   turn(yaw: number, pitch: number): void {
-    if (!this.#isEditable || this.#isFull) return;
+    if (!this.#isEditable || !this.#canTurn) return;
     const pending = this.#pendingTurn;
     const { pitch: from } = this.#ghost;
     const to = from + pending.pitch + pitch;
@@ -347,18 +378,17 @@ export class Session {
       yaw: pending.yaw + yaw,
       pitch: Math.max(-MAX_PITCH, Math.min(MAX_PITCH, to)) - from,
     };
-    this.#zoneLive = null;
-    this.#listener.onPlanChange?.();
+    this.#changed();
   }
 
   /**
-   * Aims at the point of the level under the crosshair: the throw if one is
-   * armed, and otherwise the zone. A zone that is already there moves and keeps
-   * its size; a new one starts at the smallest.
+   * Makes the throw at this point of the plan if one is armed. Otherwise puts the
+   * zone on the point of the level under the crosshair. A zone that is already
+   * there moves and keeps its size; a new one starts at the smallest.
    */
   place(): Refusal | null {
     if (!this.#isEditable) return null;
-    if (this.#planned.grenade) return this.#aimThrow();
+    if (this.#armedPower !== null) return this.#makeThrow();
     const anchor = this.#aim(this.#ghostState, this.#ghost);
     if (!anchor) return "no_surface";
     const radius = this.#planned.zone?.radius ?? this.#options.zone.minRadius;
@@ -366,16 +396,19 @@ export class Session {
   }
 
   /**
-   * Moves the target of an armed throw away by `steps`, or grows the zone. If
-   * they are negative, brings the target closer or shrinks the zone.
+   * Gives an armed throw more power by `steps`, or grows the zone if none is
+   * armed. Negative ones do the opposite.
    */
   adjust(steps: number): Refusal | null {
     if (!this.#isEditable) return null;
-    const { zone, grenade } = this.#planned;
-    if (grenade) {
-      this.#moveThrow(grenade, steps);
+    if (this.#armedPower !== null) {
+      const { powerStep } = this.#options;
+      this.#armedPower = changePower(this.#armedPower, steps, powerStep);
+      this.#lastPower = this.#armedPower;
+      this.#armedThrow = undefined;
       return null;
     }
+    const { zone } = this.#planned;
     if (!zone) return "no_zone";
     const radius = resizeRadius(zone.radius, steps, this.#options.zone);
     return this.#setZone({ anchor: zone.anchor, radius });
@@ -386,26 +419,24 @@ export class Session {
     if (!this.#isEditable) return null;
     const zone = this.#played?.zone;
     if (!zone) return "no_previous";
-    if (!this.#fits(this.#sim.zoneReservedTicks(zone.radius))) {
-      return "no_budget";
-    }
+    if (!this.#canZone(zone.radius)) return "no_budget";
     return this.#isLive(zone) ? this.#setZone(zone) : "not_visible";
   }
 
-  /** Arms a throw in place of any zone, or takes back the one that is armed. */
+  /** Arms a throw, or takes back the one that is armed or made. */
   toggleThrow(): Refusal | null {
-    if (!this.#isEditable) return null;
-    if (this.#planned.grenade) {
-      this.removeAction();
-      return null;
-    }
+    if (!this.#isEditable || this.#takeBackThrow()) return null;
     if (this.grenadeWait > 0) return "no_grenade";
-    return this.#aimThrow();
+    if (!this.#canThrow) return "no_throw_budget";
+    this.#arm(this.#lastPower);
+    return null;
   }
 
-  /** Takes the zone or the throw out of the plan. */
+  /** Takes the throw out of the plan, or the zone if there is no throw. */
   removeAction(): void {
-    if (this.#isEditable) this.#setAction(null, null, 0);
+    if (!this.#isEditable || this.#takeBackThrow()) return;
+    this.#planned.zone = null;
+    this.#reservationChanged();
   }
 
   /** Lets wall-clock time pass. `poll` is called once per planning tick. */
@@ -426,8 +457,8 @@ export class Session {
   }
 
   /**
-   * Clears the whole plan, with its zone or throw, and puts the ghost back at
-   * the start of the slice.
+   * Clears the whole plan, with its zone and throw, and puts the ghost back at the
+   * start of the slice.
    */
   rewind(): void {
     if (!this.#isEditable) return;
@@ -439,8 +470,9 @@ export class Session {
   commit(): void {
     if (!this.#isEditable) return;
     // Ends the plan with the view that the player sees.
-    if (this.#owesTurn) this.#spendTick(IDLE);
+    this.#append(this.#owedFrames);
     this.#pendingTurn = { yaw: 0, pitch: 0 };
+    this.#arm(null);
     this.isLocked = true;
     this.#listener.onCommit(this.plan);
   }
@@ -460,14 +492,22 @@ export class Session {
     return this.#phase === "planning" ? null : this.#played;
   }
 
-  get #ghost(): Pose {
-    const { path } = this.#planned;
-    return path[path.length - 1];
+  /** Whether turns are free right now. */
+  get #isStanding(): boolean {
+    return this.#ghost.grounded && !this.#isMoving;
   }
 
-  get #isFull(): boolean {
-    const usable = this.ticksPerSlice - this.#planned.reserved;
-    return this.#frames.length >= usable;
+  get #ticksUsed(): number {
+    return this.#planned.kinds.length;
+  }
+
+  /** A turn or a throw needs a tick to come after it, which can be reserved. */
+  get #canTurn(): boolean {
+    return this.#ticksUsed < this.ticksPerSlice;
+  }
+
+  get #canThrow(): boolean {
+    return this.#canTurn && this.#fits(this.#reservedWith(true));
   }
 
   #enter(phase: Phase): void {
@@ -480,14 +520,19 @@ export class Session {
   #startSlice(start: SliceStart): void {
     this.#start = start;
     this.#ghostState = start.bytes;
+    this.#ghost = start.state.players[this.player].pose;
     this.#frames = [];
+    this.#isMoving = false;
     this.#pendingTurn = { yaw: 0, pitch: 0 };
+    this.#tickTurn = { yaw: 0, pitch: 0 };
+    this.#armedPower = null;
+    this.#armedThrow = undefined;
     this.#zoneLive = null;
     this.isLocked = false;
     this.#planned = {
       index: start.state.sliceIndex,
       start: start.state,
-      path: [start.state.players[this.player].pose],
+      path: [this.#ghost],
       kinds: [],
       bursts: [],
       burst: this.#sim.burst(start.bytes, this.player, encodePlan([])),
@@ -510,78 +555,99 @@ export class Session {
     });
   }
 
-  /**
-   * Throws at what the view on screen has under the crosshair from where the
-   * slice began, as the grenade leaves the eye at that moment.
-   */
-  #aimThrow(): Refusal | null {
-    const { bytes, state } = this.#start;
-    const target = this.#aim(bytes, state.players[this.player].pose);
-    if (!target) return "no_target";
-    if (!this.#fits(this.#sim.grenadeReservedTicks())) return "no_throw_budget";
-    this.#setThrow(target);
+  /** The armed throw, from where the ghost stands and along the view on screen. */
+  #aimedThrow(): PlannedThrow | null {
+    const power = this.#armedPower;
+    if (power === null || !this.#canThrow) return null;
+    const frames = [...this.#frames];
+    appendFrame(frames, { ...IDLE_FRAME, ...this.#owedTurn, power });
+    return { power, path: this.#pathOf(frames) };
+  }
+
+  /** Where the grenade goes that a plan of `frames` throws. */
+  #pathOf(frames: readonly Frame[]): Vec3[] {
+    const plan = encodePlan(frames, this.#planned.zone);
+    return this.#sim.grenadePath(this.#start.bytes, this.player, plan);
+  }
+
+  #makeThrow(): Refusal | null {
+    const grenade = this.armedThrow;
+    if (!grenade) return "no_throw_budget";
+    const turn = this.#takeOwedTurn();
+    this.#append([{ ...IDLE_FRAME, ...turn, power: grenade.power }]);
+    if (!this.#isStanding) {
+      this.#tickTurn.yaw += turn.yaw;
+      this.#tickTurn.pitch += turn.pitch;
+    }
+    this.#planned.grenade = grenade;
+    this.#arm(null);
+    this.#reservationChanged();
     return null;
   }
 
-  /** Moves the target at its height, on the line through the thrower. */
-  #moveThrow({ target, distance }: PlannedThrow, steps: number): void {
-    const { x, z } = this.#start.state.players[this.player].pose;
-    const moved = Math.max(
-      Math.min(distance, MIN_THROW_DISTANCE),
-      distance + steps * this.#options.throwStep,
-    );
-    // Nobody can look straight up or down, so there always is a distance.
-    const scale = moved / distance;
-    this.#setThrow({
-      x: x + (target.x - x) * scale,
-      y: target.y,
-      z: z + (target.z - z) * scale,
-    });
+  /** Returns whether there was a throw to take back. */
+  #takeBackThrow(): boolean {
+    if (this.#armedPower !== null) {
+      this.#arm(null);
+      return true;
+    }
+    if (!this.#planned.grenade) return false;
+    this.#planned.grenade = null;
+    this.#frames = withoutThrow(this.#frames);
+    this.#reservationChanged();
+    return true;
   }
 
-  #setThrow(target: Vec3): void {
-    const { bytes, state } = this.#start;
-    const { x, z } = state.players[this.player].pose;
-    const path = this.#sim.grenadePath(bytes, this.player, target);
-    const distance = Math.hypot(target.x - x, target.z - z);
-    const reserved = this.#sim.grenadeReservedTicks();
-    this.#setAction(null, { target, path, distance }, reserved);
+  #arm(power: number | null): void {
+    this.#armedPower = power;
+    this.#armedThrow = undefined;
   }
 
   #setZone(zone: Zone): Refusal | null {
-    const reserved = this.#sim.zoneReservedTicks(zone.radius);
-    if (!this.#fits(reserved)) return "no_budget";
-    this.#setAction(zone, null, reserved);
+    if (!this.#canZone(zone.radius)) return "no_budget";
+    this.#planned.zone = zone;
+    this.#reservationChanged();
     return null;
   }
 
-  #setAction(
-    zone: Zone | null,
-    grenade: PlannedThrow | null,
-    reserved: number,
-  ): void {
-    this.#planned.zone = zone;
-    this.#planned.grenade = grenade;
-    this.#planned.reserved = reserved;
-    this.#zoneLive = null;
+  /** Whether there is time left for a zone of this size. */
+  #canZone(radius: number): boolean {
+    const hasThrow = this.#planned.grenade !== null;
+    return this.#fits(this.#reservedWith(hasThrow, radius));
+  }
+
+  /** The ticks that a plan reserves with a throw or not, and a zone if any. */
+  #reservedWith(
+    hasThrow: boolean,
+    radius = this.#planned.zone?.radius,
+  ): number {
+    const zone = radius === undefined ? 0 : this.#sim.zoneReservedTicks(radius);
+    return zone + (hasThrow ? this.#sim.grenadeReservedTicks() : 0);
+  }
+
+  #reservationChanged(): void {
+    const { grenade } = this.#planned;
+    this.#planned.reserved = this.#reservedWith(grenade !== null);
     this.#updateBurst();
+    this.#changed();
+  }
+
+  /** The view or the plan is not what it was. */
+  #changed(): void {
+    this.#zoneLive = null;
+    this.#armedThrow = undefined;
     this.#listener.onPlanChange?.();
   }
 
   /** Asks the simulation again, after a change of the plan. */
   #updateBurst(): void {
-    const { zone, grenade } = this.#planned;
-    const plan = encodePlan(this.#frames, zone ?? grenade);
+    const plan = encodePlan(this.#frames, this.#planned.zone);
     this.#planned.burst = this.#sim.burst(this.#start.bytes, this.player, plan);
   }
 
-  /**
-   * Whether a reservation leaves room for the frames so far, and for the one
-   * that a turn already on screen will take.
-   */
+  /** Whether a reservation leaves room for the ticks so far. */
   #fits(reserved: number): boolean {
-    const used = this.#frames.length + Number(this.#owesTurn);
-    return used + reserved <= this.ticksPerSlice;
+    return this.#ticksUsed + reserved <= this.ticksPerSlice;
   }
 
   get #isPlannedZoneLive(): boolean {
@@ -597,50 +663,100 @@ export class Session {
   }
 
   #step(controls: Controls): void {
-    if (this.isLocked || this.#isFull) return;
+    if (this.isLocked) return;
+    const isMoving = isMove(controls);
     // A slice that starts in mid-air stays frozen until the first input.
-    const falling = !this.#ghost.grounded && this.#frames.length > 0;
-    if (falling || spendsTime(controls) || this.#owesFullTurn) {
-      this.#spendTick(controls);
+    const isFalling = !this.#ghost.grounded && this.#ticksUsed > 0;
+    const hasTime = this.#fits(this.#planned.reserved + 1);
+    if (hasTime && (isMoving || controls.wait || isFalling)) {
+      this.#spendTick(controls, isMoving);
+    } else if (this.#isMoving) {
+      // From here on, the view goes all the way to where the hand is.
+      this.#isMoving = false;
+      this.#changed();
     }
   }
 
-  /** Whether the next tick would turn the ghost. */
-  get #owesTurn(): boolean {
-    const [{ yaw, pitch }] = takeTurn(this.#pendingTurn, this.turnCap);
-    return yaw !== 0 || pitch !== 0;
+  /** The turn that brings the ghost to the view on screen, in whole units. */
+  get #owedTurn(): Turn {
+    const { yaw, pitch } = this.#pendingTurn;
+    if (!this.#canTurn) return { yaw: 0, pitch: 0 };
+    if (this.#isStanding) {
+      return { yaw: Math.trunc(shortestYaw(yaw)), pitch: Math.trunc(pitch) };
+    }
+    const cap = this.turnCap;
+    const { yaw: usedYaw, pitch: usedPitch } = this.#tickTurn;
+    const all = { yaw: usedYaw + yaw, pitch: usedPitch + pitch };
+    const [total] = takeTurn(all, cap);
+    const rest = { yaw: total.yaw - usedYaw, pitch: total.pitch - usedPitch };
+    // Back from what a throw has turned, it can be more than one frame may.
+    return takeTurn(rest, cap)[0];
+  }
+
+  /** Hands out the owed turn, to be put into a frame. */
+  #takeOwedTurn(): Turn {
+    const turn = this.#owedTurn;
+    const { yaw, pitch } = this.#pendingTurn;
+    const rest = { yaw: yaw - turn.yaw, pitch: pitch - turn.pitch };
+    if (this.#isStanding) rest.yaw = shortestYaw(rest.yaw);
+    this.#pendingTurn = rest;
+    return turn;
   }
 
   /** The frame that brings the ghost to the view on screen, if it needs one. */
   get #owedFrames(): Frame[] {
-    if (!this.#owesTurn) return [];
-    const [turn] = takeTurn(this.#pendingTurn, this.turnCap);
-    return [{ forward: 0, strafe: 0, jump: false, ...turn }];
+    return turnFrames(this.#owedTurn);
   }
 
-  get #owesFullTurn(): boolean {
-    const { yaw, pitch } = this.#pendingTurn;
-    // With a tiny cap, a tick can round down to no turn at all.
-    return Math.hypot(yaw, pitch) >= this.turnCap && this.#owesTurn;
+  /** Adds the frames of one tick to the plan. */
+  #spendTick(controls: Controls, isMoving: boolean): void {
+    if (!isMoving) this.#isMoving = false;
+    const frames: Frame[] = [];
+    if (this.#isStanding) {
+      // What the ghost turned before it set off was free, and is behind it.
+      const { yaw, pitch } = this.#takeOwedTurn();
+      frames.push(...turnFrames({ yaw, pitch }));
+      this.#previousGhost = {
+        ...this.#previousGhost,
+        yaw: wrapYaw(this.#ghost.yaw + yaw),
+        pitch: this.#ghost.pitch + pitch,
+      };
+    }
+    const { grounded } = this.#ghost;
+    this.#isMoving = isMoving;
+    if (isMoving) {
+      const { forward, strafe, jump } = controls;
+      const turn = this.#takeOwedTurn();
+      frames.push({ forward, strafe, jump, ...turn, power: 0 });
+    } else {
+      if (!grounded) frames.push(...turnFrames(this.#takeOwedTurn()));
+      frames.push(IDLE_FRAME);
+    }
+    this.#planned.kinds.push(tickKind(controls, grounded));
+    this.#tickTurn = { yaw: 0, pitch: 0 };
+    this.#append(frames);
+    // No later tick can carry the rest of a turn that outlasts the slice.
+    if (!this.#canTurn) this.#pendingTurn = { yaw: 0, pitch: 0 };
+    this.#changed();
   }
 
-  /** Adds a frame to the plan, with as much of the pending turn as fits. */
-  #spendTick(controls: Controls): void {
-    const { forward, strafe, jump } = controls;
-    const [turn, rest] = takeTurn(this.#pendingTurn, this.turnCap);
-    const frame = { forward, strafe, jump, ...turn };
-    const plan = encodePlan([frame], this.#planned.zone);
+  /** Adds frames to the plan, at most one of which takes a tick. */
+  #append(frames: readonly Frame[]): void {
+    if (frames.length === 0) return;
+    const plan = encodePlan(frames, this.#planned.zone);
     const preview = this.#sim.preview(this.#ghostState, this.player, plan);
-    const [tick] = decodeTrace(preview.trace);
-    this.#planned.kinds.push(tickKind(controls, this.#ghost.grounded));
-    this.#planned.path.push(tick.players[0].pose);
-    this.#planned.bursts.push(tick.players[0].isBurst);
     this.#ghostState = preview.state;
-    this.#frames.push(frame);
+    this.#ghost = decodeState(preview.state).players[this.player].pose;
+    for (const { players } of decodeTrace(preview.trace)) {
+      this.#planned.path.push(players[0].pose);
+      this.#planned.bursts.push(players[0].isBurst);
+    }
+    for (const frame of frames) appendFrame(this.#frames, frame);
     this.#updateBurst();
-    // No later tick can carry the rest of a turn that outlasts the budget.
-    this.#pendingTurn = this.#isFull ? { yaw: 0, pitch: 0 } : rest;
-    this.#zoneLive = this.#owesTurn ? null : preview.zoneLive;
-    this.#listener.onPlanChange?.();
   }
+}
+
+function turnFrames(turn: Turn): Frame[] {
+  const isTurn = turn.yaw !== 0 || turn.pitch !== 0;
+  return isTurn ? [{ ...IDLE_FRAME, ...turn }] : [];
 }

@@ -84,18 +84,19 @@ Desktop browser, mouse and keyboard, pointer lock. The first click on the view o
 | F (hold) | Wait: advance the clock without moving, which banks time for the next slice | None |
 | Left click | Place the overwatch zone anchor on the world point under the crosshair. While a throw is armed, make the throw at this point of the plan instead | None |
 | Mouse wheel | Resize the zone; larger reserves more budget. While a throw is armed, change its power instead | None |
-| Right click | Remove the zone or the throw | None |
-| G | Arm the throw of a grenade, which goes where the view points (section 5.1); pressing again takes it back | None |
+| Right click | Take back the throw, armed or made. Without one, remove the zone | None |
+| G | Arm the throw of a grenade, whose arc then follows the view (section 5.1). Pressing again takes it back, armed or made | None |
 | E | Re-use the previous slice's zone, anchor and size, if the anchor is visible from the ghost and there is budget left for it | None |
 | R | Rewind the ghost to the start of the slice and clear the plan | None |
 | Enter | Ready (locks the plan; pressing again unlocks while the phase is open) | None |
 | V | Re-watch the previous action phase | Restart playback |
+| H | Show or hide the keys | Show or hide the keys |
 | Tab (hold) | Scoreboard, in rooms only | Scoreboard, in rooms only |
 | ` (backquote) | Tuning panel, in the sandbox only | Tuning panel, in the sandbox only |
 
 The rules only need a control for the throw. Which key it is, G to start, is the client's choice.
 
-The wheel changes the power of a throw by `GRENADE_POWER_STEP` percent per step.
+The wheel changes the power of an armed throw by `GRENADE_POWER_STEP` percent per step, from one step up to 100. A throw starts with 70 percent, or with the power of the last one in the match. A throw that is still only armed when the player presses Ready is not made.
 
 ## 4. Overwatch zone
 

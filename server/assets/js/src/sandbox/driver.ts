@@ -1,7 +1,7 @@
 import { Session, type SessionOptions } from "../game/session";
 import type { Sim } from "../sim";
-import { encodePlan, type Frame, MAX_FRAME_TURN } from "../wire";
-import { type DummyKind, PLAYER, scriptFrames, sliceOfScript } from "./dummies";
+import { encodePlan, type Frame } from "../wire";
+import { type DummyKind, PLAYER, scriptTicks, sliceOfScript } from "./dummies";
 
 // The same every time, so a change of constants is not mixed up with luck.
 const SEED = 0n;
@@ -17,7 +17,7 @@ export interface SandboxOptions extends Omit<SessionOptions, "player"> {
  */
 export class SandboxSession extends Session {
   readonly #sim: Sim;
-  readonly #scripts: Frame[][];
+  readonly #scripts: Frame[][][];
   /** The start of the slice being planned. */
   #state: Uint8Array;
 
@@ -32,11 +32,7 @@ export class SandboxSession extends Session {
     );
     this.#sim = sim;
     this.#state = state;
-    // They never stand idle in between, so they never have a burst.
-    const turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
-    this.#scripts = dummies.map((kind) =>
-      scriptFrames(kind, options.tickRate, turnCap),
-    );
+    this.#scripts = dummies.map((kind) => scriptTicks(kind, options.tickRate));
   }
 
   #resolve(plan: Uint8Array): void {

@@ -1,13 +1,17 @@
 import { describe, expect, test } from "vitest";
 import {
+  appendFrame,
   buildTimeline,
   type Controls,
+  changePower,
   IDLE,
   resizeRadius,
   type TickKind,
   takeTurn,
   tickKind,
+  withoutThrow,
 } from "../../src/game/planning";
+import { type Frame, IDLE_FRAME } from "../../src/wire";
 
 describe("takeTurn", () => {
   test("spends a turn under the cap at once and keeps the fraction", () => {
@@ -51,7 +55,6 @@ describe("takeTurn", () => {
 test.each<[TickKind, Partial<Controls>, boolean]>([
   ["moving", { forward: 1 }, true],
   ["moving", { strafe: -1 }, false],
-  ["turning", {}, true],
   ["waiting", { wait: true }, true],
   ["airborne", { jump: true }, true],
   ["airborne", {}, false],
@@ -61,12 +64,12 @@ test.each<[TickKind, Partial<Controls>, boolean]>([
 
 describe("buildTimeline", () => {
   test("joins runs and ends with the unspent and the reserved time", () => {
-    const kinds: TickKind[] = ["moving", "moving", "turning", "moving"];
+    const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = Array(4).fill(false);
     const spending = { kinds, bursts, burstLeft: 0, reserved: 3 };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, isBurst: false },
-      { kind: "turning", ticks: 1, isBurst: false },
+      { kind: "waiting", ticks: 1, isBurst: false },
       { kind: "moving", ticks: 1, isBurst: false },
       { kind: "unspent", ticks: 3, isBurst: false },
       { kind: "reserved", ticks: 3, isBurst: false },
@@ -120,4 +123,37 @@ test("the wheel resizes a zone in steps, up to its limits", () => {
   expect(resizeRadius(1, -1, limits)).toBeCloseTo(0.7);
   expect(resizeRadius(3.9, 1, limits)).toBe(4);
   expect(resizeRadius(0.6, -1, limits)).toBe(0.5);
+});
+
+const turnBy = (yaw: number, power = 0): Frame => ({
+  ...IDLE_FRAME,
+  yaw,
+  power,
+});
+
+test("turns in a row become one frame, the short way round", () => {
+  const frames: Frame[] = [];
+  appendFrame(frames, turnBy(17_000));
+  appendFrame(frames, turnBy(17_000, 50));
+  // Nothing joins a throw afterwards, as it would turn the throw.
+  appendFrame(frames, turnBy(300));
+  appendFrame(frames, IDLE_FRAME);
+  appendFrame(frames, turnBy(300));
+  appendFrame(frames, turnBy(-300));
+  expect(frames).toEqual([turnBy(-2000, 50), turnBy(300), IDLE_FRAME]);
+});
+
+test("a plan without its throw keeps the turns and the ticks", () => {
+  const walk = { ...IDLE_FRAME, forward: 1 };
+  expect(
+    withoutThrow([turnBy(200, 40), turnBy(300), walk, IDLE_FRAME]),
+  ).toEqual([turnBy(500), walk, IDLE_FRAME]);
+  expect(withoutThrow([walk, turnBy(0, 40), walk])).toEqual([walk, walk]);
+});
+
+test("the wheel changes the power in steps, from one step to all of it", () => {
+  expect(changePower(70, 1, 10)).toBe(80);
+  expect(changePower(70, -9, 10)).toBe(10);
+  expect(changePower(70, 9, 10)).toBe(100);
+  expect(changePower(1, -1, 0.2)).toBe(1);
 });

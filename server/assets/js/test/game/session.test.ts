@@ -2,7 +2,14 @@ import { beforeEach, expect, test } from "vitest";
 import { type Controls, IDLE } from "../../src/game/planning";
 import { Session } from "../../src/game/session";
 import { instantiateSim, type Sim } from "../../src/sim";
-import { decodeState, decodeTrace, encodePlan } from "../../src/wire";
+import {
+  decodeState,
+  decodeTrace,
+  encodePlan,
+  type Frame,
+  IDLE_FRAME,
+  isInstant,
+} from "../../src/wire";
 import { readPriv } from "../priv";
 
 const wasm = readPriv("static/sim/sim.wasm");
@@ -34,8 +41,7 @@ beforeEach(async () => {
       tickRate: TICK_RATE,
       playbackSpeed: 0.5,
       zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
-      throwStep: 0.5,
-      grenadeCooldownTicks: 240,
+      powerStep: 10,
     },
     {
       onPlanChange: () => {
@@ -117,7 +123,8 @@ test("every change of the draft is reported, with the turn on screen", () => {
   expectChange(() => session.adjust(1));
   expectChange(() => plan(1, FORWARD));
   expectChange(() => session.removeAction());
-  expectChange(() => session.toggleThrow());
+  expect(session.toggleThrow()).toBeNull();
+  expectChange(() => session.place());
   expectChange(() => session.toggleThrow());
   expectChange(() => session.turn(200, 0));
   session.commit();
@@ -141,11 +148,21 @@ test("a snapshot replaces the plan and the slice before it", () => {
 
 const WAIT: Controls = { ...IDLE, wait: true };
 
-/** Looks at the floor ahead and arms a throw there. */
-function armThrow(): void {
-  session.turn(0, -1000);
-  expect(session.toggleThrow()).toBeNull();
-  expect(session.slice.grenade).not.toBeNull();
+/** The frames of the plan so far, from its encoding. */
+function framesOf(plan: Uint8Array): Frame[] {
+  const view = new DataView(plan.buffer, plan.byteOffset);
+  const start = plan[2] === 1 ? 19 : 3;
+  return Array.from({ length: view.getUint16(0, true) }, (_, i) => {
+    const at = start + 8 * i;
+    return {
+      forward: view.getInt8(at),
+      strafe: view.getInt8(at + 1),
+      jump: view.getUint8(at + 2) === 1,
+      power: view.getUint8(at + 3),
+      yaw: view.getInt16(at + 4, true),
+      pitch: view.getInt16(at + 6, true),
+    };
+  });
 }
 
 /** Commits, and watches the slice to its end. */
@@ -157,106 +174,315 @@ function playOut(from: Uint8Array): Uint8Array {
   return state;
 }
 
-test("a throw and a zone take each other's place", () => {
-  session.turn(0, -1000);
-  expect(session.place()).toBeNull();
+/** Arms a throw and makes it. */
+function throwNow(): void {
   expect(session.toggleThrow()).toBeNull();
-  expect(session.slice).toMatchObject({
-    zone: null,
-    reserved: sim.grenadeReservedTicks(),
-  });
-  const { target } = session.slice.grenade ?? {};
-  if (!target) throw new Error("no throw");
-  const turn = { forward: 0, strafe: 0, jump: false, yaw: 0, pitch: -600 };
-  expect(session.plan).toEqual(encodePlan([turn], { target }));
-
-  session.toggleThrow();
-  expect(session.adjust(1)).toBe("no_zone");
   expect(session.place()).toBeNull();
-  expect(session.slice).toMatchObject({ grenade: null, reserved: 0 });
-  expect(session.zone?.radius).toBe(0.5);
+}
 
-  for (const cancel of [
-    () => session.toggleThrow(),
-    () => session.removeAction(),
-    () => session.rewind(),
-  ]) {
-    session.rewind();
-    armThrow();
-    cancel();
-    expect(session.slice).toMatchObject({
-      zone: null,
-      grenade: null,
-      reserved: 0,
-    });
-  }
-});
-
-test("a throw leaves less time, and needs enough of it", () => {
-  armThrow();
-  const usable = 60 - sim.grenadeReservedTicks();
-  plan(100, FORWARD);
-  expect(session.slice.kinds).toHaveLength(usable);
+test("looking around while standing takes no time and has no limit", () => {
+  session.turn(12_000, 3000);
+  // At once, not at the pace of a tick.
+  expect(session.pose).toMatchObject({ yaw: 12_000, pitch: 3000 });
+  plan(30, IDLE);
+  session.turn(12_000, -1000);
+  plan(30, IDLE);
+  expect(session.slice.kinds).toEqual([]);
+  expect(session.slice.burst.banks).toBe(60);
+  // One frame, however often the hand moved, the short way round.
+  expect(framesOf(session.plan)).toEqual([
+    { ...IDLE_FRAME, yaw: -12_000, pitch: 2000 },
+  ]);
   sim.validatePlan(start, USER, session.plan);
 
-  session.toggleThrow();
-  plan(1, WAIT);
-  expect(session.toggleThrow()).toBe("no_throw_budget");
-  expect(session.slice).toMatchObject({ grenade: null, reserved: 0 });
+  playOut(start);
+  expect(session.pose).toMatchObject({ yaw: 24_000, pitch: 2000 });
 });
 
-test("a throw that does not work out leaves the zone alone", () => {
-  session.turn(0, -1000);
-  plan(40, WAIT);
-  session.place();
-  const { zone } = session;
-  expect(session.toggleThrow()).toBe("no_throw_budget");
-  expect(session.zone).toEqual(zone);
+test("a turn before a walk is free, and one during it is not", () => {
+  session.turn(9000, 0);
+  plan(1, FORWARD);
+  expect(framesOf(session.plan)).toEqual([
+    { ...IDLE_FRAME, yaw: 9000 },
+    { ...IDLE_FRAME, forward: 1 },
+  ]);
+  session.turn(-9000, 0);
+  // Ahead of the ghost by what one tick can turn.
+  expect(session.pose.yaw).toBe(9000 - 600);
+  plan(3, FORWARD);
+  expect(session.slice.kinds).toEqual(Array(4).fill("moving"));
+  expect(session.slice.path.map(({ yaw }) => yaw)).toEqual([
+    0, 9000, 8400, 7800, 7200,
+  ]);
+  // Whoever stops can finish the turn at once.
+  plan(1, IDLE);
+  expect(session.pose.yaw).toBe(0);
+  expect(session.slice.kinds).toHaveLength(4);
+  sim.validatePlan(start, USER, session.plan);
+});
+
+test("a turn while waiting leaves the wait idle", () => {
+  plan(10, WAIT);
+  session.turn(9000, 0);
+  plan(10, WAIT);
+  expect(session.slice.kinds).toEqual(Array(20).fill("waiting"));
+  expect(session.slice.burst.banks).toBe(60);
+  const frames = framesOf(session.plan);
+  expect(frames).toHaveLength(21);
+  expect(frames[10]).toEqual({ ...IDLE_FRAME, yaw: 9000 });
+});
+
+test("a turn in the air is limited, and lands where the view was", () => {
+  plan(1, { ...IDLE, jump: true });
+  session.turn(9000, 0);
+  plan(5, IDLE);
+  expect(session.slice.path.at(-1)?.yaw).toBe(3000);
+  expect(session.slice.kinds).toEqual(Array(6).fill("airborne"));
+  // A fall is idle, with or without a turn.
+  expect(session.slice.burst.banks).toBe(59);
+  const { path } = session.slice;
+  session.commit();
+  const { trace, state } = resolve(start, committed[0]);
+  session.play(trace, state);
+  expect(session.slice.path.slice(0, path.length)).toEqual(path);
+});
+
+test("a full slice leaves nothing to turn, but one with a zone does", () => {
+  plan(60, FORWARD);
+  const { yaw } = session.pose;
+  session.turn(3000, 0);
+  expect(session.pose.yaw).toBe(yaw);
 
   session.rewind();
-  session.turn(0, 6000);
-  plan(20, IDLE);
-  expect(session.toggleThrow()).toBe("no_target");
+  session.turn(0, -1000);
+  session.place();
+  session.adjust(3);
+  const usable = 60 - session.slice.reserved;
+  plan(80, FORWARD);
+  expect(session.slice.kinds).toHaveLength(usable);
+  session.turn(3000, 0);
+  expect(session.pose.yaw).toBe(3000);
+  expect(session.slice.kinds).toHaveLength(usable);
+  sim.validatePlan(start, USER, session.plan);
 });
 
-test("a throw is aimed from where the slice began", () => {
-  session.turn(0, -1000);
-  plan(2, IDLE);
-  session.toggleThrow();
-  const { grenade } = session.slice;
-  session.toggleThrow();
-  plan(20, FORWARD);
+/** Where the armed throw goes off. */
+function armedEnd() {
+  const end = session.armedThrow?.path.at(-1);
+  if (!end) throw new Error("no throw is armed");
+  return end;
+}
+
+test("an armed throw follows the view and the power", () => {
+  expect(session.armedThrow).toBeNull();
+  const before = changes;
   expect(session.toggleThrow()).toBeNull();
-  // The same view from elsewhere.
-  expect(session.slice.grenade).toEqual(grenade);
+  expect(session.armedPower).toBe(70);
+  // Nothing of it is in the plan yet.
+  expect(changes).toBe(before);
+  expect(session.slice.grenade).toBeNull();
+  expect(session.armedThrow?.path).toHaveLength(90);
+
+  const seen = [armedEnd()];
+  for (const change of [
+    () => session.turn(0, 2000),
+    () => session.turn(3000, 0),
+    () => session.adjust(1),
+    () => session.adjust(-3),
+  ]) {
+    change();
+    expect(seen).not.toContainEqual(armedEnd());
+    seen.push(armedEnd());
+  }
+  expect(session.armedPower).toBe(50);
+  // The simulation says the same about the plan with the throw in it.
+  const frame = { ...IDLE_FRAME, yaw: 3000, pitch: 2000, power: 50 };
+  const path = sim.grenadePath(start, USER, encodePlan([frame]));
+  expect(session.armedThrow?.path).toEqual(path);
+});
+
+test("a throw is armed from where the ghost stands", () => {
+  session.toggleThrow();
+  const first = session.armedThrow?.path[0];
+  plan(20, FORWARD);
+  const { z } = session.slice.path[20];
+  const moved = session.armedThrow?.path[0];
+  if (!first || !moved) throw new Error("no throw is armed");
+  expect(moved.z - first.z).toBeCloseTo(z - session.slice.path[0].z, 3);
+});
+
+test("the power stays within its limits and is kept for the next throw", () => {
+  session.toggleThrow();
+  session.adjust(20);
+  expect(session.armedPower).toBe(100);
+  session.adjust(-20);
+  expect(session.armedPower).toBe(10);
+  session.adjust(3);
+  session.toggleThrow();
+  expect(session.armedPower).toBeNull();
+  session.toggleThrow();
+  expect(session.armedPower).toBe(40);
+});
+
+test("a click makes the throw at this point of the plan", () => {
+  session.turn(0, 1500);
+  plan(10, FORWARD);
+  session.toggleThrow();
+  const armed = session.armedThrow;
+  expect(session.place()).toBeNull();
+  expect(session.zone).toBeNull();
+  expect(session.armedThrow).toBeNull();
+  expect(session.slice.grenade).toEqual(armed);
+  expect(session.slice.kinds).toHaveLength(10);
+
+  // Whatever comes after it changes nothing about it.
+  session.turn(4500, -1500);
+  plan(20, FORWARD);
+  expect(session.slice.grenade).toEqual(armed);
+  const frames = framesOf(session.plan);
+  const index = frames.findIndex(({ power }) => power > 0);
+  expect(frames[index].power).toBe(70);
+  const ticksBefore = frames.slice(0, index).filter((f) => !isInstant(f));
+  expect(ticksBefore).toHaveLength(10);
+  sim.validatePlan(start, USER, session.plan);
 
   session.commit();
-  const { trace } = resolve(start, committed[0]);
+  const { trace, state } = resolve(start, committed[0]);
   const thrown = decodeTrace(trace).map(({ grenades }) => grenades[0]?.pos);
-  expect(thrown).toEqual(grenade?.path.slice(0, 60));
+  expect(thrown.slice(0, 10)).toEqual(Array(10).fill(undefined));
+  expect(thrown.slice(10)).toEqual(armed?.path.slice(0, 50));
+  expect(decodeState(state).grenades[0]).toMatchObject({ fuse: 40, wait: 2 });
 });
 
-test("a thrown grenade is live, goes off, and is back after its cooldown", () => {
+test("a throw and a zone share a slice", () => {
+  session.turn(0, -1000);
+  expect(session.place()).toBeNull();
+  session.toggleThrow();
+  // The wheel and the click are for the throw now.
+  session.adjust(1);
+  expect(session.zone?.radius).toBe(0.5);
+  expect(session.place()).toBeNull();
+  expect(session.slice.reserved).toBe(0);
+  // And for the zone again.
+  session.adjust(4);
+  expect(session.zone?.radius).toBe(1.5);
+  expect(session.slice.reserved).toBe(sim.zoneReservedTicks(1.5));
+  expect(session.slice.grenade?.power).toBe(80);
+  sim.validatePlan(start, USER, session.plan);
+
+  session.removeAction();
+  expect(session.slice.grenade).toBeNull();
+  expect(session.zone).not.toBeNull();
+  session.removeAction();
+  expect(session.zone).toBeNull();
+});
+
+test("a throw that is taken back leaves the turns and the time", () => {
+  session.turn(3000, 0);
+  plan(5, FORWARD);
+  plan(1, IDLE);
+  session.turn(2000, 0);
+  throwNow();
+  session.turn(-500, 0);
+  const { yaw } = session.pose;
+  session.toggleThrow();
+  expect(session.slice.grenade).toBeNull();
+  expect(session.pose.yaw).toBe(yaw);
+  expect(framesOf(session.plan)).toEqual([
+    { ...IDLE_FRAME, yaw: 3000 },
+    ...Array(5).fill({ ...IDLE_FRAME, forward: 1 }),
+    { ...IDLE_FRAME, yaw: 1500 },
+  ]);
+
+  // One without a turn leaves nothing at all.
+  session.rewind();
+  throwNow();
+  session.removeAction();
+  expect(framesOf(session.plan)).toEqual([]);
+
+  // However often, the plan does not grow.
+  for (let i = 0; i < 100; i++) {
+    session.turn(100, 0);
+    throwNow();
+    session.toggleThrow();
+  }
+  expect(framesOf(session.plan)).toEqual([{ ...IDLE_FRAME, yaw: 10_000 }]);
+  throwNow();
+  session.rewind();
+  expect(session.slice.grenade).toBeNull();
+});
+
+test("a throw on the run does not turn faster than the walk", () => {
+  plan(5, FORWARD);
+  session.turn(9000, 0);
+  throwNow();
+  plan(1, FORWARD);
+  // The throw took all that this tick can turn.
+  expect(session.slice.path.at(-1)?.yaw).toBe(600);
+  plan(1, FORWARD);
+  expect(session.slice.path.at(-1)?.yaw).toBe(1200);
+  const { path, grenade } = session.slice;
+  session.commit();
+  const { trace, state } = resolve(start, committed[0]);
+  expect(decodeTrace(trace)[5].grenades[0].pos).toEqual(grenade?.path[0]);
+  session.play(trace, state);
+  expect(session.slice.path.slice(0, path.length)).toEqual(path);
+});
+
+test("a throw in the air goes where the view was", () => {
+  plan(3, { ...IDLE, jump: true });
+  session.turn(-300, 400);
+  throwNow();
+  const { grenade } = session.slice;
+  session.turn(2000, 0);
+  plan(4, IDLE);
+  const { path } = session.slice;
+  session.commit();
+  const { trace, state } = resolve(start, committed[0]);
+  expect(decodeTrace(trace)[3].grenades[0].pos).toEqual(grenade?.path[0]);
+  session.play(trace, state);
+  expect(session.slice.path.slice(0, path.length)).toEqual(path);
+});
+
+test("a throw needs a tick to come", () => {
+  session.toggleThrow();
+  plan(60, FORWARD);
+  expect(session.armedThrow).toBeNull();
+  expect(session.place()).toBe("no_throw_budget");
+  session.toggleThrow();
+  expect(session.toggleThrow()).toBe("no_throw_budget");
+});
+
+test("a throw that is not made is not in the committed plan", () => {
+  session.toggleThrow();
+  session.commit();
+  expect(committed[0]).toEqual(encodePlan([]));
+  expect(session.armedThrow).toBeNull();
+  session.isLocked = false;
+  expect(session.armedPower).toBeNull();
+});
+
+test("a grenade is back in the third slice after that of the throw", () => {
   expect(session.grenadeWait).toBe(0);
-  armThrow();
+  throwNow();
   const path = session.slice.grenade?.path ?? [];
   let state = playOut(start);
-  expect(session.grenades).toEqual([{ owner: USER, pos: path[59], fuse: 30 }]);
-  // The rest of the fuse and 240 ticks of cooldown are 4.5 slices.
-  expect(session.grenadeWait).toBe(5);
+  expect(session.grenades).toEqual([
+    { owner: USER, pos: path[59], fuse: 30, wait: 2 },
+  ]);
+  expect(session.grenadeWait).toBe(2);
   expect(session.toggleThrow()).toBe("no_grenade");
-  expect(session.slice).toMatchObject({ grenade: null, reserved: 0 });
-
-  for (let wait = 4; wait >= 0; wait--) {
-    state = playOut(state);
-    expect(session.grenades).toEqual([]);
-    expect(session.grenadeWait).toBe(wait);
-  }
+  state = playOut(state);
+  expect(session.grenades).toEqual([]);
+  expect(session.grenadeWait).toBe(1);
+  expect(session.toggleThrow()).toBe("no_grenade");
+  playOut(state);
+  expect(session.grenadeWait).toBe(0);
   expect(session.toggleThrow()).toBeNull();
 });
 
 test("a blast shows up in the playback", () => {
-  armThrow();
+  throwNow();
   const path = session.slice.grenade?.path ?? [];
   const state = playOut(start);
   session.commit();
@@ -274,108 +500,30 @@ test("a blast shows up in the playback", () => {
   });
 });
 
-/** Looks at the wall to the left, 15 m from the eye at 1.6 m, and throws. */
-function throwAtWall() {
-  session.turn(9000, 0);
-  plan(15, IDLE);
-}
-
-test("a click moves the throw, and never makes it a zone", () => {
-  armThrow();
-  const near = session.slice.grenade;
-  session.turn(500, 500);
-  expect(session.place()).toBeNull();
-  const far = session.slice.grenade;
-  expect(session.zone).toBeNull();
-  expect(session.slice.reserved).toBe(sim.grenadeReservedTicks());
-  expect(far?.distance).toBeGreaterThan((near?.distance ?? 0) + 1);
-  expect(far?.path).not.toEqual(near?.path);
-
-  // Nothing but the sky there, so the throw stays as it is.
-  session.turn(0, 6000);
-  plan(20, IDLE);
-  expect(session.place()).toBe("no_target");
-  expect(session.slice.grenade).toEqual(far);
-});
-
-test("a throw is aimed from the start, also when a walk is planned", () => {
-  session.turn(0, -1000);
-  plan(2, IDLE);
-  session.toggleThrow();
-  const { grenade } = session.slice;
-  plan(20, FORWARD);
-  expect(session.place()).toBeNull();
-  expect(session.slice.grenade).toEqual(grenade);
-});
-
-test("the wheel moves a throw in steps on its line and at its height", () => {
-  const { x, z } = session.pose;
-  throwAtWall();
-  session.turn(700, -400);
-  expect(session.toggleThrow()).toBeNull();
-  const before = session.slice.grenade;
-  if (!before) throw new Error("no throw");
-  const heading = Math.atan2(before.target.x - x, before.target.z - z);
-  expect(before.distance).toBeCloseTo(
-    Math.hypot(before.target.x - x, before.target.z - z),
-  );
-
-  for (const [steps, moved] of [
-    [1, 0.5],
-    [-5, -2],
-    [3, -0.5],
-  ]) {
-    expect(session.adjust(steps)).toBeNull();
-    const after = session.slice.grenade;
-    if (!after) throw new Error("no throw");
-    expect(after.distance).toBeCloseTo(before.distance + moved);
-    expect(after.target.y).toBe(before.target.y);
-    expect(Math.atan2(after.target.x - x, after.target.z - z)).toBeCloseTo(
-      heading,
-    );
-    expect(after.path).toEqual(sim.grenadePath(start, USER, after.target));
-    expect(session.zone).toBeNull();
-  }
-});
-
-test("the wheel brings a throw no closer than a metre", () => {
-  armThrow();
-  session.adjust(-100);
-  expect(session.slice.grenade?.distance).toBeCloseTo(1);
-  session.adjust(1);
-  expect(session.slice.grenade?.distance).toBeCloseTo(1.5);
-
-  // A click can. The wheel leaves that alone until it goes the other way.
-  session.turn(0, -7000);
-  plan(20, IDLE);
-  session.place();
-  const close = session.slice.grenade?.distance ?? 1;
-  expect(close).toBeLessThan(0.5);
-  session.adjust(-1);
-  expect(session.slice.grenade?.distance).toBeCloseTo(close);
-  session.adjust(1);
-  expect(session.slice.grenade?.distance).toBeCloseTo(close + 0.5);
-});
-
-test("a throw that is moved is the one that is committed", () => {
-  armThrow();
-  session.adjust(3);
-  const { grenade } = session.slice;
-  session.commit();
-  const { trace } = resolve(start, committed[0]);
-  const thrown = decodeTrace(trace).map(({ grenades }) => grenades[0]?.pos);
-  expect(thrown).toEqual(grenade?.path.slice(0, 60));
-});
-
 test("the time left idle is a burst in the next slice", () => {
-  expect(session.slice.burst).toEqual({ left: 0, turnCap: 600, banks: 60 });
+  expect(session.slice.burst).toEqual({
+    left: 0,
+    turnCap: 600,
+    standingTurnCap: null,
+    banks: 60,
+  });
   plan(10, FORWARD);
   plan(5, WAIT);
-  expect(session.slice.burst).toEqual({ left: 0, turnCap: 600, banks: 50 });
+  expect(session.slice.burst).toEqual({
+    left: 0,
+    turnCap: 600,
+    standingTurnCap: null,
+    banks: 50,
+  });
   expect(session.slice.bursts).toEqual(Array(15).fill(false));
 
   playOut(start);
-  expect(session.slice.burst).toEqual({ left: 50, turnCap: 900, banks: 60 });
+  expect(session.slice.burst).toEqual({
+    left: 50,
+    turnCap: 900,
+    standingTurnCap: null,
+    banks: 60,
+  });
   const { z } = session.pose;
   plan(4, WAIT);
   plan(56, FORWARD);
@@ -384,7 +532,12 @@ test("the time left idle is a burst in the next slice", () => {
     ...Array(50).fill(true),
     ...Array(6).fill(false),
   ]);
-  expect(session.slice.burst).toEqual({ left: 0, turnCap: 600, banks: 4 });
+  expect(session.slice.burst).toEqual({
+    left: 0,
+    turnCap: 600,
+    standingTurnCap: null,
+    banks: 4,
+  });
   // 7 m/s, and half of that more in the burst.
   const walked = (7 * (6 + 50 * 1.5)) / 60;
   expect(Math.abs((session.slice.path.at(-1)?.z ?? z) - z)).toBeCloseTo(
@@ -393,47 +546,44 @@ test("the time left idle is a burst in the next slice", () => {
   );
 });
 
-test("what a zone or a throw reserves is not banked", () => {
+test("what a zone reserves is not banked, and a throw reserves nothing", () => {
   session.turn(0, -1000);
   session.place();
   session.adjust(7);
   const { reserved } = session.slice;
   expect(reserved).toBeGreaterThan(0);
   expect(session.slice.burst.banks).toBe(60 - reserved);
-  session.toggleThrow();
-  expect(session.slice.burst.banks).toBe(60 - sim.grenadeReservedTicks());
-  session.removeAction();
-  expect(session.slice.burst.banks).toBe(60);
+  throwNow();
+  expect(session.slice.burst.banks).toBe(60 - reserved);
 });
 
-test("a flick turns faster while the burst lasts", () => {
-  plan(1, WAIT);
+test("a flick on the run turns faster while the burst lasts", () => {
   plan(54, FORWARD);
   const next = playOut(start);
   expect(session.slice.burst.left).toBe(6);
-  const { yaw } = session.pose;
+  plan(1, FORWARD);
   session.turn(9000, 0);
-  plan(30, IDLE);
-  // 6 ticks of 9 degrees and 6 of 6.
-  expect(session.slice.kinds).toEqual(Array(12).fill("turning"));
-  const yaws = session.slice.path.map((pose) => pose.yaw - yaw);
-  expect(yaws.slice(5, 8)).toEqual([4500, 5400, 6000]);
+  plan(9, FORWARD);
+  // 5 ticks of 9 degrees, then 6 each.
+  const yaws = session.slice.path.map(({ yaw }) => yaw);
+  expect(yaws.slice(5, 9)).toEqual([3600, 4500, 5100, 5700]);
   sim.validatePlan(next, USER, session.plan);
   session.rewind();
   expect(session.slice).toMatchObject({ bursts: [], burst: { left: 6 } });
 });
 
 test("the view turns on smoothly as a burst ends", () => {
-  plan(58, FORWARD);
+  plan(57, FORWARD);
   playOut(start);
-  expect(session.slice.burst.left).toBe(2);
-  session.turn(9000, 0);
+  expect(session.slice.burst.left).toBe(3);
+  plan(1, FORWARD);
+  session.turn(20_000, 0);
   // From here on, the view follows without a pause.
-  plan(1, IDLE);
+  plan(1, FORWARD);
   let last = session.pose.yaw;
   expect(last).toBe(900);
   for (let i = 0; i < 4 * 6; i++) {
-    session.update(0.25 / TICK_RATE, () => IDLE);
+    session.update(0.25 / TICK_RATE, () => FORWARD);
     const { yaw } = session.pose;
     // A quarter of a tick, at a speed between that of a burst and the usual.
     expect(yaw - last).toBeGreaterThan(140);

@@ -15,6 +15,7 @@ import {
 } from "three";
 import type { Vec3 } from "../wire";
 import { Billboard } from "./billboard";
+import { gunModel } from "./gun";
 import type { Body } from "./playback";
 import { tintOf } from "./tint";
 
@@ -24,6 +25,9 @@ const ARROW_COLOR = 0x10151c;
 // As in the legend of the timeline.
 const BURST_COLOR = 0x25e6ff;
 const HALO_WIDTH = 0.2;
+// Metres from the eye down to the gun, and share of the radius to its side.
+const GUN_DROP = 0.3;
+const GUN_SIDE = 1.1;
 // The arrow of a moving player reaches to where it would be this much later.
 const ARROW_SECONDS = 0.3;
 const MIN_ARROW_SPEED = 0.2;
@@ -41,12 +45,13 @@ export interface BodyOptions {
 }
 
 /**
- * Another player: a tinted capsule with a visor, a name and a health bar. A halo
+ * Another player: a tinted capsule with a visor, a gun, a name and a health bar. A halo
  * shows when it moves in a burst.
  */
 export class BodyModel {
   readonly group = new Group();
   readonly #turning = new Group();
+  readonly #gun = gunModel();
   readonly #halo: Mesh;
   readonly #label: Label;
   readonly #arrow: Arrow;
@@ -72,7 +77,10 @@ export class BodyModel {
       new MeshBasicMaterial({ color: tint }),
     );
     pointer.position.set(0, 0.04, -1.7 * radius);
-    this.#turning.add(capsule, visor, pointer);
+    this.#gun.position.set(GUN_SIDE * radius, eyeHeight - GUN_DROP, -radius);
+    // To be made out from far away.
+    this.#gun.scale.setScalar(1.6);
+    this.#turning.add(capsule, visor, pointer, this.#gun);
 
     // Only its far side is drawn, so that it surrounds the body.
     this.#halo = new Mesh(
@@ -103,6 +111,7 @@ export class BodyModel {
     const { pose, health, isBurst = false } = body;
     this.group.position.set(pose.x, pose.y, pose.z);
     this.#turning.rotation.y = pose.yaw * RADIANS_PER_CENTIDEGREE;
+    this.#gun.rotation.x = pose.pitch * RADIANS_PER_CENTIDEGREE;
     this.#halo.visible = isBurst;
     this.#label.update(health);
     this.#arrow.update(velocity);

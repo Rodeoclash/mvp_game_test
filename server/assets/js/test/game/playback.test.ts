@@ -6,6 +6,7 @@ import {
   grenadesAt,
   interpolate,
   poseAt,
+  shotAge,
   tracersAt,
 } from "../../src/game/playback";
 import { feedLines } from "../../src/sandbox/dummies";
@@ -182,4 +183,19 @@ test("the last tick shows how fast the living were moving", () => {
     { x: 5, y: 0, z: -5 },
     { x: 0, y: 0, z: 0 },
   ]);
+});
+
+test("the age of the latest shot of a player", () => {
+  const shot = (owner: number): TraceEvent => ({
+    kind: "shot",
+    bullet: 1,
+    owner,
+    point: at(0),
+    direction: at(1),
+  });
+  const ticks = [tick([], [shot(0)]), tick([], [shot(0), shot(1)]), tick([])];
+  expect(shotAge(eventsUntil(ticks, 0.5), 0)).toBeNull();
+  expect(shotAge(eventsUntil(ticks, 1.5), 0)).toBe(0.5);
+  expect(shotAge(eventsUntil(ticks, 2.5), 0)).toBe(0.5);
+  expect(shotAge(eventsUntil(ticks, 1.5), 1)).toBeNull();
 });

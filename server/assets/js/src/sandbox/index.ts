@@ -125,6 +125,7 @@ async function start(root: HTMLElement): Promise<void> {
     mouseSensitivity: () =>
       game.tuning.presentation.mouse_sensitivity_cdeg_per_px,
     onEnter: () => game.session.commit(),
+    onHelp: () => hud.toggleHelp(),
     onRefusal: (refusal) => hud.refuse(refusal),
   });
 

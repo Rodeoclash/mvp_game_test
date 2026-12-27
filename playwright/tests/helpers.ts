@@ -105,17 +105,19 @@ export async function tapFor(
 
 /**
  * Turns the wheel until the element `readout` says `text`: up is away from the
- * user, for a larger zone or a farther throw.
+ * user, for a larger zone or a stronger throw.
  */
 export async function wheelTo(
   page: Page,
   readout: string,
-  text: string,
+  text: string | RegExp,
   direction: "up" | "down",
 ): Promise<void> {
   const element = page.getByTestId(readout);
   await expect(async () => {
-    if ((await element.textContent()) !== text) {
+    const shown = (await element.textContent()) ?? "";
+    const isDone = typeof text === "string" ? shown === text : text.test(shown);
+    if (!isDone) {
       await page.mouse.wheel(0, direction === "up" ? -100 : 100);
       await waitForFrames(page, 2);
     }
@@ -143,13 +145,88 @@ export async function placeZone(page: Page): Promise<void> {
   await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
-/** Arms a throw at the floor `degrees` below the horizon, ahead of the user. */
+/** Arms a throw along the view, after turning it up by `degrees`. */
 export async function armThrow(page: Page, degrees: number): Promise<void> {
-  await look(page, 0, degrees);
-  // The view reaches further down only as the turn is spent.
-  await waitForFrames(page, 10);
+  await look(page, 0, -degrees);
   await page.keyboard.press("g");
   await expect(page.getByTestId("grenade-status")).toHaveText("armed");
+}
+
+/** Makes the throw that is armed at this point of the plan. */
+export async function makeThrow(page: Page): Promise<void> {
+  await fakeLock(page);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.getByTestId("grenade-status")).toHaveText("set");
+}
+
+export interface Arc {
+  start: number[];
+  end: number[];
+  points: number;
+}
+
+/** The arc of a throw as it is drawn right now. Has no points if there is none. */
+export async function drawnArc(page: Page): Promise<Arc> {
+  await waitForFrames(page, 3);
+  return page.getByTestId("view").evaluate((canvas: HTMLElement) => {
+    const { arcStart = "", arcEnd = "", arcPoints } = canvas.dataset;
+    const point = (text: string) =>
+      text === "" ? [] : text.split(" ").map(Number);
+    return {
+      start: point(arcStart),
+      end: point(arcEnd),
+      points: Number(arcPoints),
+    };
+  });
+}
+
+/** Metres between two places. */
+export function between(a: number[], b: number[]): number {
+  return Math.hypot(...a.map((value, axis) => value - b[axis]));
+}
+
+/** Every part of the HUD that has a place of its own on the screen. */
+const PANELS = [
+  "hud-info",
+  "hud-status",
+  "hud-combat",
+  "hud-health",
+  "hud-budget",
+  "hud-loadout",
+  "help",
+];
+
+/** Checks that no part of the HUD covers another or leaves the screen. */
+export async function expectNoOverlaps(page: Page): Promise<void> {
+  const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+  const boxes = [];
+  for (const id of PANELS) {
+    const panel = page.getByTestId(id);
+    // The keys are hidden most of the time.
+    if (!(await panel.isVisible())) continue;
+    const box = await panel.boundingBox();
+    if (box) boxes.push({ id, ...box });
+  }
+  expect(boxes.length).toBeGreaterThanOrEqual(PANELS.length - 1);
+  const problems: string[] = [];
+  for (const [i, a] of boxes.entries()) {
+    const isInside =
+      a.x >= 0 &&
+      a.y >= 0 &&
+      a.x + a.width <= width &&
+      a.y + a.height <= height;
+    if (!isInside) problems.push(`${a.id} leaves the screen`);
+    for (const b of boxes.slice(i + 1)) {
+      const isApart =
+        a.x + a.width <= b.x ||
+        b.x + b.width <= a.x ||
+        a.y + a.height <= b.y ||
+        b.y + b.height <= a.y;
+      if (!isApart) problems.push(`${a.id} covers ${b.id}`);
+    }
+  }
+  expect(problems).toEqual([]);
 }
 
 export async function waitForFrames(page: Page, count: number): Promise<void> {

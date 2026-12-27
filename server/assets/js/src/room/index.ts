@@ -194,6 +194,7 @@ function runMatches(
     isPaused: () => !driver.match,
     mouseSensitivity: () => presentation.mouse_sensitivity_cdeg_per_px,
     onEnter: () => driver.toggleReady(),
+    onHelp: () => hud.toggleHelp(),
     onRefusal: (refusal) => hud.refuse(refusal),
   });
   listenForScores(driver, roomHud);

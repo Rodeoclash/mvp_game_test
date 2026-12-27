@@ -9,6 +9,7 @@ import {
   DynamicDrawUsage,
   type Group,
   HemisphereLight,
+  type Light,
   Line,
   LineBasicMaterial,
   MathUtils,
@@ -30,7 +31,9 @@ import type { Pose, Vec3 } from "../wire";
 import { BodyModel, type BodyOptions } from "./bodies";
 import { Effects } from "./effects";
 import { type GrenadeOptions, Grenades } from "./grenades";
+import { HeldGun } from "./gun";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
+import { shotAge } from "./playback";
 import type { Session } from "./session";
 import { ZoneCone } from "./zone";
 
@@ -39,6 +42,9 @@ const PATH_COLOR = 0xff4fa3;
 const START_COLOR = 0x18c7ff;
 // Height of the path and the marker over the ground, to keep them visible.
 const PATH_LIFT = 0.04;
+// Where the muzzle is for the camera. Bullets of the user come from there, see
+// `effects.ts`.
+const MUZZLE = [0.32, -0.2, -0.9] as const;
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 
 export interface ViewOptions extends BodyOptions, GrenadeOptions {
@@ -57,7 +63,12 @@ export class View {
   readonly #renderer: WebGLRenderer;
   readonly #grid: Texture;
   readonly #scene = new Scene();
+  readonly #canvas: HTMLCanvasElement;
   readonly #camera = new PerspectiveCamera(60, 1, 0.05, 1000);
+  // Drawn over the rest, so that the gun is never inside of a wall.
+  readonly #handScene = new Scene();
+  readonly #handCamera = new PerspectiveCamera(60, 1, 0.05, 10);
+  readonly #gun = new HeldGun(...MUZZLE);
   readonly #path = new PathLine();
   readonly #marker = startMarker();
   readonly #zone = new ZoneCone();
@@ -72,15 +83,15 @@ export class View {
   #solids: Mesh[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
+    this.#canvas = canvas;
     this.#renderer = new WebGLRenderer({ canvas, antialias: true });
+    this.#renderer.autoClear = false;
     this.#grid = gridTexture(this.#renderer.capabilities.getMaxAnisotropy());
     this.#camera.rotation.order = "YXZ";
     this.#scene.background = new Color(SKY_COLOR);
-    const sun = new DirectionalLight(0xffffff, 1.6);
-    sun.position.set(0.5, 1, 0.3);
+    this.#handScene.add(...lights(), this.#gun.group);
     this.#scene.add(
-      new HemisphereLight(0xffffff, 0x8b8f99, 2),
-      sun,
+      ...lights(),
       this.#path.line,
       this.#path.dots,
       this.#marker,
@@ -135,7 +146,9 @@ export class View {
     }
     this.#zone.update(this.#camera.position, zone);
     this.#effects.update(this.#camera, user, tracers, events, planning);
-    this.#grenades.update(this.#camera.position, session);
+    this.#grenades.update(this.#camera, session);
+    this.#gun.group.visible = bodies[user]?.alive ?? false;
+    this.#gun.update(planning ? null : shotAge(events, user));
     this.#path.visible = planning;
     this.#marker.visible = planning;
     if (planning) {
@@ -143,7 +156,29 @@ export class View {
       this.#path.update(path);
       this.#marker.position.set(path[0].x, path[0].y + PATH_LIFT, path[0].z);
     }
+    this.#renderer.clear();
     this.#renderer.render(this.#scene, this.#camera);
+    this.#renderer.clearDepth();
+    this.#renderer.render(this.#handScene, this.#handCamera);
+    this.#describe();
+  }
+
+  /** Says on the canvas what can only be seen there, for tests. */
+  #describe(): void {
+    const { arc } = this.#grenades;
+    const text = ({ x, y, z }: Vec3) =>
+      [x, y, z].map((value) => value.toFixed(3)).join(" ");
+    const facts = {
+      arcStart: arc ? text(arc.start) : "",
+      arcEnd: arc ? text(arc.end) : "",
+      arcPoints: String(arc?.points ?? 0),
+      firing: String(this.#gun.isFlashing),
+    };
+    for (const [key, value] of Object.entries(facts)) {
+      if (this.#canvas.dataset[key] !== value) {
+        this.#canvas.dataset[key] = value;
+      }
+    }
   }
 
   /** The height of the level under `point`, or of itself if there is none. */
@@ -157,13 +192,21 @@ export class View {
     const { innerWidth, innerHeight, devicePixelRatio } = window;
     const aspect = innerWidth / innerHeight;
     const halfWidth = Math.tan(MathUtils.degToRad(this.#options.fov / 2));
-    this.#camera.aspect = aspect;
-    // Three.js wants the vertical field of view.
-    this.#camera.fov = MathUtils.radToDeg(2 * Math.atan(halfWidth / aspect));
-    this.#camera.updateProjectionMatrix();
+    for (const camera of [this.#camera, this.#handCamera]) {
+      camera.aspect = aspect;
+      // Three.js wants the vertical field of view.
+      camera.fov = MathUtils.radToDeg(2 * Math.atan(halfWidth / aspect));
+      camera.updateProjectionMatrix();
+    }
     this.#renderer.setPixelRatio(devicePixelRatio);
     this.#renderer.setSize(innerWidth, innerHeight, false);
   }
+}
+
+function lights(): Light[] {
+  const sun = new DirectionalLight(0xffffff, 1.6);
+  sun.position.set(0.5, 1, 0.3);
+  return [new HemisphereLight(0xffffff, 0x8b8f99, 2), sun];
 }
 
 /** The ghost's path: a line with a dot per tick, so spacing shows speed. */

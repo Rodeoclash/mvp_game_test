@@ -2,16 +2,14 @@
 // together.
 
 const PLAN_HEADER_BYTES = 3;
-const NO_ACTION = 0;
-const WATCH = 1;
-const THROW = 2;
-const FRAME_BYTES = 7;
+const ZONE_VALUES = 4;
+const FRAME_BYTES = 8;
 const JUMP_FLAG = 1;
 
 const STATE_HEADER_BYTES = 24;
 const STATE_PLAYER_BYTES = 37;
 const STATE_BULLET_BYTES = 29;
-const STATE_GRENADE_BYTES = 42;
+const STATE_GRENADE_BYTES = 43;
 
 const TRACE_HEADER_BYTES = 3;
 const TRACE_PLAYER_BYTES = 25;
@@ -32,13 +30,19 @@ const IMPACT = 3;
 const BLAST = 4;
 const BLAST_HIT = 5;
 
+/** The highest power of a throw, in percent. */
+export const MAX_POWER = 100;
+
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
 
 /** The furthest up or down that a state can look, in centidegrees. */
 export const MAX_PITCH = 8900;
 
-/** One player's input for one tick. Turns are in centidegrees. */
+/**
+ * One step of a player's plan. Turns are in centidegrees. It takes a tick, unless
+ * it is instant.
+ */
 export interface Frame {
   forward: number;
   strafe: number;
@@ -47,7 +51,22 @@ export interface Frame {
   yaw: number;
   /** Positive looks up. */
   pitch: number;
+  /**
+   * Percent of the highest speed at which it throws a grenade along the view that
+   * it leaves, or 0 for no throw.
+   */
+  power: number;
 }
+
+/** A frame that waits for a tick. */
+export const IDLE_FRAME: Readonly<Frame> = {
+  forward: 0,
+  strafe: 0,
+  jump: false,
+  yaw: 0,
+  pitch: 0,
+  power: 0,
+};
 
 /** Where a player stands (feet) and looks, in metres and centidegrees. */
 export interface Pose extends Vec3 {
@@ -74,14 +93,6 @@ export interface Zone {
   anchor: Vec3;
   radius: number;
 }
-
-/** A grenade thrown towards a place as the slice begins. */
-export interface Throw {
-  target: Vec3;
-}
-
-/** What a plan does besides moving. */
-export type Action = Zone | Throw;
 
 export interface Player {
   pose: Pose;
@@ -121,9 +132,10 @@ export interface State {
   bullets: (Bullet & { vel: Vec3 })[];
   /**
    * Includes those that have gone off, whose fuse is not positive. Only a player
-   * who owns none can throw one.
+   * who owns none can throw one. `wait` is how many slices have to end before
+   * its owner can.
    */
-  grenades: Grenade[];
+  grenades: (Grenade & { wait: number })[];
 }
 
 export interface TracePlayer {
@@ -158,37 +170,37 @@ export interface Tick {
 
 export function encodePlan(
   frames: readonly Frame[],
-  action: Action | null = null,
+  zone: Zone | null = null,
 ): Uint8Array {
-  const [kind, values] = actionValues(action);
-  const framesStart = PLAN_HEADER_BYTES + 4 * values.length;
+  const framesStart = PLAN_HEADER_BYTES + (zone ? 4 * ZONE_VALUES : 0);
   const bytes = new Uint8Array(framesStart + FRAME_BYTES * frames.length);
   const view = dataView(bytes);
   view.setUint16(0, frames.length, true);
-  view.setUint8(2, kind);
-  for (const [i, value] of values.entries()) {
-    view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
+  if (zone) {
+    const { anchor, radius } = zone;
+    view.setUint8(2, 1);
+    for (const [i, value] of [anchor.x, anchor.y, anchor.z, radius].entries()) {
+      view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
+    }
   }
   let offset = framesStart;
   for (const frame of frames) {
     view.setInt8(offset, frame.forward);
     view.setInt8(offset + 1, frame.strafe);
     view.setUint8(offset + 2, frame.jump ? JUMP_FLAG : 0);
-    view.setInt16(offset + 3, frame.yaw, true);
-    view.setInt16(offset + 5, frame.pitch, true);
+    view.setUint8(offset + 3, frame.power);
+    view.setInt16(offset + 4, frame.yaw, true);
+    view.setInt16(offset + 6, frame.pitch, true);
     offset += FRAME_BYTES;
   }
   return bytes;
 }
 
-function actionValues(action: Action | null): [number, number[]] {
-  if (!action) return [NO_ACTION, []];
-  if ("target" in action) {
-    const { x, y, z } = action.target;
-    return [THROW, [x, y, z]];
-  }
-  const { anchor, radius } = action;
-  return [WATCH, [anchor.x, anchor.y, anchor.z, radius]];
+/** Whether a frame takes no tick, as it only turns or throws. */
+export function isInstant(frame: Frame): boolean {
+  const { forward, strafe, jump, yaw, pitch, power } = frame;
+  const isMove = forward !== 0 || strafe !== 0 || jump;
+  return !isMove && (yaw !== 0 || pitch !== 0 || power !== 0);
 }
 
 export function decodeState(state: Uint8Array): State {
@@ -229,6 +241,8 @@ export function decodeState(state: Uint8Array): State {
         pos: readVec3(view, offset + 1),
         // The velocity and the spin sit in between.
         fuse: view.getInt32(offset + 37, true),
+        // Whether it is at rest sits in between.
+        wait: view.getUint8(offset + 42),
       };
     }),
   };

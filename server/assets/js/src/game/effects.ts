@@ -15,8 +15,7 @@ const TRACER_LENGTH = 1.5;
 // Bullets leave from the eye, where the user would look along them. Those of
 // the user are drawn from beside the camera, and join their true path here.
 const JOIN_DISTANCE = 10;
-const MUZZLE = new Vector3(0.22, -0.2, 0);
-const FLASH_POSITION = new Vector3(0.3, -0.27, -0.9);
+const MUZZLE = new Vector3(0.32, -0.2, 0);
 // Smallest sizes on screen: metres for each metre of distance.
 const MIN_TRACER_WIDTH = 0.005;
 const IMPACT_SIZE = 0.006;
@@ -77,13 +76,8 @@ export class Effects {
     for (const { event, age } of planning ? [] : events) {
       if (event.kind === "shot") {
         if (age >= FLASH_TICKS) continue;
-        const flash = this.#flashes.next();
-        if (event.owner === player) {
-          flash.position.copy(FLASH_POSITION);
-          camera.localToWorld(flash.position);
-        } else {
-          place(flash, event.point);
-        }
+        // That of the user is part of the gun.
+        if (event.owner !== player) place(this.#flashes.next(), event.point);
       } else if (event.kind === "impact") {
         const mark = place(this.#impacts.next(), event.point);
         const distance = mark.position.distanceTo(camera.position);

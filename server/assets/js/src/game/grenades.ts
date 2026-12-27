@@ -1,4 +1,5 @@
 import {
+  type Camera,
   CircleGeometry,
   DoubleSide,
   Group,
@@ -8,9 +9,8 @@ import {
   type Vector3,
 } from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
-import { LineGeometry } from "three/addons/lines/LineGeometry.js";
-import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { Vec3 } from "../wire";
+import { type DrawnArc, ThrowArc } from "./arc";
 import { Billboard } from "./billboard";
 import { circleGeometry, overlayMaterial } from "./lines";
 import type { PastEvent } from "./playback";
@@ -39,16 +39,13 @@ export interface GrenadeOptions {
   tickRate: number;
 }
 
-/** Live grenades, the throw that is armed, and blasts. */
+/** Live grenades, the throw that is armed or planned, and blasts. */
 export class Grenades {
   readonly group = new Group();
   readonly #groundBelow: (point: Vec3) => number;
   readonly #live: Marker[] = [];
   readonly #armed = new Marker(ARMED_COLOR);
-  readonly #arc = new Line2(
-    new LineGeometry(),
-    new LineMaterial({ color: ARMED_COLOR, linewidth: 4 }),
-  );
+  readonly #arc = new ThrowArc(ARMED_COLOR);
   readonly #blasts = new Pool(
     this.group,
     new IcosahedronGeometry(1, 4),
@@ -67,21 +64,25 @@ export class Grenades {
     new MeshBasicMaterial({ color: FIREBALL_COLOR }),
   );
   #options: GrenadeOptions = { grenadeRadius: 0, tickRate: 1 };
-  #drawnPath: readonly Vec3[] | null = null;
 
   /** `groundBelow` tells the height of the level under a point. */
   constructor(groundBelow: (point: Vec3) => number) {
     this.#groundBelow = groundBelow;
-    // The bounds do not follow the line.
-    this.#arc.frustumCulled = false;
-    this.group.add(this.#arc, this.#armed.group);
+    this.group.add(this.#arc.group, this.#armed.group);
   }
 
   load(options: GrenadeOptions): void {
     this.#options = options;
   }
 
-  update(eye: Vector3, session: Session): void {
+  /** The arc of the throw that is on screen, if there is one. */
+  get arc(): DrawnArc | null {
+    return this.#arc.drawn;
+  }
+
+  /** `camera` is at the eye of the user. */
+  update(camera: Camera, session: Session): void {
+    const eye = camera.position;
     const isPlanning = session.phase === "planning";
     const { grenadeRadius: radius, tickRate } = this.#options;
     const { grenades } = session;
@@ -93,7 +94,8 @@ export class Grenades {
     for (const marker of this.#live.slice(grenades.length)) {
       marker.group.visible = false;
     }
-    this.#updateThrow(eye, isPlanning ? session.slice.grenade?.path : null);
+    const thrown = session.armedThrow ?? session.slice.grenade;
+    this.#updateThrow(camera, isPlanning && thrown ? thrown.path : null);
     this.#updateBlasts(isPlanning ? [] : session.events);
   }
 
@@ -103,19 +105,14 @@ export class Grenades {
     return marker;
   }
 
-  #updateThrow(eye: Vector3, path: readonly Vec3[] | null | undefined): void {
+  #updateThrow(camera: Camera, path: readonly Vec3[] | null): void {
+    this.#arc.update(camera, path);
     const end = path?.at(-1);
-    this.#arc.visible = end !== undefined;
     this.#armed.group.visible = end !== undefined;
-    if (!path || !end) return;
+    if (!end) return;
     const { grenadeRadius } = this.#options;
-    this.#armed.show(eye, end, this.#groundBelow(end), grenadeRadius);
-    if (path === this.#drawnPath) return;
-    this.#drawnPath = path;
-    this.#arc.geometry.dispose();
-    this.#arc.geometry = new LineGeometry().setPositions(
-      path.flatMap(({ x, y, z }) => [x, y, z]),
-    );
+    const ground = this.#groundBelow(end);
+    this.#armed.show(camera.position, end, ground, grenadeRadius);
   }
 
   #updateBlasts(events: readonly PastEvent[]): void {

@@ -17,7 +17,7 @@ const ERROR_NAMES: Record<number, string> = {
   11: "bad_player_index",
   12: "plan_bad_zone",
   13: "plan_over_budget",
-  14: "plan_bad_target",
+  14: "plan_bad_throw",
   15: "bad_bot_style",
 };
 
@@ -36,6 +36,7 @@ export type BotStyle = (typeof BOT_STYLES)[number];
 const HASH_BYTES = 8;
 const STATE_LEN_BYTES = 4;
 const BOT_PLAN_LEN_BYTES = 4;
+const NO_CAP = 0xffff_ffff;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
 
@@ -71,14 +72,7 @@ interface SimExports {
     yawDelta: number,
     pitchDelta: number,
   ): number;
-  sim_grenade_path(
-    statePtr: number,
-    stateLen: number,
-    player: number,
-    x: number,
-    y: number,
-    z: number,
-  ): number;
+  sim_grenade_path: PlanCall;
   sim_bot_plan(
     statePtr: number,
     stateLen: number,
@@ -104,8 +98,10 @@ interface SimExports {
 export interface Burst {
   /** Banked ticks that the plan has not spent. */
   left: number;
-  /** The largest view delta of the plan's next frame, in centidegrees. */
+  /** The largest turn of the next frame if it moves, in centidegrees. */
   turnCap: number;
+  /** The same if it only turns, or `null` for no limit. */
+  standingTurnCap: number | null;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
 }
@@ -173,13 +169,13 @@ export class Sim {
     check(code);
   }
 
-  /** Ticks in one slice, the most frames a plan can have. 0 before `init`. */
+  /** Ticks in one slice, the most that a plan can take. 0 before `init`. */
   ticksPerSlice(): number {
     return this.#exports.sim_ticks_per_slice();
   }
 
   /**
-   * Largest view delta of a frame outside a burst, in centidegrees. 0 before
+   * Largest turn of a tick with a move outside a burst, in centidegrees. 0 before
    * `init`. `burst` tells that of a certain frame.
    */
   turnCap(): number {
@@ -187,13 +183,13 @@ export class Sim {
     return this.#exports.sim_turn_cap() >>> 0;
   }
 
-  /** Ticks that a zone of `radius` metres takes from the frames of its plan. */
+  /** Ticks that a zone of `radius` metres takes from the time of its plan. */
   zoneReservedTicks(radius: number): number {
     check(this.#exports.sim_zone_reserved_ticks(radius));
     return dataView(this.#outputView()).getUint32(0, true);
   }
 
-  /** Ticks that a throw takes from the frames of its plan. 0 before `init`. */
+  /** Ticks that a throw takes from the time of its plan. 0 before `init`. */
   grenadeReservedTicks(): number {
     return this.#exports.sim_grenade_reserved_ticks();
   }
@@ -232,22 +228,12 @@ export class Sim {
   }
 
   /**
-   * Where a grenade that the player at index `player` throws at `target` as the
-   * next slice begins is after each tick. It goes off at the last place. Does not
-   * ask whether the player has one.
+   * Where the grenade that `plan` throws is after each tick from the throw on. It
+   * goes off at the last place. Empty if the plan has no throw. Does not ask
+   * whether the player has a grenade.
    */
-  grenadePath(state: Uint8Array, player: number, target: Vec3): Vec3[] {
-    const ptr = this.#copyIn(state);
-    const code = this.#exports.sim_grenade_path(
-      ptr,
-      state.length,
-      player,
-      target.x,
-      target.y,
-      target.z,
-    );
-    this.#exports.sim_free(ptr, state.length);
-    check(code);
+  grenadePath(state: Uint8Array, player: number, plan: Uint8Array): Vec3[] {
+    this.#callWithPlan(this.#exports.sim_grenade_path, state, player, plan);
     const view = dataView(this.#outputView());
     return Array.from({ length: view.getUint32(0, true) }, (_, i) =>
       readVec3(view, PATH_HEADER_BYTES + PATH_POINT_BYTES * i),
@@ -300,10 +286,12 @@ export class Sim {
   burst(state: Uint8Array, player: number, plan: Uint8Array): Burst {
     this.#callWithPlan(this.#exports.sim_burst, state, player, plan);
     const view = dataView(this.#outputView());
+    const standing = view.getUint32(8, true);
     return {
       left: view.getUint32(0, true),
       turnCap: view.getUint32(4, true),
-      banks: view.getUint32(8, true),
+      standingTurnCap: standing === NO_CAP ? null : standing,
+      banks: view.getUint32(12, true),
     };
   }
 
@@ -342,10 +330,11 @@ export class Sim {
 
   /**
    * Advances the player at index `player` by exactly the frames in `plan`,
-   * without ending the slice. Everyone else stays as they are and blocks the
+   * without ending the slice. The trace has a tick for each that takes one, so
+   * a turn at the end only shows in the state. Everyone else stays as they are and blocks the
    * way, and nobody fires. Previewing two plans in turn equals previewing their
    * concatenation, if both name the same zone. Only the length of each plan is
-   * limited, not the total.
+   * limited, not the total. A throw is not made.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
     this.#callWithPlan(this.#exports.sim_preview, state, player, plan);

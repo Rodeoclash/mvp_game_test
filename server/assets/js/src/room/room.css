@@ -126,7 +126,7 @@
 /* As wide as its longest text, which changes all the time. */
 .room .sandbox-status {
   box-sizing: border-box;
-  width: 370px;
+  width: 340px;
 }
 
 .room-you::before {
@@ -140,7 +140,7 @@
 }
 
 .room-countdown {
-  font-size: 32px;
+  font-size: 26px;
   font-variant-numeric: tabular-nums;
   font-weight: 800;
   line-height: 1.2;
@@ -156,6 +156,7 @@
 
 .room-scoreboard {
   position: absolute;
+  z-index: 1;
   top: 50%;
   left: 50%;
   min-width: 420px;
