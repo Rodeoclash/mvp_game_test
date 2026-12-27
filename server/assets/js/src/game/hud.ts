@@ -1,7 +1,7 @@
+import type { Vec3 } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { Vec3 } from "../wire";
 import type { Refusal, Session } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
