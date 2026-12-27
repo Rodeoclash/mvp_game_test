@@ -5,19 +5,19 @@ defmodule FpsGame.SimTest do
   alias FpsGame.Sim
 
   # Centidegrees per tick allowed by the configured turn rate.
-  @turn_cap 600
-  @burst_turn_cap 900
-  @ticks_per_slice 60
+  @turn_cap 1200
+  @burst_turn_cap 1800
+  @ticks_per_slice 120
   @max_i16 32_767
 
   @state_header_bytes 24
   @player_bytes 37
   @bullet_bytes 29
   @grenade_bytes 43
-  @trace_player_bytes 25
+  @trace_player_bytes 33
 
   # From the throw to the blast, with the configured fuse.
-  @fuse_ticks 90
+  @fuse_ticks 120
 
   describe "the compiled module" do
     test "imports nothing and exports the ABI" do
@@ -36,7 +36,6 @@ defmodule FpsGame.SimTest do
                "sim_ticks_per_slice" => {:fn, [], [:i32]},
                "sim_turn_cap" => {:fn, [], [:i32]},
                "sim_zone_reserved_ticks" => {:fn, [:f32], [:i32]},
-               "sim_grenade_reserved_ticks" => {:fn, [], [:i32]},
                "sim_grenade_path" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_bot_plan" => {:fn, [:i32, :i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_initial_state" => {:fn, [:i32, :i64], [:i32]},
@@ -55,10 +54,9 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 8
+      assert Sim.abi_version(sim) == 9
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
-      assert Sim.grenade_reserved_ticks(sim) == 0
     end
 
     test "compiles the module only once" do
@@ -114,8 +112,8 @@ defmodule FpsGame.SimTest do
 
     test "grows from nothing to the configured share of the slice", %{sim: sim} do
       assert Sim.zone_reserved_ticks(sim, 0.5) == {:ok, 0}
-      assert Sim.zone_reserved_ticks(sim, 2.25) == {:ok, 24}
-      assert Sim.zone_reserved_ticks(sim, 4.0) == {:ok, 48}
+      assert Sim.zone_reserved_ticks(sim, 2.25) == {:ok, 48}
+      assert Sim.zone_reserved_ticks(sim, 4.0) == {:ok, 96}
     end
 
     test "rejects a radius out of range", %{sim: sim} do
@@ -157,22 +155,17 @@ defmodule FpsGame.SimTest do
     test "accepts a valid plan", %{sim: sim, state: state} do
       assert Sim.validate_plan(sim, state, 0, plan([])) == :ok
       assert Sim.validate_plan(sim, state, 0, plan([frame(forward: 1, strafe: -1, jump: 1)])) == :ok
-      assert Sim.validate_plan(sim, state, 0, plan([frame(forward: 1, yaw: -360, pitch: 480)])) == :ok
-      assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(frame([]), 12), zone(4.0))) == :ok
+      assert Sim.validate_plan(sim, state, 0, plan([frame(yaw: -720, pitch: 960)])) == :ok
+      assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(frame([]), 24), zone(4.0))) == :ok
     end
 
-    test "counts no tick for frames that only turn or throw", %{sim: sim, state: state} do
-      turn = frame(yaw: -18_000, pitch: 8900)
-      turn_and_step = [turn, frame(forward: 1)]
-      frames = List.flatten(List.duplicate(turn_and_step, @ticks_per_slice))
+    test "counts a tick for frames that only turn or throw", %{sim: sim, state: state} do
+      walk = List.duplicate(frame(forward: 1), @ticks_per_slice - 1)
 
-      assert Sim.validate_plan(sim, state, 0, plan([frame(power: 50) | frames])) == :ok
-      # There is no tick left for a turn at the end.
-      assert Sim.validate_plan(sim, state, 0, plan(frames ++ [turn])) == {:error, :plan_too_long}
-
-      # A zone of the largest radius leaves 12 ticks.
-      beside_zone = [turn, frame(power: 50) | List.duplicate(frame(forward: 1), 12)] ++ [turn]
-      assert Sim.validate_plan(sim, state, 0, plan(beside_zone, zone(4.0))) == :ok
+      for frame <- [frame(yaw: 100), frame(throw: 1)] do
+        assert Sim.validate_plan(sim, state, 0, plan([frame | walk])) == :ok
+        assert Sim.validate_plan(sim, state, 0, plan([frame, frame([]) | walk])) == {:error, :plan_too_long}
+      end
     end
 
     test "rejects a length that disagrees with the frame count", %{sim: sim, state: state} do
@@ -191,16 +184,13 @@ defmodule FpsGame.SimTest do
     end
 
     test "rejects frames in the time that the zone reserves", %{sim: sim, state: state} do
-      plan = plan(List.duplicate(frame([]), 13), zone(4.0))
+      plan = plan(List.duplicate(frame([]), 25), zone(4.0))
       assert Sim.validate_plan(sim, state, 0, plan) == {:error, :plan_over_budget}
     end
 
-    test "takes one throw of a power of up to 100 percent", %{sim: sim, state: state} do
-      validate = &Sim.validate_plan(sim, state, 0, plan(&1))
-
-      assert validate.([frame(power: 100)]) == :ok
-      assert validate.([frame(power: 101)]) == {:error, :plan_bad_throw}
-      assert validate.([frame(power: 1), frame(power: 1)]) == {:error, :plan_bad_throw}
+    test "rejects a second throw", %{sim: sim, state: state} do
+      plan = plan([frame(throw: 1), frame(throw: 1)])
+      assert Sim.validate_plan(sim, state, 0, plan) == {:error, :plan_bad_throw}
     end
 
     test "rejects a move outside the unit range", %{sim: sim, state: state} do
@@ -209,11 +199,11 @@ defmodule FpsGame.SimTest do
     end
 
     test "rejects unknown flags", %{sim: sim, state: state} do
-      assert Sim.validate_plan(sim, state, 0, plan([frame(jump: 2)])) == {:error, :plan_bad_flags}
+      assert Sim.validate_plan(sim, state, 0, plan([frame(flags: 4)])) == {:error, :plan_bad_flags}
     end
 
     test "rejects a turn over the cap", %{sim: sim, state: state} do
-      plan = plan([frame(forward: 1, yaw: @turn_cap, pitch: 1)])
+      plan = plan([frame(yaw: @turn_cap, pitch: 1)])
       assert Sim.validate_plan(sim, state, 0, plan) == {:error, :plan_turn_rate}
     end
 
@@ -227,7 +217,7 @@ defmodule FpsGame.SimTest do
 
     property "rejects any plan longer than a slice", %{sim: sim, state: state} do
       check all frames <-
-                  list_of(timed_frame(),
+                  list_of(valid_frame(),
                     min_length: @ticks_per_slice + 1,
                     max_length: 2 * @ticks_per_slice
                   ) do
@@ -236,17 +226,16 @@ defmodule FpsGame.SimTest do
     end
 
     test "allows faster turns for as many frames as are banked", %{sim: sim, state: state} do
-      fast = frame(forward: 1, yaw: @burst_turn_cap)
+      fast = frame(yaw: @burst_turn_cap)
       assert Sim.validate_plan(sim, state, 0, plan([fast])) == {:error, :plan_turn_rate}
 
       # Walking leaves 24 ticks of the slice.
-      state = after_slice(sim, state, plan(List.duplicate(frame(forward: 1), 36)))
+      state = after_slice(sim, state, plan(List.duplicate(frame(forward: 1), 96)))
       idle = frame([])
-      turn = frame(yaw: 18_000)
-      assert Sim.validate_plan(sim, state, 0, plan([idle, turn | List.duplicate(fast, 24)])) == :ok
+      assert Sim.validate_plan(sim, state, 0, plan([idle | List.duplicate(fast, 24)])) == :ok
       assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(fast, 25))) == {:error, :plan_turn_rate}
 
-      too_fast = frame(forward: 1, yaw: @burst_turn_cap + 1)
+      too_fast = frame(yaw: @burst_turn_cap + 1)
       assert Sim.validate_plan(sim, state, 0, plan([too_fast])) == {:error, :plan_turn_rate}
     end
 
@@ -255,7 +244,7 @@ defmodule FpsGame.SimTest do
       busy = plan(List.duplicate(frame(forward: 1), @ticks_per_slice))
       {:ok, %{state: state}} = Sim.resolve(sim, state, [busy, plan([])])
 
-      plan = plan([frame(forward: 1, yaw: @burst_turn_cap)])
+      plan = plan([frame(yaw: @burst_turn_cap)])
       assert Sim.validate_plan(sim, state, 0, plan) == {:error, :plan_turn_rate}
       assert Sim.validate_plan(sim, state, 1, plan) == :ok
     end
@@ -272,25 +261,21 @@ defmodule FpsGame.SimTest do
     test "tells what is left, how far the next frame may turn, and what the plan banks", %{sim: sim, state: state} do
       walk = &List.duplicate(frame(forward: 1), &1)
 
-      normal = %{left: 0, turn_cap: @turn_cap, standing_turn_cap: :infinity, banks: 60}
+      normal = %{left: 0, turn_cap: @turn_cap, banks: 120}
       assert Sim.burst(sim, state, 0, plan([])) == {:ok, normal}
-      assert Sim.burst(sim, state, 0, plan(walk.(20))) == {:ok, %{normal | banks: 40}}
-
-      # Off the ground, standing turns have a cap as well.
-      assert Sim.burst(sim, state, 0, plan([frame(jump: 1)])) ==
-               {:ok, %{normal | standing_turn_cap: @turn_cap, banks: 59}}
+      assert Sim.burst(sim, state, 0, plan(walk.(20))) == {:ok, %{normal | banks: 100}}
 
       # Walking leaves 24 ticks of the slice.
-      state = after_slice(sim, state, plan(walk.(36)))
+      state = after_slice(sim, state, plan(walk.(96)))
       burst = %{normal | left: 24, turn_cap: @burst_turn_cap}
 
       assert Sim.burst(sim, state, 0, plan([])) == {:ok, burst}
-      assert Sim.burst(sim, state, 0, plan([frame(yaw: 9000), frame(power: 50)])) == {:ok, burst}
-      assert Sim.burst(sim, state, 0, plan([frame([]) | walk.(10)])) == {:ok, %{burst | left: 14, banks: 50}}
-      assert Sim.burst(sim, state, 0, plan(walk.(24))) == {:ok, %{normal | banks: 36}}
+      assert Sim.burst(sim, state, 0, plan([frame(yaw: 900), frame(throw: 1)])) == {:ok, %{burst | left: 22, banks: 118}}
+      assert Sim.burst(sim, state, 0, plan([frame([]) | walk.(10)])) == {:ok, %{burst | left: 14, banks: 110}}
+      assert Sim.burst(sim, state, 0, plan(walk.(24))) == {:ok, %{normal | banks: 96}}
 
-      # The zone reserves 48 ticks.
-      assert Sim.burst(sim, state, 0, plan(walk.(2), zone(4.0))) == {:ok, %{burst | left: 22, banks: 10}}
+      # The zone reserves 96 ticks.
+      assert Sim.burst(sim, state, 0, plan(walk.(2), zone(4.0))) == {:ok, %{burst | left: 22, banks: 22}}
     end
 
     test "rejects bad input", %{sim: sim, state: state} do
@@ -320,7 +305,7 @@ defmodule FpsGame.SimTest do
     test "a watching player shoots the enemy in its zone", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 3, 1)
 
-      # Player 2 stands 14 m in front of player 0 and dies of the fifth hit.
+      # Player 2 stands 14 m in front of player 0, who has time for more hits than it takes.
       plans = [plan([], zone(1.0)), plan([]), plan([])]
       assert {:ok, resolved} = Sim.resolve(sim, state, plans)
       full_health = %{frags: 0, health: 100, alive: true}
@@ -333,27 +318,53 @@ defmodule FpsGame.SimTest do
       assert before != now
     end
 
-    test "a plan can turn, throw and walk for the whole slice", %{sim: sim} do
+    test "the trace tells where a player looks and where it aims", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 3, 1)
+
+      # The first tick of player 0, who watches player 2 or nothing.
+      [aiming, idle] =
+        for zone <- [zone(1.0), <<0>>] do
+          frames = [frame(yaw: 300, pitch: 200)]
+          {:ok, resolved} = Sim.resolve(sim, state, [plan(frames, zone), plan([]), plan([])])
+
+          <<3, _ticks::16, _pos::binary-size(12), yaw::little-signed-32, pitch::little-signed-32,
+            aim_yaw::little-signed-32, aim_pitch::little-signed-32, _rest::binary>> = resolved.trace
+
+          %{view: {yaw, pitch}, aim: {aim_yaw, aim_pitch}}
+        end
+
+      assert idle == %{view: {300, 200}, aim: {300, 200}}
+      assert %{view: {300, 200}, aim: {0, aim_pitch}} = aiming
+
+      # From the eye at 1.6 m down to the middle of the body at 0.9 m.
+      assert_in_delta aim_pitch, -286, 2
+    end
+
+    test "a plan can turn, then throw, then walk", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 1, 0)
-      walk = List.duplicate(frame(forward: 1), @ticks_per_slice)
-      frames = [frame(yaw: -9000), frame(pitch: 4500, power: 100) | walk]
-      assert {:ok, resolved} = Sim.resolve(sim, state, [plan(frames)])
+      turn = List.duplicate(frame(yaw: -1000), 9)
+      look_up = List.duplicate(frame(pitch: 1125), 3) ++ [frame(pitch: 1125, throw: 1)]
+      walk = List.duplicate(frame(forward: 1), 60)
+      assert {:ok, resolved} = Sim.resolve(sim, state, [plan(turn ++ look_up ++ walk)])
 
-      # A quarter turn to the right from north is east. The turns take effect in the first tick.
-      <<1, @ticks_per_slice::little-16, _pos::binary-size(12), view::binary-size(8), _rest::binary>> = resolved.trace
-      assert view == <<27_000::little-32, 4500::little-32>>
-
+      # A quarter turn to the right from north is east.
       assert [%{pos: <<x::little-float-32, _y::32, z::little-float-32>>}] = players(resolved.state)
       assert_in_delta x, -16.0 + 10.5, 0.1
       assert_in_delta z, 16.0, 0.01
       assert grenade_count(resolved.state) == 1
-      assert [{:grenade, _place, 89} | _] = grenade_trace(resolved.trace)
+
+      # The throw is made in the 13th tick.
+      {before, thrown} = Enum.split(grenade_trace(resolved.trace), 12)
+      assert Enum.uniq(before) == [nil]
+      assert [{:grenade, _place, ticks_left} | _] = thrown
+      assert ticks_left == @fuse_ticks - 1
     end
 
     test "a plan can have a zone and a throw", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 3, 1)
-      throw_and_look_back = [frame(pitch: 4500, power: 50), frame(pitch: -4500)]
-      plans = [plan(throw_and_look_back, zone(1.0)), plan([]), plan([])]
+      look_up = List.duplicate(frame(pitch: 1125), 3) ++ [frame(pitch: 1125, throw: 1)]
+      look_back = List.duplicate(frame(pitch: -1125), 4)
+      plans = [plan(look_up ++ look_back, zone(1.0)), plan([]), plan([])]
 
       assert {:ok, resolved} = Sim.resolve(sim, state, plans)
       assert {:ok, [%{frags: 1}, _, _]} = Sim.scores(sim, resolved.state)
@@ -412,7 +423,7 @@ defmodule FpsGame.SimTest do
     test "rejects an invalid plan", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
-      assert Sim.resolve(sim, state, [plan([]), plan([frame(jump: 2)])]) ==
+      assert Sim.resolve(sim, state, [plan([]), plan([frame(flags: 4)])]) ==
                {:error, :plan_bad_flags}
     end
 
@@ -446,13 +457,14 @@ defmodule FpsGame.SimTest do
 
     test "is the path of the grenade that a plan throws", %{sim: sim, state: state} do
       walk = &List.duplicate(frame(forward: 1), &1)
-      so_far = walk.(5) ++ [frame(yaw: -3000), frame(pitch: 3000, power: 60)]
+      turn = List.duplicate(frame(yaw: -1000), 3)
+      so_far = walk.(5) ++ turn ++ [frame(pitch: 1000), frame(pitch: 1000), frame(pitch: 1000, throw: 1)]
 
       assert {:ok, path} = Sim.grenade_path(sim, state, 0, plan(so_far))
       assert length(path) == @fuse_ticks
 
       # What comes after the throw does not change it.
-      whole = plan(so_far ++ [frame(yaw: 9000) | walk.(20)])
+      whole = plan(so_far ++ [frame(yaw: 1000) | walk.(20)])
       assert Sim.grenade_path(sim, state, 0, whole) == {:ok, path}
 
       {:ok, first} = Sim.resolve(sim, state, [whole])
@@ -463,7 +475,7 @@ defmodule FpsGame.SimTest do
       expected =
         for {place, tick} <- Enum.with_index(flying, 1), do: {:grenade, place, @fuse_ticks - tick}
 
-      {before, thrown} = Enum.split(grenade_trace(first.trace) ++ grenade_trace(second.trace), 5)
+      {before, thrown} = Enum.split(grenade_trace(first.trace) ++ grenade_trace(second.trace), 10)
       {thrown, rest} = Enum.split(thrown, @fuse_ticks)
 
       assert Enum.uniq(before) == [nil]
@@ -471,9 +483,9 @@ defmodule FpsGame.SimTest do
       assert Enum.uniq(rest) == [nil]
     end
 
-    test "follows the view and the power", %{sim: sim, state: state} do
+    test "follows the view", %{sim: sim, state: state} do
       paths =
-        for frame <- [frame(power: 50), frame(power: 60), frame(pitch: 100, power: 50), frame(yaw: 100, power: 50)] do
+        for frame <- [frame(throw: 1), frame(pitch: 100, throw: 1), frame(yaw: 100, throw: 1)] do
           {:ok, path} = Sim.grenade_path(sim, state, 0, plan([frame]))
           List.last(path)
         end
@@ -497,17 +509,14 @@ defmodule FpsGame.SimTest do
 
     # The scenario was recorded with one bot of each of the first styles, in the order of
     # `bot_styles/0`.
-    test "gives the plans of the golden bots" do
+    test "gives the plans of the golden bots, who remember" do
       memories = replay_bots("bots", Enum.take(Sim.bot_styles(), 5))
-      assert Enum.uniq(memories) == [<<>>]
+      refute <<>> in memories
     end
 
     test "gives the plans of the golden adaptive bots, who remember" do
-      assert [memory, <<>>, <<>>, other_memory] =
-               replay_bots("adaptive", [:adaptive, :camper, :rusher, :adaptive])
-
-      assert memory != <<>>
-      refute other_memory in [<<>>, memory]
+      memories = replay_bots("adaptive", [:adaptive, :camper, :rusher, :adaptive])
+      refute <<>> in memories
     end
 
     test "takes in the memory of the slice before", %{sim: sim} do
@@ -554,7 +563,7 @@ defmodule FpsGame.SimTest do
       Enum.reduce(slices, state, fn %{"plans" => [plan]}, state ->
         plan = Base.decode16!(plan, case: :lower)
         assert {:ok, resolved} = Sim.resolve(sim, state, [plan])
-        assert {:ok, preview} = Sim.preview(sim, state, 0, pad_to_slice(plan))
+        assert {:ok, preview} = Sim.preview(sim, state, 0, pad_to_slice(plan, Sim.ticks_per_slice(sim)))
 
         # The headers differ: only resolving moves on to the next slice.
         header = &binary_part(&1, 0, @state_header_bytes)
@@ -593,7 +602,7 @@ defmodule FpsGame.SimTest do
 
     test "tells whether the zone is live", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 1, 0)
-      quarter_turn = [frame(yaw: 9000)]
+      quarter_turn = List.duplicate(frame(yaw: 1000), 9)
 
       assert {:ok, %{zone_live: true, state: ^state}} =
                Sim.preview(sim, state, 0, plan([], zone(1.0)))
@@ -607,7 +616,7 @@ defmodule FpsGame.SimTest do
 
       assert Sim.preview(sim, state, 2, plan([])) == {:error, :bad_player_index}
       assert Sim.preview(sim, <<>>, 0, plan([])) == {:error, :bad_state}
-      assert Sim.preview(sim, state, 0, plan([frame(jump: 2)])) == {:error, :plan_bad_flags}
+      assert Sim.preview(sim, state, 0, plan([frame(flags: 4)])) == {:error, :plan_bad_flags}
     end
   end
 
@@ -726,16 +735,10 @@ defmodule FpsGame.SimTest do
   end
 
   # Adds the idle frames that resolving plays after a short plan.
-  defp pad_to_slice(plan) do
+  defp pad_to_slice(plan, ticks) do
     <<count::little-16, 0, frames::binary>> = plan
-    timed = Enum.count(for(<<frame::binary-size(8) <- frames>>, do: frame), &timed?/1)
-    padding = List.duplicate(frame([]), @ticks_per_slice - timed)
-    IO.iodata_to_binary([<<count + length(padding)::little-16, 0>>, frames | padding])
+    IO.iodata_to_binary([<<ticks::little-16, 0>>, frames | List.duplicate(frame([]), ticks - count)])
   end
-
-  # Whether a frame takes a tick: it walks, jumps, or is idle.
-  defp timed?(<<0, 0, 0, turn_and_throw::40>>), do: turn_and_throw == 0
-  defp timed?(<<_frame::binary-size(8)>>), do: true
 
   defp grenade_count(state) do
     <<_header::binary-size(@state_header_bytes - 1), count, _rest::binary>> = state
@@ -753,10 +756,11 @@ defmodule FpsGame.SimTest do
   end
 
   defp frame(fields) do
-    [forward, strafe, flags, power, yaw, pitch] =
-      Enum.map([:forward, :strafe, :jump, :power, :yaw, :pitch], &Keyword.get(fields, &1, 0))
+    [forward, strafe, jump, throw, flags, yaw, pitch] =
+      Enum.map([:forward, :strafe, :jump, :throw, :flags, :yaw, :pitch], &Keyword.get(fields, &1, 0))
 
-    <<forward::signed-8, strafe::signed-8, flags, power, yaw::little-signed-16, pitch::little-signed-16>>
+    flags = flags + jump + 2 * throw
+    <<forward::signed-8, strafe::signed-8, flags, yaw::little-signed-16, pitch::little-signed-16>>
   end
 
   defp valid_plan do
@@ -766,22 +770,15 @@ defmodule FpsGame.SimTest do
       end,
       gen all before <- list_of(valid_frame(), max_length: 6),
               after_throw <- list_of(valid_frame(), max_length: 5),
-              yaw <- integer(-18_000..18_000),
-              pitch <- integer(-8900..8900),
-              power <- integer(1..100),
+              yaw <- integer(-@turn_cap..@turn_cap),
               zone <- member_of([<<0>>, zone(4.0)]) do
-        plan(before ++ [frame(yaw: yaw, pitch: pitch, power: power) | after_throw], zone)
+        plan(before ++ [frame(yaw: yaw, throw: 1) | after_throw], zone)
       end
     ])
   end
 
-  defp valid_frame, do: frame_walking(integer(-1..1))
-
-  # One that takes a tick, whatever else it does.
-  defp timed_frame, do: frame_walking(member_of([-1, 1]))
-
-  defp frame_walking(directions) do
-    gen all forward <- directions,
+  defp valid_frame do
+    gen all forward <- integer(-1..1),
             strafe <- integer(-1..1),
             jump <- integer(0..1),
             yaw <- integer(-@turn_cap..@turn_cap),
@@ -797,8 +794,8 @@ defmodule FpsGame.SimTest do
             sign <- member_of([-1, 1]),
             swap <- boolean() do
       if swap,
-        do: frame(forward: 1, yaw: sign * pitch, pitch: yaw),
-        else: frame(forward: 1, yaw: yaw, pitch: sign * pitch)
+        do: frame(yaw: sign * pitch, pitch: yaw),
+        else: frame(yaw: yaw, pitch: sign * pitch)
     end
   end
 

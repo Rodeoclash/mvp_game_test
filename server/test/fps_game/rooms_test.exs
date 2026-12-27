@@ -11,7 +11,7 @@ defmodule FpsGame.RoomsTest do
   # Upper bound for a message that is on its way. Nothing waits this long when tests pass.
   @timeout 5_000
 
-  # Phases end by themselves only in the tests that shorten them, and playback takes 1 ms.
+  # Phases end by themselves only in the tests that shorten them, and playback takes 2 ms.
   @opts [
     planning_seconds: 60,
     match_seconds: 600,
@@ -265,7 +265,7 @@ defmodule FpsGame.RoomsTest do
       slice = assert_message(ann, :slice, %{index: 1})
       assert {:ok, resolved} = Sim.resolve(open_sim(), state, plans)
       assert Map.take(slice, [:state, :trace, :hash]) == resolved
-      assert slice.playback_ms <= 1
+      assert slice.playback_ms <= 2
       assert slice.planning_ms == 60_000
 
       # Everyone sees the same, and starts the next slice unready.
@@ -300,7 +300,7 @@ defmodule FpsGame.RoomsTest do
 
       :ok = put_plan(ann, walk(10))
       assert put_plan(ann, <<>>) == {:error, :bad_plan_encoding}
-      assert put_plan(ann, walk(61)) == {:error, :plan_too_long}
+      assert put_plan(ann, walk(121)) == {:error, :plan_too_long}
       assert put_plan(%{ann | token: "unknown"}, walk(1)) == {:error, :unknown_player}
       Enum.each([ann, bob], &set_ready/1)
 
@@ -310,11 +310,11 @@ defmodule FpsGame.RoomsTest do
 
     test "checks a draft against the time that its player has banked" do
       [ann, bob] = players = start_match(create(), 2)
-      fast_turn = encode_plan([frame(1, 900)])
+      fast_turn = encode_plan([frame(0, 1800)])
       assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
 
       # Only the first player leaves time unused.
-      %{state: state} = play(players, [@empty_plan, walk(60)])
+      %{state: state} = play(players, [@empty_plan, walk(120)])
       submit([ann], [fast_turn])
       assert put_plan(bob, fast_turn) == {:error, :plan_turn_rate}
       Enum.each(players, &set_ready/1)
@@ -323,25 +323,9 @@ defmodule FpsGame.RoomsTest do
       assert slice.hash == resolve_hash(state, [fast_turn, @empty_plan])
     end
 
-    test "takes a plan that turns and throws without spending time" do
-      [ann, bob] = players = start_match(create(), 2)
-      %{state: state} = assert_message(ann, :slice, %{index: 0})
-      walk = List.duplicate(frame(1, 0), 60)
-      plan = encode_plan([turn(-9000, 0), turn(0, 4500, 80) | walk])
-
-      assert put_plan(ann, encode_plan(walk ++ [turn(-9000, 0)])) == {:error, :plan_too_long}
-      assert put_plan(ann, encode_plan([turn(0, 0, 101)])) == {:error, :plan_bad_throw}
-      :ok = put_plan(ann, plan)
-      Enum.each(players, &set_ready/1)
-
-      slice = assert_message(bob, :slice, %{index: 1})
-      assert slice.hash == resolve_hash(state, [plan, @empty_plan])
-      assert grenade_count(slice.state) == 1
-    end
-
     test "gives a thrower the next grenade two slices after the slice of the throw" do
       players = start_match(create(), 2)
-      throw_plan = encode_plan([turn(0, 4500, 100), turn(0, -4500)])
+      throw_plan = encode_plan([<<0, 0, 2, 0::32>>])
 
       # A throw in every slice. The grenade stays listed until its owner can throw again.
       counts = for _ <- 1..6, do: grenade_count(play(players, [throw_plan, @empty_plan]).state)
@@ -404,7 +388,7 @@ defmodule FpsGame.RoomsTest do
     end
 
     test "tells a returning player how much of the playback is left" do
-      # Playback takes 100 s.
+      # Playback takes 200 s.
       [ann, bob] = start_match(create(playback_speed: 0.01), 2)
       Enum.each([ann, bob], &set_ready/1)
       assert %{playback_ms: total} = assert_message(bob, :slice, %{index: 1})
@@ -664,13 +648,13 @@ defmodule FpsGame.RoomsTest do
       %{state: state} = assert_message(ann, :slice, %{index: 0})
       sim = open_sim("office01")
 
-      Enum.reduce(1..3, state, fn index, state ->
-        {:ok, %{plan: bot_plan}} = Sim.bot_plan(sim, state, 1, :rusher, <<>>)
+      Enum.reduce(1..3, {state, <<>>}, fn index, {state, memory} ->
+        {:ok, bot} = Sim.bot_plan(sim, state, 1, :rusher, memory)
         slice = play([ann, bob], [walk(10), walk(20)])
-        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), bot_plan, walk(20)])
+        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), bot.plan, walk(20)])
         assert {slice.index, slice.hash} == {index, resolved.hash}
         assert_message(bob, :status, %{ready: [1], connected: [0, 1, 2]})
-        resolved.state
+        {resolved.state, bot.memory}
       end)
     end
 
@@ -685,15 +669,16 @@ defmodule FpsGame.RoomsTest do
       sim = open_sim("office01")
 
       # One more slice than it takes to pass on a memory.
-      Enum.reduce(1..3, {state, <<>>}, fn index, {state, memory} ->
-        {:ok, %{plan: camper_plan}} = Sim.bot_plan(sim, state, 1, :camper, <<>>)
-        {:ok, adaptive} = Sim.bot_plan(sim, state, 2, :adaptive, memory)
+      Enum.reduce(1..3, {state, <<>>, <<>>}, fn index, {state, camper_memory, adaptive_memory} ->
+        {:ok, camper} = Sim.bot_plan(sim, state, 1, :camper, camper_memory)
+        {:ok, adaptive} = Sim.bot_plan(sim, state, 2, :adaptive, adaptive_memory)
         slice = play([ann], [walk(10)])
-        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), camper_plan, adaptive.plan])
+        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), camper.plan, adaptive.plan])
         assert {slice.index, slice.hash} == {index, resolved.hash}
-        refute adaptive.memory in [<<>>, memory]
-        assert bot_memories(room_id) == %{1 => <<>>, 2 => adaptive.memory}
-        {resolved.state, adaptive.memory}
+        assert camper.memory != <<>>
+        refute adaptive.memory in [<<>>, adaptive_memory]
+        assert bot_memories(room_id) == %{1 => camper.memory, 2 => adaptive.memory}
+        {resolved.state, camper.memory, adaptive.memory}
       end)
 
       play_to_the_end(ann, 4)
@@ -913,12 +898,7 @@ defmodule FpsGame.RoomsTest do
 
   defp encode_plan(frames), do: IO.iodata_to_binary([<<length(frames)::little-16, 0>> | frames])
 
-  defp frame(forward, yaw), do: <<forward::signed-8, 0, 0, 0, yaw::little-signed-16, 0::16>>
-
-  # A frame that takes no tick.
-  defp turn(yaw, pitch, power \\ 0) do
-    <<0, 0, 0, power, yaw::little-signed-16, pitch::little-signed-16>>
-  end
+  defp frame(forward, yaw), do: <<forward::signed-8, 0, 0, yaw::little-signed-16, 0::16>>
 
   defp grenade_count(state) do
     <<_header::binary-size(23), count, _rest::binary>> = state

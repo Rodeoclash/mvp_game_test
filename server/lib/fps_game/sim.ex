@@ -31,9 +31,6 @@ defmodule FpsGame.Sim do
   # In the order of their numbers in the compiled module.
   @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger, :adaptive]
 
-  # Stands for the lack of a turn cap.
-  @no_cap 0xFFFF_FFFF
-
   @enforce_keys [:pid, :store, :memory]
   defstruct @enforce_keys
 
@@ -82,25 +79,20 @@ defmodule FpsGame.Sim do
   @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger | :adaptive
 
   @typedoc """
-  What a bot has learned in a match, as an opaque binary. A new bot has an empty one.
-
-  Only an adaptive bot ever learns anything.
+  What a bot remembers of a match, as an opaque binary. A new bot has an empty one.
   """
   @type bot_memory :: binary()
 
   @typedoc """
-  What a plan so far makes of the time that its player has banked, and how far its next frame may
-  turn, in hundredths of a degree.
+  What a plan so far makes of the time that its player has banked.
 
     * `left`, the banked ticks that it has not spent
-    * `turn_cap`, for a next frame that walks or jumps
-    * `standing_turn_cap`, for one that does neither, which only has a cap in the air
+    * `turn_cap`, how far the next frame may turn
     * `banks`, the ticks it would bank for the next slice if nothing were added
   """
   @type burst :: %{
           left: non_neg_integer(),
           turn_cap: non_neg_integer(),
-          standing_turn_cap: non_neg_integer() | :infinity,
           banks: non_neg_integer()
         }
 
@@ -148,16 +140,12 @@ defmodule FpsGame.Sim do
   @spec abi_version(t()) :: non_neg_integer()
   def abi_version(%__MODULE__{} = sim), do: call_returning!(sim, "sim_abi_version", [])
 
-  @doc """
-  Ticks in one slice.
-
-  A plan can have more frames than that, as those that only turn or throw take no tick.
-  """
+  @doc "Ticks in one slice, and so the most frames a plan can have."
   @spec ticks_per_slice(t()) :: pos_integer()
   def ticks_per_slice(%__MODULE__{} = sim), do: call_returning!(sim, "sim_ticks_per_slice", [])
 
   @doc """
-  Largest view delta of a frame that walks or jumps outside a burst, in hundredths of a degree.
+  Largest view delta of a frame outside a burst, in hundredths of a degree.
 
   `burst/4` tells the one of a certain frame.
   """
@@ -171,12 +159,6 @@ defmodule FpsGame.Sim do
       <<ticks::little-32>> = read_output(sim)
       {:ok, ticks}
     end
-  end
-
-  @doc "Ticks that throwing a grenade takes from the frames of its plan."
-  @spec grenade_reserved_ticks(t()) :: non_neg_integer()
-  def grenade_reserved_ticks(%__MODULE__{} = sim) do
-    call_returning!(sim, "sim_grenade_reserved_ticks", [])
   end
 
   @doc "The state at match start, with each player standing at the spawn of the same index."
@@ -217,11 +199,8 @@ defmodule FpsGame.Sim do
           {:ok, burst()} | {:error, error()}
   def burst(%__MODULE__{} = sim, state, player, plan) when is_binary(state) and is_integer(player) and is_binary(plan) do
     with :ok <- call_with_inputs(sim, "sim_burst", [state, player, plan]) do
-      <<left::little-32, turn_cap::little-32, standing_turn_cap::little-32, banks::little-32>> =
-        read_output(sim)
-
-      standing_turn_cap = if standing_turn_cap == @no_cap, do: :infinity, else: standing_turn_cap
-      {:ok, %{left: left, turn_cap: turn_cap, standing_turn_cap: standing_turn_cap, banks: banks}}
+      <<left::little-32, turn_cap::little-32, banks::little-32>> = read_output(sim)
+      {:ok, %{left: left, turn_cap: turn_cap, banks: banks}}
     end
   end
 

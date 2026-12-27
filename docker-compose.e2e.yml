@@ -21,15 +21,18 @@ services:
       timeout: 2s
       retries: 30
 
-  # For the tests that wait for the clocks to run out.
+  # For the tests that wait for the clocks to run out. A slice takes at most 12 seconds here, and
+  # one test plans the third one.
   app-quick:
     <<: *app
     network_mode: "service:app"
     environment:
       <<: *environment
       PORT: "4001"
-      PLANNING_SECONDS: "8"
-      MATCH_SECONDS: "30"
+      # Long enough to walk and press Ready at a frame every other second, and for
+      # three slices with 4 s of playback each.
+      PLANNING_SECONDS: "15"
+      MATCH_SECONDS: "60"
       # Two nodes with one name cannot share a network.
       RELEASE_DISTRIBUTION: none
     healthcheck: *healthcheck
