@@ -71,11 +71,10 @@ impl Mover {
         self.strides[1] + vertical * self.dt + self.step_height + LOOKAHEAD
     }
 
-    /// Advances `player` by one tick of input. Returns how far it moved.
+    /// Advances `player` by one tick of input, which has turned it already. Returns
+    /// how far it moved.
     pub fn step(&self, obstacles: &QueryPipeline, player: &mut Player, input: Input) -> Vector {
         let Input { frame, is_burst } = input;
-        player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
-
         if player.grounded {
             player.vel_y = if frame.jump { self.jump_velocity } else { 0.0 };
         }

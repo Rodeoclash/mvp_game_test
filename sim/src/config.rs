@@ -71,10 +71,10 @@ pub struct Config {
     pub grenade_radius: f32,
     /// At the grenade itself, falling evenly to none at the radius.
     pub grenade_damage: u32,
-    /// From the start of the slice of the throw to the blast.
+    /// From the tick of the throw to the blast.
     pub grenade_fuse_ticks: u16,
-    /// From the blast until its owner can throw again.
-    pub grenade_cooldown_ticks: u16,
+    /// Whole slices after the one of the throw in which its owner has no other.
+    pub grenade_cooldown_slices: u8,
     /// Share of the slice that a throw reserves.
     pub grenade_reserve_fraction: f32,
 
@@ -151,6 +151,8 @@ impl Config {
             || config.grenade_damage == 0
             || config.grenade_fuse_ticks == 0
             || config.grenade_reserve_fraction > 1.0
+            // One more has to fit into the state.
+            || config.grenade_cooldown_slices == u8::MAX
         {
             return Err(SimError::BadConfig);
         }
@@ -169,7 +171,13 @@ impl Config {
         Ok(config)
     }
 
-    /// Longest view delta of the next frame of a player with `banked` ticks left.
+    /// The most frames that a plan can have: a turn before every tick, and a throw
+    /// that needs one more to look and one to look back.
+    pub fn most_frames(&self) -> usize {
+        2 * usize::from(self.ticks_per_slice) + 2
+    }
+
+    /// Longest view delta of the next timed frame of a player with `banked` ticks left.
     pub fn next_turn_cap(&self, banked: u16) -> i64 {
         if banked > 0 {
             self.burst_turn_cap
@@ -366,10 +374,10 @@ mod tests {
             }
         }
         // A grenade may be back at once.
-        assert!(parse_with("grenade_cooldown_ticks", json!(0)).is_ok());
-        for value in [json!(-1), json!(65536)] {
+        assert!(parse_with("grenade_cooldown_slices", json!(0)).is_ok());
+        for value in [json!(-1), json!(255)] {
             assert_eq!(
-                parse_with("grenade_cooldown_ticks", value),
+                parse_with("grenade_cooldown_slices", value),
                 Err(SimError::BadConfig)
             );
         }

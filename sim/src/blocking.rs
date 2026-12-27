@@ -162,7 +162,6 @@ pub fn move_players(
             let movement = mover.step(&obstacles, &mut player, input);
             (player, movement / config.dt)
         } else {
-            player.turn(input.frame.yaw_delta.into(), input.frame.pitch_delta.into());
             // Keeping the speed would repeat the collision in every tick to come
             // and hold both in the air.
             player.vel_y = 0.0;

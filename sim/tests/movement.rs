@@ -5,7 +5,6 @@ mod common;
 
 use common::{
     BACK, FORWARD, IDLE, JUMP, Plan, RIGHT, TICKS, TURN_CAP, encode_plans, forward, idle, run, sim,
-    turn_left,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
@@ -92,7 +91,7 @@ fn diagonal_movement_is_not_faster() {
 fn positive_yaw_turns_left() {
     // 45 ticks would be 5.25 m, but the wall is 3.6 m away; only the direction
     // matters here.
-    let end = run(0, &[turn_left(15).hold(FORWARD, 45)]).end;
+    let end = run(0, &[idle().turn(9000, 0).hold(FORWARD, 45)]).end;
     assert_eq!(end.yaw, 9000);
     assert!(end.pos[0] < -17.0, "x = {}", end.pos[0]);
     assert_near(end.pos[2], 16.0, 0.05);
@@ -112,7 +111,7 @@ fn jump_rises_and_lands() {
 fn walls_stop_the_player() {
     // The wall face is at x = -20 and the player's radius is 0.4, made up of a
     // 0.38 capsule and the 0.02 skin: -20 + 0.38 + 0.02 = -19.6.
-    let x = run(0, &[turn_left(15).hold(FORWARD, 45)]).end.pos[0];
+    let x = run(0, &[idle().turn(9000, 0).hold(FORWARD, 45)]).end.pos[0];
     assert_near(x, -19.6, 0.005);
 }
 
@@ -176,12 +175,12 @@ fn deck_holds_players_above_and_stops_jumps_below() {
 fn pitch_clamps_and_yaw_wraps() {
     let look_up = Frame {
         pitch_delta: TURN_CAP,
-        ..IDLE
+        ..FORWARD
     };
     assert_eq!(run(0, &[idle().hold(look_up, 20)]).end.pitch, 8900);
     let turn_right = Frame {
         yaw_delta: -TURN_CAP,
-        ..IDLE
+        ..FORWARD
     };
     assert_eq!(run(0, &[idle().hold(turn_right, 1)]).end.yaw, 35400);
 }
@@ -190,7 +189,7 @@ fn pitch_clamps_and_yaw_wraps() {
 fn resolving_is_repeatable_and_counts_slices() {
     let sim = sim();
     let state = sim.initial_state(2, 0).unwrap();
-    let plans = encode_plans(&[turn_left(15).hold(FORWARD, 45), idle().hold(JUMP, 1)]);
+    let plans = encode_plans(&[idle().turn(9000, 0).hold(FORWARD, 45), idle().hold(JUMP, 1)]);
     let first = sim.resolve(&state, &plans).unwrap();
     assert_eq!(first, sim.resolve(&state, &plans).unwrap());
     assert_eq!(State::decode(&first.state).unwrap().slice_index, 1);

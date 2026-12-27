@@ -13,7 +13,7 @@ use crate::combat::{body_center, center};
 use crate::error::SimError;
 use crate::grenade::{self, Blast};
 use crate::movement::wish_direction;
-use crate::plan::{Action, Frame, Plan, Zone};
+use crate::plan::{Frame, Plan, Zone};
 use crate::resolve::Ghost;
 use crate::state::{Grenade, Player, State};
 use crate::zone::eye;
@@ -31,8 +31,8 @@ pub enum Style {
     Strafer = 2,
     /// Walks for the first half, then stands and shoots.
     Peeker = 3,
-    /// Throws a grenade at an enemy who does not see it whenever it can, and is a
-    /// peeker otherwise.
+    /// A peeker that also throws a grenade at an enemy who does not see it whenever it
+    /// can.
     Sieger = 4,
     /// Picks one of the others' ways to play in every slice, by how they have worked
     /// against whom. See [`crate::adaptive`].
@@ -80,6 +80,8 @@ const PEEK_WITHIN: f32 = 12.0;
 const DANGER_MARGIN: f32 = 1.0;
 /// Nobody watches a place closer than this.
 const NEAREST_WATCHED: f32 = 1.5;
+/// Share of a step that has to lead along the way for a bot to take it.
+const LEAST_PROGRESS: f32 = 0.3;
 /// Closer to a place than this, a bot has arrived.
 const ARRIVED: f32 = 0.2;
 /// Closer to where it looks than this, seen from above, a bot does not turn.
@@ -112,7 +114,7 @@ fn flat(vector: Vector) -> Vector {
 }
 
 /// Yaw and pitch in centidegrees that look along `offset`.
-pub fn facing(offset: Vector) -> (i32, i32) {
+fn facing(offset: Vector) -> (i32, i32) {
     const CENTIDEGREES: f32 = 18000.0 / PI;
     let yaw = libm::atan2f(-offset.x, -offset.z) * CENTIDEGREES;
     let pitch = libm::atan2f(offset.y, flat(offset).length()) * CENTIDEGREES;
@@ -121,7 +123,7 @@ pub fn facing(offset: Vector) -> (i32, i32) {
 }
 
 /// The same angle in -18000..18000.
-pub fn wrap(centidegrees: i32) -> i32 {
+fn wrap(centidegrees: i32) -> i32 {
     (centidegrees + 18000).rem_euclid(36000) - 18000
 }
 
@@ -142,6 +144,7 @@ fn keys(yaw: i32, direction: Vector) -> (i8, i8) {
 }
 
 /// A bot in front of the slice that it plans.
+#[derive(Clone, Copy)]
 pub struct Bot<'a> {
     pub sim: &'a Sim,
     pub state: &'a State,
@@ -150,6 +153,28 @@ pub struct Bot<'a> {
     pub ticks: usize,
     /// Which way it sidesteps: 1 for right, -1 for left.
     pub side: i8,
+    /// Ticks that a throw reserves, if it is going to make one.
+    reserved: usize,
+}
+
+/// A throw as the slice begins.
+pub struct Throw {
+    /// Turns away and throws, then turns back.
+    frames: [Frame; 2],
+    blast: Blast,
+}
+
+impl Throw {
+    /// The same plan with the throw at its beginning.
+    pub fn before(self, plan: Plan) -> Plan {
+        let Plan { zone, frames } = plan;
+        // Without a turn, the second one would take a tick.
+        let throw = self.frames.into_iter().filter(|frame| !frame.is_idle());
+        Plan {
+            zone,
+            frames: throw.chain(frames).collect(),
+        }
+    }
 }
 
 /// The enemy that a bot deals with.
@@ -190,6 +215,16 @@ impl<'a> Bot<'a> {
             own: state.players[index],
             ticks: sim.config.ticks_per_slice.into(),
             side,
+            reserved: 0,
+        }
+    }
+
+    /// The same bot, with the ticks left that `throw` leaves it.
+    pub fn throwing(&self, throw: Option<&Throw>) -> Bot<'a> {
+        let reserved = throw.map_or(0, |_| self.sim.config.grenade_reserved_ticks());
+        Bot {
+            reserved: reserved.into(),
+            ..*self
         }
     }
 
@@ -235,41 +270,50 @@ impl<'a> Bot<'a> {
         if let Some(plan) = self.flee(target.player) {
             return plan;
         }
-        if style == Style::Sieger
-            && let Some(plan) = self.throw(target)
-        {
-            return plan;
-        }
+        let is_unnoticed = target.is_hidden && !self.is_seen_at(self.own.pos.into(), target.player);
+        let throw = (style == Style::Sieger && is_unnoticed)
+            .then(|| self.throw(target.player))
+            .flatten();
+        let bot = self.throwing(throw.as_ref());
         let plan = if target.is_hidden {
-            self.approach(target.player, &self.way_to(target.player), style)
+            bot.approach(target.player, &bot.way_to(target.player), style)
         } else {
-            self.fight(target, style)
+            bot.fight(target, style)
         };
-        self.avoid_blasts(plan, target, style)
+        let plan = bot.avoid_blasts(plan, target, style, throw.as_ref());
+        match throw {
+            Some(throw) => throw.before(plan),
+            None => plan,
+        }
     }
 
-    /// The `plan`, or one that stands if that walks into a blast. Where the bot stands
-    /// it is safe, or it would have to flee.
-    pub fn avoid_blasts(&self, plan: Plan, target: &Target, style: Style) -> Plan {
+    /// The `plan`, or one that stands if that walks into a blast, or to where its own
+    /// `throw` is going to go off in the next slice. Where the bot stands it is safe, or
+    /// it would have to flee.
+    pub fn avoid_blasts(
+        &self,
+        plan: Plan,
+        target: &Target,
+        style: Style,
+        throw: Option<&Throw>,
+    ) -> Plan {
         let Sim { config, level, .. } = self.sim;
+        let is_hurt_after = |ticks: usize, blast: &Blast| {
+            let mut ghost = Ghost::new(self.sim, &self.state.players, self.index);
+            ghost.play(&plan.frames, ticks);
+            blast.damage(ghost.player.pos.into(), config, level) > 0
+        };
         let is_caught = |grenade: &Grenade| {
             let fuse = grenade.fuse as usize;
-            if fuse > self.ticks {
-                return false;
-            }
-            let mut ghost = Ghost::new(self.sim, &self.state.players, self.index);
-            for frame in plan.frames.iter().take(fuse) {
-                ghost.step(*frame);
-            }
-            let blast = grenade::blast_of(grenade, config, level);
-            blast.damage(ghost.player.pos.into(), config, level) > 0
+            fuse <= self.ticks && is_hurt_after(fuse, &grenade::blast_of(grenade, config, level))
         };
         let mut live = self
             .state
             .grenades
             .iter()
             .filter(|grenade| grenade.is_live());
-        if !live.any(is_caught) {
+        let is_own = |throw: &Throw| is_hurt_after(self.ticks, &throw.blast);
+        if !live.any(is_caught) && !throw.is_some_and(is_own) {
             plan
         } else if target.is_hidden {
             let path = self.way_to(target.player);
@@ -292,24 +336,33 @@ impl<'a> Bot<'a> {
     }
 
     /// A zone and the ticks it leaves.
-    pub fn watch(&self, anchor: Vector, radius: f32) -> (Action, usize) {
+    pub fn watch(&self, anchor: Vector, radius: f32) -> (Zone, usize) {
         let config = &self.sim.config;
         let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
         let reserved = config
             .zone_reserved_ticks(radius)
             .expect("the radius is within the limits");
         let anchor = anchor.into();
-        let zone = Zone { anchor, radius };
-        (Action::Watch(zone), self.ticks - usize::from(reserved))
+        let reserved = usize::from(reserved) + self.reserved;
+        (Zone { anchor, radius }, self.ticks.saturating_sub(reserved))
     }
 
-    /// Turns `viewer` towards `point` as far as one tick allows. The frame holds
-    /// that turn and nothing else.
-    fn turn(&self, viewer: &mut Player, point: Vector) -> Frame {
-        let offset = point - eye(viewer, &self.sim.config);
-        let (yaw, pitch) = facing(offset);
-        let cap = self.sim.config.next_turn_cap(viewer.banked);
+    /// Turns `viewer` towards `point`: all the way if it stands on the ground, or as
+    /// far as one tick allows. The frame holds that turn and nothing else.
+    fn turn(&self, viewer: &mut Player, point: Vector, stands: bool) -> Frame {
+        let config = &self.sim.config;
+        let offset = point - eye(viewer, config);
+        if offset.length() < TOO_CLOSE_TO_TURN {
+            return Frame::default();
+        }
+        let cap = match (stands, viewer.grounded) {
+            (true, true) => i64::MAX,
+            (true, false) => config.next_turn_cap(0),
+            (false, _) => config.next_turn_cap(viewer.banked),
+        };
+        // No turn is longer, but the square still fits.
         let cap = cap.min(i16::MAX.into()) as i32;
+        let (yaw, pitch) = facing(offset);
         let yaw_delta = if flat(offset).length() < TOO_CLOSE_TO_TURN {
             0
         } else {
@@ -327,7 +380,8 @@ impl<'a> Bot<'a> {
     }
 
     /// Frames that walk along `path`, looking at `look_at`, or ahead without it, and
-    /// where they lead if nobody else moves.
+    /// where they lead if nobody else moves. It faces that way before the first step
+    /// and again when it has arrived.
     pub fn walk(
         &self,
         path: &[Vector],
@@ -335,47 +389,85 @@ impl<'a> Bot<'a> {
         look_at: Option<Vector>,
     ) -> (Vec<Frame>, Player) {
         let mut ghost = Ghost::new(self.sim, &self.state.players, self.index);
+        let mut frames = Vec::with_capacity(ticks + 2);
         let mut reached = 0;
         let ahead = |reached: usize, by: usize| path[(reached + by).min(path.len() - 1)];
-        let frames = (0..ticks)
-            .map(|_| {
-                let start = ghost.player;
-                let mut own = start;
-                let pos = Vector::from(own.pos);
-                let distance = |point: Vector| flat(point - pos).length();
-                while reached + 1 < path.len()
-                    && distance(path[reached + 1]) <= distance(path[reached])
-                {
-                    reached += 1;
+        for tick in 0..ticks {
+            let pos = Vector::from(ghost.player.pos);
+            let distance = |point: Vector| flat(point - pos).length();
+            while reached + 1 < path.len() && distance(path[reached + 1]) <= distance(path[reached])
+            {
+                reached += 1;
+            }
+            let look_at = look_at.unwrap_or_else(|| {
+                ahead(reached, LOOK_AHEAD) + Vector::Y * self.sim.config.eye_height
+            });
+            let has_arrived = distance(ahead(reached, WALK_AHEAD)) < ARRIVED;
+            if has_arrived || tick == 0 {
+                let turn = self.turn(&mut ghost.player.clone(), look_at, true);
+                if !turn.is_idle() {
+                    frames.push(turn);
+                    ghost.turn(&[turn]);
                 }
-                let look_at = look_at.unwrap_or_else(|| {
-                    ahead(reached, LOOK_AHEAD) + Vector::Y * self.sim.config.eye_height
-                });
-                let turn = self.turn(&mut own, look_at);
-                // The keys lead a little off the way and cut its corners. Next to a
-                // drop it takes a smaller step or waits until it has turned farther.
-                for by in [WALK_AHEAD, 1] {
-                    let way = flat(ahead(reached, by) - pos);
-                    if way.length() < ARRIVED {
-                        break;
-                    }
-                    let (forward, strafe) = keys(own.yaw, way);
-                    let frame = Frame {
-                        forward,
-                        strafe,
-                        ..turn
-                    };
-                    ghost.step(frame);
-                    if ghost.player.grounded || !start.grounded {
-                        return frame;
-                    }
-                    ghost.player = start;
+            }
+            if has_arrived && ghost.player.grounded {
+                return (frames, ghost.player);
+            }
+
+            let start = ghost.player;
+            let mut own = start;
+            // In the air, the turn of this tick is made already.
+            let turn = if tick == 0 || has_arrived {
+                Frame::default()
+            } else {
+                self.turn(&mut own, look_at, false)
+            };
+            // The keys lead a little off the way and cut its corners. If that ends at a
+            // wall or over a drop, those next to them may not, or a smaller step.
+            let mut taken = Frame::default();
+            let tries = [WALK_AHEAD, 1]
+                .into_iter()
+                .flat_map(|by| [0, 4500, -4500].map(|aside| (by, aside)));
+            for (by, aside) in tries {
+                let way = flat(ahead(reached, by) - pos);
+                if way.length() < ARRIVED {
+                    break;
                 }
-                ghost.step(turn);
-                turn
-            })
-            .collect();
+                let (forward, strafe) = keys(own.yaw + aside, way);
+                let frame = Frame {
+                    forward,
+                    strafe,
+                    ..turn
+                };
+                ghost.step(frame);
+                let progress = (Vector::from(ghost.player.pos) - pos).dot(way.normalize());
+                let is_safe = ghost.player.grounded || !start.grounded;
+                if is_safe && progress > LEAST_PROGRESS * self.sim.config.stride(false) {
+                    taken = frame;
+                    break;
+                }
+                ghost.player = start;
+            }
+            if taken.is_idle() {
+                // It stands, so it turns without taking the tick.
+                if !turn.is_idle() {
+                    frames.push(turn);
+                    ghost.turn(&[turn]);
+                }
+                ghost.step(taken);
+            }
+            frames.push(taken);
+        }
         (frames, ghost.player)
+    }
+
+    /// Adds a turn towards `point` to the end of `frames`, which lead to `end`, if
+    /// the slice has time left after them.
+    fn face(&self, frames: &mut Vec<Frame>, ticks: usize, mut end: Player, point: Vector) {
+        let turn = self.turn(&mut end, point, true);
+        if ticks < self.ticks && !turn.is_idle() {
+            frames.push(turn);
+        }
     }
 
     /// The last point of `path` where `viewer` sees a body's centre.
@@ -421,32 +513,22 @@ impl<'a> Bot<'a> {
                 (shelter, best) = (point, safety);
             }
         }
-        let (action, ticks) = self.watch(center(enemy, config), config.zone_min_radius);
+        let (zone, ticks) = self.watch(center(enemy, config), config.zone_min_radius);
         let path = nav.path(own_pos, shelter);
         Some(Plan {
-            action,
+            zone: Some(zone),
             frames: self.walk(&path, ticks, None).0,
         })
     }
 
-    /// Throws a grenade that is going to hurt an enemy who neither sees this bot nor
-    /// is seen by it, if it can.
-    pub fn throw(&self, target: &Target) -> Option<Plan> {
-        let target = self.throw_at(target.player, target.is_hidden)?;
-        Some(Plan {
-            action: Action::Throw(target.into()),
-            frames: Vec::new(),
-        })
-    }
-
-    fn throw_at(&self, enemy: &Player, is_hidden: bool) -> Option<Vector> {
+    /// A throw as the slice begins that is going to hurt an enemy who stays where it
+    /// is, if there is one.
+    pub fn throw(&self, enemy: &Player) -> Option<Throw> {
         let Sim {
             config, level, nav, ..
         } = self.sim;
-        if !is_hidden
-            || self.sees(enemy, center(&self.own, config))
-            || !self.state.can_throw(self.index)
-        {
+        // In the air it could not turn far enough to aim.
+        if !self.own.grounded || !self.state.can_throw(self.index) {
             return None;
         }
         let (own_feet, enemy_feet) = (Vector::from(self.own.pos), Vector::from(enemy.pos));
@@ -468,17 +550,54 @@ impl<'a> Bot<'a> {
         let mut best = None;
         let mut best_gain = 0.0;
         for target in aims.chain(way.copied()) {
-            let Some(end) = grenade::path(&self.own, target.into(), config, level).last() else {
+            let (thrower, power) = self.aim_throw(target);
+            let Some(end) = grenade::path(&thrower, power, config, level).last() else {
                 continue;
             };
             let blast = Blast::at(end, level);
             let gain = blast.damage(enemy_feet, config, level) as f32
                 - blast.damage(own_feet, config, level) as f32;
             if gain >= least && gain > best_gain {
-                (best, best_gain) = (Some(target), gain);
+                (best, best_gain) = (Some((thrower, power, blast)), gain);
             }
         }
-        best
+        let (thrower, power, blast) = best?;
+        let yaw = wrap(thrower.yaw - self.own.yaw) as i16;
+        let pitch = (thrower.pitch - self.own.pitch) as i16;
+        let turn = |yaw_delta, pitch_delta, power| Frame {
+            yaw_delta,
+            pitch_delta,
+            power,
+            ..Frame::default()
+        };
+        Some(Throw {
+            frames: [turn(yaw, pitch, power), turn(-yaw, -pitch, 0)],
+            blast,
+        })
+    }
+
+    /// The bot as it looks to throw at `target` with the least speed that gets there,
+    /// and the power for it. That is half-way between straight up and the target, so
+    /// the grenade comes down steeply and does not roll far. What takes more than full
+    /// power gets full power at 45 degrees.
+    fn aim_throw(&self, target: Vector) -> (Player, u8) {
+        let config = &self.sim.config;
+        let offset = target - eye(&self.own, config);
+        // The square of the least speed is the gravity times this.
+        let climb = (offset.length() + offset.y).max(0.0);
+        let share = libm::sqrtf(config.gravity * climb) / config.grenade_speed;
+        let (yaw, elevation) = facing(offset);
+        let pitch = if share > 1.0 {
+            4500
+        } else {
+            (9000 + elevation) / 2
+        };
+        let thrower = Player {
+            yaw: yaw.rem_euclid(36000),
+            pitch: pitch.clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end()),
+            ..self.own
+        };
+        (thrower, libm::roundf(share * 100.0).clamp(1.0, 100.0) as u8)
     }
 
     /// Against an enemy out of sight: walks along `path`, which leads to it, and
@@ -492,10 +611,12 @@ impl<'a> Bot<'a> {
 
         // The size of the zone decides how far it gets, and that what it sees.
         let (_, ticks) = self.watch(enemy_center, radius);
-        let (frames, end) = self.walk(path, ticks, None);
+        let (mut frames, end) = self.walk(path, ticks, None);
         let anchor = self.last_seen(&end, path).unwrap_or(enemy_center);
-        let (action, _) = self.watch(anchor, radius);
-        Plan { action, frames }
+        self.face(&mut frames, ticks, end, anchor);
+        let (zone, _) = self.watch(anchor, radius);
+        let zone = Some(zone);
+        Plan { zone, frames }
     }
 
     /// Stands and watches the last place in view on the way to an enemy.
@@ -503,13 +624,13 @@ impl<'a> Bot<'a> {
         let anchor = self
             .last_seen(&self.own, path)
             .unwrap_or_else(|| center(enemy, &self.sim.config));
-        let (action, ticks) = self.watch(anchor, radius);
-        // Half a slice is enough to face anything at the usual turn rate.
-        let ticks = ticks.min(self.ticks / 2);
-        Plan {
-            action,
-            frames: self.walk(&[self.own.pos.into()], ticks, Some(anchor)).0,
+        let (zone, ticks) = self.watch(anchor, radius);
+        let (mut frames, end) = self.walk(&[self.own.pos.into()], ticks, Some(anchor));
+        if ticks == 0 {
+            self.face(&mut frames, ticks, end, anchor);
         }
+        let zone = Some(zone);
+        Plan { zone, frames }
     }
 
     /// Against an enemy in sight: faces it, watches it, and walks as the style
@@ -517,7 +638,8 @@ impl<'a> Bot<'a> {
     pub fn fight(&self, enemy: &Target, style: Style) -> Plan {
         let distance = enemy.distance;
         let target = center(enemy.player, &self.sim.config);
-        let (action, ticks) = self.watch(target, style.zone_radius());
+        let (zone, ticks) = self.watch(target, style.zone_radius());
+        let zone = Some(zone);
         let side = self.side;
         let (walking_ticks, forward, strafe) = match style {
             Style::Camper => (0, 0, 0),
@@ -532,24 +654,37 @@ impl<'a> Bot<'a> {
         let climb = (enemy.player.pos[1] - self.own.pos[1]).abs();
         if style == Style::Rusher && climb > self.sim.config.step_height {
             let (frames, _) = self.walk(&self.way_to(enemy.player), ticks, Some(target));
-            return Plan { action, frames };
+            return Plan { zone, frames };
         }
 
         let mut own = self.own;
-        let mut frames = Vec::new();
-        for tick in 0..ticks {
-            let mut frame = self.turn(&mut own, target);
-            if tick < walking_ticks {
-                (frame.forward, frame.strafe) = (forward, strafe);
-            } else if frame == Frame::default() {
+        let mut frames = Vec::with_capacity(ticks + 2);
+        // Without any ticks it can still turn.
+        for tick in 0..ticks.max(1) {
+            let walks = tick < walking_ticks;
+            if tick == 0 || !walks {
+                let turn = self.turn(&mut own, target, true);
+                if !turn.is_idle() {
+                    frames.push(turn);
+                }
+            }
+            if !walks && (own.grounded || ticks == 0) {
                 break;
+            }
+            let mut frame = Frame::default();
+            if walks {
+                // In the air, the turn of the first tick is made already.
+                if tick > 0 {
+                    frame = self.turn(&mut own, target, false);
+                }
+                (frame.forward, frame.strafe) = (forward, strafe);
             }
             let is_burst = frame.spend(&mut own.banked);
             let step = wish_direction(own.yaw, frame) * self.sim.config.stride(is_burst);
             own.pos = (Vector::from(own.pos) + step).into();
             frames.push(frame);
         }
-        Plan { action, frames }
+        Plan { zone, frames }
     }
 }
 

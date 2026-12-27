@@ -27,7 +27,7 @@
 
 use rapier3d::prelude::Vector;
 
-use crate::bot::{Bot, Style, Target, facing, wrap};
+use crate::bot::{Bot, Style, Target};
 use crate::combat::center;
 use crate::config::Config;
 use crate::map::Spawn;
@@ -35,9 +35,8 @@ use crate::plan::Plan;
 use crate::resolve;
 use crate::rng::Rng;
 use crate::state::{Player, State, put_vector, state_hash};
-use crate::zone::eye;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const HEADER_LEN: usize = 11;
 const RECORD_LEN: usize = 26 + 3 * 2 * TACTICS.len();
 const CHECKSUM_LEN: usize = 8;
@@ -61,13 +60,11 @@ enum Tactic {
     /// Goes to where it sees the enemy better than the enemy sees it: over a parapet,
     /// from above, or from farther away.
     Climb = 6,
-    /// Throws a grenade.
-    Throw = 7,
     /// Waits out of sight to bank time, before it crosses what the enemy watches.
-    Gather = 8,
+    Gather = 7,
 }
 
-const TACTICS: [Tactic; 9] = [
+const TACTICS: [Tactic; 8] = [
     Tactic::Hold,
     Tactic::Peek,
     Tactic::Push,
@@ -75,7 +72,6 @@ const TACTICS: [Tactic; 9] = [
     Tactic::Flank,
     Tactic::FallBack,
     Tactic::Climb,
-    Tactic::Throw,
     Tactic::Gather,
 ];
 
@@ -106,8 +102,8 @@ const MOST_QUIET: u8 = 6;
 const FRAG: f32 = 100.0;
 const HURT: f32 = 0.6;
 const DEATH: f32 = 50.0;
-/// To have the enemy in the centre of the view as the slice ends, while that one looks
-/// away.
+/// To have the enemy in view as the slice ends, while that one does not have it. Where
+/// they look does not matter, as they can turn before the next one.
 const EDGE: f32 = 25.0;
 /// A metre closer to the enemy, and how much more of that for every quiet slice.
 const METRE: f32 = 0.5;
@@ -118,10 +114,6 @@ const BANKED: f32 = 5.0;
 /// one that it is behind less.
 const CAUTION: f32 = 0.03;
 const MOST_LEAD: i32 = 5;
-/// A grenade, which goes off too late for the forecast, against someone who moves and
-/// how much more against one who stands.
-const GRENADE: f32 = 12.0;
-const GRENADE_AT_STILL: f32 = 20.0;
 /// A whole slice banked before it crosses what someone who stands watches.
 const GATHERED: f32 = 20.0;
 /// How much of what a tactic has brought before is added to the forecast.
@@ -203,8 +195,14 @@ pub fn plan(bot: &Bot, memory: &[u8]) -> (Plan, Vec<u8>) {
         if let Some(escape) = bot.flee(target.player) {
             plan = escape;
         } else {
-            let (tactic, chosen) = memory.choose(bot, &target);
-            plan = bot.avoid_blasts(chosen, &target, Style::Adaptive);
+            // A throw costs nothing that the tactics need, so it goes with any of them.
+            let throw = bot.throw(target.player);
+            let bot = bot.throwing(throw.as_ref());
+            let (tactic, chosen) = memory.choose(&bot, &target);
+            plan = bot.avoid_blasts(chosen, &target, Style::Adaptive, throw.as_ref());
+            if let Some(throw) = throw {
+                plan = throw.before(plan);
+            }
             last = Some(Last {
                 tactic,
                 target: target.index,
@@ -392,22 +390,9 @@ impl Memory {
             0
         };
         let Some(last) = last else { return };
-        let went_off = state.grenades.iter().any(|grenade| {
-            let ticks = i32::from(config.ticks_per_slice);
-            usize::from(grenade.owner) == self.seat && (-ticks..=0).contains(&grenade.fuse)
-        });
         let reward = gained - taken;
-        if went_off {
-            // Whatever it did meanwhile did not bring that about.
-            let throw = Last {
-                tactic: Tactic::Throw,
-                contact: false,
-                ..last
-            };
-            self.credit(throw, gained);
-        }
         if !is_quiet {
-            self.credit(last, if went_off { -taken } else { reward });
+            self.credit(last, reward);
         }
         self.records[last.target].failed = (reward < 0).then_some(last.tactic);
     }
@@ -445,7 +430,6 @@ impl Memory {
         let worth = |(tactic, plan): &(Tactic, Plan)| {
             // What no slice shows by itself.
             let later = match tactic {
-                Tactic::Throw => GRENADE + GRENADE_AT_STILL * still,
                 Tactic::Gather => GATHERED * still * (1.0 - banked),
                 _ => 0.0,
             };
@@ -526,7 +510,6 @@ fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
             Tactic::Flank,
             detour.map(|detour| bot.approach(enemy, &detour, Style::Peeker)),
         );
-        add(Tactic::Throw, bot.throw(target));
         let zone = bot.sim.config.zone_min_radius;
         add(Tactic::Gather, Some(bot.hold(enemy, &path, zone)));
     } else {
@@ -549,9 +532,10 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
     let target = center(enemy, &bot.sim.config);
-    let (action, ticks) = bot.watch(target, AIMED_RADIUS);
+    let (zone, ticks) = bot.watch(target, AIMED_RADIUS);
     let (frames, _) = bot.walk(path, ticks, Some(target));
-    Plan { action, frames }
+    let zone = Some(zone);
+    Plan { zone, frames }
 }
 
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
@@ -690,8 +674,9 @@ impl<'a> Forecast<'a> {
             resolve::play(self.bot.sim, &mut state, &plans, |_| {});
             chance * self.outcome(&state)
         };
-        let idle = plan.frames.iter().filter(|frame| frame.is_idle()).count();
-        self.cases.iter().map(case).sum::<f32>() + BANKED * idle as f32 / self.bot.ticks as f32
+        let banks = plan.banks(&self.bot.sim.config);
+        let banks = f32::from(banks.expect("bots only make valid plans"));
+        self.cases.iter().map(case).sum::<f32>() + BANKED * banks / self.bot.ticks as f32
     }
 
     fn outcome(&self, end: &State) -> f32 {
@@ -715,24 +700,13 @@ impl<'a> Forecast<'a> {
             return fight;
         }
         // Who is better off as the next slice begins.
-        let edge = |viewer: &Player, other: &Player| {
-            if self.bot.sees(viewer, center(other, config)) {
-                1.0 - off_centre(viewer, center(other, config), config)
-            } else {
-                0.0
-            }
+        let sees = |viewer: &Player, other: &Player| {
+            f32::from(self.bot.sees(viewer, center(other, config)))
         };
-        let position = EDGE * (edge(own, enemy) - edge(enemy, own));
+        let position = EDGE * (sees(own, enemy) - sees(enemy, own));
         let closed = (self.distance)(self.bot.own.pos.into()) - (self.distance)(own.pos.into());
         fight + position + self.impatience * closed
     }
-}
-
-/// How far `point` is from the centre of a player's view, 1 being right behind it.
-fn off_centre(viewer: &Player, point: Vector, config: &Config) -> f32 {
-    let offset = point - eye(viewer, config);
-    let angle = wrap(facing(offset).0 - viewer.yaw);
-    angle.abs() as f32 / 18000.0
 }
 
 /// What the target may do and how likely that is, by its habits: what the bot would do
@@ -900,9 +874,9 @@ mod tests {
         };
         let in_sight = tactics(&duel(&sim, false));
         assert!(in_sight.contains(&Tactic::Dodge) && in_sight.contains(&Tactic::FallBack));
-        assert!(!in_sight.contains(&Tactic::Throw) && !in_sight.contains(&Tactic::Gather));
+        assert!(!in_sight.contains(&Tactic::Gather));
         let hidden = tactics(&duel(&sim, true));
-        for tactic in [Tactic::Peek, Tactic::Throw, Tactic::Gather] {
+        for tactic in [Tactic::Peek, Tactic::Gather] {
             assert!(hidden.contains(&tactic), "{tactic:?} not in {hidden:?}");
         }
         assert!(!hidden.contains(&Tactic::Dodge) && !hidden.contains(&Tactic::FallBack));
@@ -913,6 +887,18 @@ mod tests {
                 let valid = sim.validate_plan(&state.encode(), 0, &plan.encode());
                 assert_eq!(valid, Ok::<(), SimError>(()), "{tactic:?}");
             }
+        }
+    }
+
+    #[test]
+    fn it_throws_beside_whatever_else_it_does() {
+        let sim = sim();
+        for is_hidden in [true, false] {
+            let state = duel(&sim, is_hidden);
+            let (plan, _) = plan_for(&sim, &state, &[]);
+            let throws = plan.frames.iter().filter(|frame| frame.power > 0).count();
+            assert_eq!(throws, 1, "{is_hidden}");
+            assert!(plan.zone.is_some());
         }
     }
 

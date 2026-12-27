@@ -28,9 +28,10 @@
 //! events are the shots in player order, then the bullets that hit the level in
 //! bullet order, then those that hit players in the order they took effect, then
 //! the blasts, each followed by those it hurt in player order. A bullet that
-//! leaves the level just stops being listed. A grenade thrown in this slice left
-//! its owner's eye as the first tick began, and is listed from that tick on. In
-//! the tick of its blast it is not listed any more.
+//! leaves the level just stops being listed. A grenade left its owner's eye as the
+//! tick of the throw began, and is listed from that tick on. In the tick of its
+//! blast it is not listed any more. The view of a player includes the turns that
+//! took no tick.
 
 use crate::state::{ALIVE, Bullet, GROUNDED, Grenade, Player, put_vector};
 
@@ -215,6 +216,7 @@ mod tests {
             angvel: [4.0, 5.0, 6.0],
             fuse,
             at_rest: false,
+            wait: 1,
         };
         let event = |kind| Event {
             owner: 1,

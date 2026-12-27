@@ -76,8 +76,7 @@ config :fps_game, FpsGame.Sim,
     bullet_speed: 200.0,
     bullet_damage: 20,
     player_health: 100,
-    # Fastest that a grenade can leave the hand, in metres per second. A throw is
-    # only as fast as its target needs.
+    # Speed of a throw with full power, in metres per second
     grenade_speed: 18.0,
     # Radius of the ball that a grenade is, in metres
     grenade_body_radius: 0.05,
@@ -92,12 +91,12 @@ config :fps_game, FpsGame.Sim,
     grenade_radius: 6.0,
     # Damage at the grenade itself, falling evenly to none at the radius
     grenade_damage: 100,
-    # From the start of the slice of the throw to the blast
+    # From the tick of the throw to the blast
     grenade_fuse_ticks: 90,
-    # From the blast until its owner has a grenade again
-    grenade_cooldown_ticks: 240,
+    # Whole slices after the one of the throw in which its owner has no grenade
+    grenade_cooldown_slices: 2,
     # Share of the slice that a throw reserves
-    grenade_reserve_fraction: 0.6
+    grenade_reserve_fraction: 0.0
   ]
 
 # Configure the endpoint

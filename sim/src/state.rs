@@ -12,10 +12,11 @@
 //!   `vel: 3 x f32`, `owner: u8`,
 //! - per grenade, oldest first, `owner: u8`, `pos: 3 x f32`, `vel: 3 x f32`,
 //!   `angvel: 3 x f32` in radians per second, `fuse: i32`, `at_rest: u8` (0 or
-//!   1). The fuse is the ticks until it goes off. From then on it is 0 or
-//!   negative, and the grenade stays listed, where it went off, until its owner
-//!   may throw again. So there is at most one per player, and a player without
-//!   one can throw. A grenade at rest never moves again.
+//!   1), `wait: u8`. The fuse is the ticks until it goes off. From then on it is 0
+//!   or negative, and the grenade stays listed, where it went off, until its owner
+//!   may throw again: once `wait` more slices have ended. So
+//!   there is at most one per player, and a player without one can throw. A grenade
+//!   at rest never moves again.
 //!
 //! Hosts store and return these bytes untouched.
 
@@ -26,19 +27,20 @@ use crate::error::SimError;
 use crate::map::Spawn;
 use crate::rng::Rng;
 
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 pub const HEADER_LEN: usize = 24;
 pub const PLAYER_LEN: usize = 37;
 pub const BULLET_LEN: usize = 29;
-pub const GRENADE_LEN: usize = 42;
+pub const GRENADE_LEN: usize = 43;
 /// Of one player in [`State::scores`].
 pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
 
-/// The longest fuse and the longest cooldown that a config can hold.
-const FUSE_RANGE: RangeInclusive<i32> = -(u16::MAX as i32)..=u16::MAX as i32;
+/// The longest fuse that a config can hold. After the blast it stops counting at the
+/// other end.
+pub const FUSE_RANGE: RangeInclusive<i32> = -(u16::MAX as i32)..=u16::MAX as i32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
@@ -50,8 +52,8 @@ pub struct State {
     pub players: Vec<Player>,
     /// In flight, in the order they were fired.
     pub bullets: Vec<Bullet>,
-    /// In the order they were thrown, those of one slice in player order. At
-    /// most one per player.
+    /// In the order they were thrown, those of one tick in player order. At most
+    /// one per player.
     pub grenades: Vec<Grenade>,
 }
 
@@ -95,6 +97,8 @@ pub struct Grenade {
     pub fuse: i32,
     /// Whether it has stopped for good.
     pub at_rest: bool,
+    /// Slices to end before it is forgotten and its owner has the next one.
+    pub wait: u8,
 }
 
 impl State {
@@ -137,7 +141,7 @@ impl State {
             put_vector(&mut bytes, grenade.vel);
             put_vector(&mut bytes, grenade.angvel);
             bytes.extend(grenade.fuse.to_le_bytes());
-            bytes.push(u8::from(grenade.at_rest));
+            bytes.extend([u8::from(grenade.at_rest), grenade.wait]);
         }
         bytes
     }
@@ -306,7 +310,7 @@ impl Grenade {
     }
 
     fn decode(bytes: &[u8; GRENADE_LEN], player_count: u8) -> Option<Grenade> {
-        let [owner, words @ .., at_rest] = bytes;
+        let [owner, words @ .., at_rest, wait] = bytes;
         let (words, _) = words.as_chunks::<4>();
         let float = |index: usize| f32::from_le_bytes(words[index]);
         let grenade = Grenade {
@@ -316,6 +320,7 @@ impl Grenade {
             angvel: [float(6), float(7), float(8)],
             fuse: i32::from_le_bytes(words[9]),
             at_rest: *at_rest == 1,
+            wait: *wait,
         };
         let finite = |vector: [f32; 3]| vector.iter().all(|value| value.is_finite());
         let valid = grenade.owner < player_count
@@ -389,6 +394,7 @@ mod tests {
                     angvel: [10.0, 20.0, 30.0],
                     fuse: -239,
                     at_rest: false,
+                    wait: 3,
                 },
                 Grenade {
                     owner: 0,
@@ -397,6 +403,7 @@ mod tests {
                     angvel: [0.0; 3],
                     fuse: 30,
                     at_rest: true,
+                    wait: 1,
                 },
             ],
         }
@@ -424,8 +431,8 @@ mod tests {
     #[test]
     fn layout_is_fixed() {
         let bytes = state().encode();
-        assert_eq!(bytes.len(), GRENADES + 42 * 2);
-        assert_eq!(bytes[..7], [5, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes.len(), GRENADES + 43 * 2);
+        assert_eq!(bytes[..7], [6, 0, 2, 4, 3, 2, 1]);
         assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
         assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
         assert_eq!(bytes[19..23], 1u32.to_le_bytes());
@@ -449,15 +456,15 @@ mod tests {
         assert_eq!(bytes[GRENADES + 13..GRENADES + 17], (-1f32).to_le_bytes());
         assert_eq!(bytes[GRENADES + 25..GRENADES + 29], 10f32.to_le_bytes());
         assert_eq!(bytes[GRENADES + 37..GRENADES + 41], (-239i32).to_le_bytes());
-        // Still moving, then the next one, of player 0.
-        assert_eq!(bytes[GRENADES + 41..GRENADES + 43], [0, 0]);
-        assert_eq!(bytes[GRENADES + 83], 1);
+        // Still moving and 3 slices to wait, then the next one, of player 0.
+        assert_eq!(bytes[GRENADES + 41..GRENADES + 44], [0, 3, 0]);
+        assert_eq!(bytes[GRENADES + 84..], [1, 1]);
     }
 
     #[test]
     fn wrong_length_is_rejected() {
         let mut bytes = state().encode();
-        let lengths = [0, 22, 23, 24, 24 + 37, BULLETS, GRENADES, GRENADES + 42];
+        let lengths = [0, 22, 23, 24, 24 + 37, BULLETS, GRENADES, GRENADES + 43];
         for len in lengths.into_iter().chain([bytes.len() - 1]) {
             assert_eq!(State::decode(&bytes[..len]), Err(SimError::BadState));
         }
@@ -476,13 +483,13 @@ mod tests {
 
     #[test]
     fn wrong_version_is_rejected() {
-        assert_eq!(decode_with(0, &[4, 0]), Err(SimError::BadState));
+        assert_eq!(decode_with(0, &[5, 0]), Err(SimError::BadState));
     }
 
     #[test]
     fn zero_players_are_rejected() {
         let mut bytes = [0; HEADER_LEN];
-        bytes[0] = 5;
+        bytes[0] = 6;
         assert_eq!(State::decode(&bytes), Err(SimError::BadState));
     }
 

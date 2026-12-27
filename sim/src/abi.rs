@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{BotPlan, Burst, Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 7;
+const ABI_VERSION: u32 = 8;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -80,7 +80,7 @@ pub extern "C" fn sim_ticks_per_slice() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::ticks_per_slice))
 }
 
-/// Largest view delta in centidegrees of a frame that is no burst frame, or 0
+/// Largest view delta in centidegrees of a timed frame that is no burst frame, or 0
 /// before a successful [`sim_init`]. [`sim_burst`] tells the cap of a certain
 /// frame.
 #[unsafe(no_mangle)]
@@ -137,28 +137,32 @@ pub unsafe extern "C" fn sim_aim(
     )
 }
 
-/// Outputs where a grenade that the player threw at the point `x`, `y`, `z` as
-/// the next slice begins would be after each tick up to its blast, whether or not
-/// the player has one: `u32 count`, then `count` times `3 x f32`, little-endian.
-/// The first position is one tick after it left the eye, the last is that of the
-/// blast.
+/// Outputs where the grenade that a plan throws would be after each tick up to its
+/// blast, whether or not the player has one: `u32 count`, then `count` times `3 x
+/// f32`, little-endian. The first position is one tick after it left the eye, the
+/// last is that of the blast. The count is 0 if the plan has no throw. What the plan
+/// does before the throw counts, what comes after it does not.
 ///
 /// # Safety
 ///
-/// `state_ptr` must be valid for reads of `state_len` bytes.
+/// Each pointer must be valid for reads of its length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_grenade_path(
     state_ptr: *const u8,
     state_len: usize,
     player: u32,
-    x: f32,
-    y: f32,
-    z: f32,
+    plan_ptr: *const u8,
+    plan_len: usize,
 ) -> u32 {
-    // SAFETY: the caller guarantees the range is readable.
-    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, plan) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(plan_ptr, plan_len),
+        )
+    };
     status(
-        with_sim(|sim| sim.grenade_path(state, player, [x, y, z])).map(|path| {
+        with_sim(|sim| sim.grenade_path(state, player, plan)).map(|path| {
             let mut output = Vec::with_capacity(4 + 12 * path.len());
             output.extend((path.len() as u32).to_le_bytes());
             for position in path {
@@ -169,10 +173,17 @@ pub unsafe extern "C" fn sim_grenade_path(
     )
 }
 
-/// Outputs, as `3 x u32`, little-endian, what a plan so far makes of the time that
-/// the player has banked: the banked ticks that it has not spent, the largest view
-/// delta of its next frame in centidegrees, and the ticks that it would bank for
-/// the next slice if nothing were added. A plan without frames asks about the state
+/// Outputs, as `4 x u32`, little-endian, what a plan so far makes of the time that
+/// the player has banked, and how far its next frame may turn:
+///
+/// - the banked ticks that it has not spent,
+/// - the largest view delta of its next frame if that walks or jumps, in
+///   centidegrees,
+/// - the same if it only turns: `0xffff_ffff` for no cap while the player stands on
+///   the ground, and what a tick allows in the air, where more is lost,
+/// - the ticks that it would bank for the next slice if nothing were added.
+///
+/// A plan without frames asks about the state
 /// itself, which may also come from [`sim_preview`].
 ///
 /// # Safety
@@ -197,9 +208,11 @@ pub unsafe extern "C" fn sim_burst(
         let Burst {
             left,
             turn_cap,
+            standing_turn_cap,
             banks,
         } = burst;
-        OUTPUT.set([left, turn_cap, banks].map(u32::to_le_bytes).concat());
+        let values = [left, turn_cap, standing_turn_cap, banks];
+        OUTPUT.set(values.map(u32::to_le_bytes).concat());
     }))
 }
 
@@ -298,7 +311,8 @@ pub unsafe extern "C" fn sim_resolve(
     }))
 }
 
-/// Advances one player by exactly the frames in its plan. Outputs,
+/// Advances one player by exactly the frames in its plan. Turns at its end are made
+/// in the state, but take no tick, so the trace does not show them. Outputs,
 /// little-endian: `u32 state_len`, the encoded state, in which the player has
 /// banked what the plan left of it, `u8` 0 or 1 for whether the
 /// plan's zone is live in that state, then that player's trace.
@@ -428,7 +442,7 @@ mod tests {
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_preview(ptr, len, 0, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
-            assert_eq!(unsafe { sim_grenade_path(ptr, len, 0, 0.0, 0.0, 0.0) }, 1);
+            assert_eq!(unsafe { sim_grenade_path(ptr, len, 0, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_bot_plan(ptr, len, 0, 0, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
@@ -477,7 +491,7 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
             // Player 0 moves forward for one tick, player 1 idles.
-            let plans = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let plans = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(resolve(&state, &plans), 0);
 
             let expected = sim.resolve(&state, &plans).unwrap();
@@ -491,7 +505,7 @@ mod tests {
             assert_eq!(expected.trace[..3], [2, 60, 0]);
 
             assert_eq!(resolve(&state[1..], &plans), 4);
-            assert_eq!(resolve(&state, &plans[..11]), 5);
+            assert_eq!(resolve(&state, &plans[..12]), 5);
         });
     }
 
@@ -513,7 +527,7 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
-            let plan = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            let plan = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(preview(&state, 1, &plan), 0);
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
@@ -525,7 +539,7 @@ mod tests {
             assert_eq!(output[state_end + 1..], expected.trace);
 
             assert_eq!(preview(&state[1..], 1, &plan), 4);
-            assert_eq!(preview(&state, 1, &plan[..9]), 5);
+            assert_eq!(preview(&state, 1, &plan[..10]), 5);
             assert_eq!(preview(&state, 2, &plan), 11);
         });
     }
@@ -549,22 +563,25 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             assert_eq!(sim_ticks_per_slice(), 60);
             assert_eq!(sim_turn_cap(), 600);
-            assert_eq!(sim_grenade_reserved_ticks(), 36);
+            assert_eq!(sim_grenade_reserved_ticks(), 0);
         });
     }
 
     #[test]
     fn grenade_path_is_output_with_its_length() {
         with_fresh_instance(|| {
-            let path = |state: &[u8], player, x| {
-                // SAFETY: the slice is readable.
-                unsafe { sim_grenade_path(state.as_ptr(), state.len(), player, x, 0.0, 6.0) }
+            let path = |state: &[u8], player, plan: &[u8]| {
+                let (state_ptr, plan_ptr) = (state.as_ptr(), plan.as_ptr());
+                // SAFETY: both slices are readable.
+                unsafe { sim_grenade_path(state_ptr, state.len(), player, plan_ptr, plan.len()) }
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(1, 0).unwrap();
-            assert_eq!(path(&state, 0, -16.0), 0);
-            let expected = sim.grenade_path(&state, 0, [-16.0, 0.0, 6.0]).unwrap();
+            // 45 degrees up with half the power.
+            let throw = [1, 0, 0, 0, 0, 0, 50, 0, 0, 0x94, 0x11];
+            assert_eq!(path(&state, 0, &throw), 0);
+            let expected = sim.grenade_path(&state, 0, &throw).unwrap();
             assert_eq!(expected.len(), 90);
             let output = output();
             assert_eq!(output[..4], 90u32.to_le_bytes());
@@ -572,9 +589,13 @@ mod tests {
             let positions: Vec<u8> = positions.flat_map(|value| value.to_le_bytes()).collect();
             assert_eq!(output[4..], positions);
 
-            assert_eq!(path(&state, 0, f32::NAN), 14);
-            assert_eq!(path(&state, 1, 0.0), 11);
-            assert_eq!(path(&state[1..], 0, 0.0), 4);
+            assert_eq!(path(&state, 0, &[0, 0, 0]), 0);
+            // SAFETY: the output buffer is untouched since the last call.
+            let nothing = unsafe { slice::from_raw_parts(sim_out_ptr(), sim_out_len()) };
+            assert_eq!(nothing, [0; 4]);
+            assert_eq!(path(&state, 0, &throw[..10]), 5);
+            assert_eq!(path(&state, 1, &throw), 11);
+            assert_eq!(path(&state[1..], 0, &throw), 4);
         });
     }
 
@@ -654,26 +675,28 @@ mod tests {
     fn validate_plan_returns_the_plan_error_code() {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
-            let mut too_long = vec![61, 0, 0];
-            too_long.resize(3 + 7 * 61, 0);
-            // A zone of radius 0, then one of the largest radius with 13 frames.
-            let mut bad_zone = vec![0, 0, 1];
-            bad_zone.resize(3 + 16, 0);
-            let mut over_budget = vec![13, 0, 1];
-            over_budget.resize(3 + 16 + 7 * 13, 0);
-            over_budget[15..19].copy_from_slice(&4f32.to_le_bytes());
-            // 900 centidegrees to the left.
-            let fast = [1, 0, 0, 0, 0, 0, 0x84, 0x03, 0, 0];
+            let frames = |header: &[u8], count: usize, frame: [u8; 8]| {
+                [header, frame.repeat(count).as_slice()].concat()
+            };
+            let zone = |count, radius: f32| {
+                let anchor_and_radius = [0.0, 0.0, 0.0, radius].map(f32::to_le_bytes);
+                [&[count, 0, 1], anchor_and_radius.as_flattened()].concat()
+            };
+            // 900 centidegrees to the left while walking.
+            let fast = [1, 0, 0, 1, 0, 0, 0, 0x84, 0x03, 0, 0];
             let state = state_with_banked(2, 1);
             for (plan, code) in [
                 (&[0, 0, 0][..], 0),
                 (&[1, 0, 0], 5),
-                (&too_long, 7),
-                (&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0], 8),
-                (&[1, 0, 0, 0, 0, 2, 0, 0, 0, 0], 9),
-                (&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
-                (&bad_zone, 12),
-                (&over_budget, 13),
+                (&frames(&[61, 0, 0], 61, [0; 8]), 7),
+                (&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0], 8),
+                (&[1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0], 9),
+                (&[1, 0, 0, 1, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
+                // The same without walking.
+                (&[1, 0, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 0),
+                (&zone(0, 0.0), 12),
+                (&frames(&zone(13, 4.0), 13, [0; 8]), 13),
+                (&[1, 0, 0, 0, 0, 0, 101, 0, 0, 0, 0], 14),
                 (&fast, 0),
             ] {
                 assert_eq!(validate_plan(&state, 0, plan), code, "{plan:?}");
@@ -695,14 +718,17 @@ mod tests {
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let state = state_with_banked(2, 2);
-            let walk = [1, 0, 0, 0, 0, 0, 0];
+            let walk = [1, 0, 0, 0, 0, 0, 0, 0];
+            let jump = [0, 0, 1, 0, 0, 0, 0, 0];
             let plan =
-                |frames: &[[u8; 7]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
+                |frames: &[[u8; 8]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
             for (player, frames, expected) in [
-                (0, &[][..], [2u32, 900, 60]),
-                (0, &[walk, [0; 7]], [1, 900, 59]),
-                (0, &[walk; 3], [0, 600, 57]),
-                (1, &[walk], [0, 600, 59]),
+                (0, &[][..], [2u32, 900, u32::MAX, 60]),
+                (0, &[walk, [0; 8]], [1, 900, u32::MAX, 59]),
+                // Off the ground.
+                (0, &[jump], [1, 900, 600, 59]),
+                (0, &[walk; 3], [0, 600, u32::MAX, 57]),
+                (1, &[walk], [0, 600, u32::MAX, 59]),
             ] {
                 assert_eq!(burst(&state, player, &plan(frames)), 0);
                 assert_eq!(output(), expected.map(u32::to_le_bytes).concat());

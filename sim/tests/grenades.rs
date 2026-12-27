@@ -1,13 +1,15 @@
 //! Grenades with the fixture constants: thrown from the eye, 1.6 m above the feet, at
-//! up to 18 m/s, under a gravity of 20 m/s². They are balls of 5 cm in radius. They go off after 90 ticks, 1.5 s,
-//! reach 6 m, and are back 240 ticks later.
+//! up to 18 m/s, under a gravity of 20 m/s². They are balls of 5 cm in radius. They go
+//! off 90 ticks, 1.5 s, after the throw, reach 6 m, and their owner has the next one two
+//! slices after the slice of the throw.
 
 mod common;
 
 use common::{
-    ARENA, EAST, FORWARD, NORTH, OFFICE, Plan, TICKS, Tick, bullet, distance, forward, idle,
-    length, map, match_of, play, player, sim, sim_on, sim_on_with, sim_with,
+    ARENA, BACK, EAST, FORWARD, IDLE, JUMP, NORTH, OFFICE, Plan, TICKS, Tick, bullet, distance,
+    forward, idle, length, map, match_of, play, player, sim, sim_on, sim_on_with, sim_with,
 };
+use fps_sim::plan::Frame;
 use fps_sim::state::{Grenade, Player, State};
 use fps_sim::trace::EventKind;
 use fps_sim::{Sim, SimError};
@@ -32,6 +34,7 @@ fn lying(owner: u8, pos: [f32; 3], fuse: i32) -> Grenade {
         angvel: [0.0; 3],
         fuse,
         at_rest: true,
+        wait: 2,
     }
 }
 
@@ -60,9 +63,15 @@ fn follow(map: &str, constants: &[(&str, f64)], grenade: Grenade, ticks: usize) 
     states
 }
 
-fn path(sim: &Sim, thrower: Player, target: [f32; 3]) -> Vec<[f32; 3]> {
+/// The path of the grenade that `plan` throws.
+fn path(sim: &Sim, thrower: Player, plan: &Plan) -> Vec<[f32; 3]> {
     let state = match_of(&[thrower]).encode();
-    sim.grenade_path(&state, 0, target).unwrap()
+    sim.grenade_path(&state, 0, &plan.encode()).unwrap()
+}
+
+/// Throws as the slice begins, having turned by that much.
+fn throw(yaw: i16, pitch: i16, power: u8) -> Plan {
+    idle().throw(yaw, pitch, power)
 }
 
 /// Tick, owner, victim, damage and whether it killed, of everyone hurt by a
@@ -108,51 +117,102 @@ fn damage(pos: [f32; 3], feet: &[[f32; 3]]) -> Vec<u32> {
     damage
 }
 
+/// Where a ball is some ticks after it left `from` with the speed `vel`, as long as it
+/// meets nothing.
+fn on_parabola(from: [f32; 3], vel: [f32; 3], ticks: usize) -> [f32; 3] {
+    let time = ticks as f32 / 60.0;
+    let fall = [0.0, 10.0 * time * time, 0.0];
+    [0, 1, 2].map(|axis| from[axis] + vel[axis] * time - fall[axis])
+}
+
 #[test]
-fn the_arc_passes_through_a_target_within_reach() {
+fn it_leaves_along_the_view_with_its_share_of_the_highest_speed() {
     let sim = sim();
-    // Along the open west lane and across the middle, on the floor and above it.
-    for (from, target) in [
-        ([-16.0, 0.0, 16.0], [-16.0, 0.0, 6.0]),
-        ([-16.0, 0.0, 16.0], [-16.0, 0.0, 2.0]),
-        ([-4.0, 0.0, 0.0], [5.0, 0.0, -4.0]),
-        ([-4.0, 0.0, 0.0], [3.0, 5.0, -4.0]),
+    // In the middle of the arena, with nothing around for the first 20 ticks.
+    let thrower = player([0.0, 0.0, 0.0], NORTH);
+    let eye = [0.0, 1.6, 0.0];
+    for (yaw, pitch, power) in [
+        (0, 0, 100),
+        (0, 4500, 100),
+        (9000, 4500, 50),
+        (-13000, 7000, 73),
+        (17000, 3000, 20),
+        (0, 8900, 1),
     ] {
-        let path = path(&sim, player(from, NORTH), target);
-        let nearest = path
-            .windows(2)
-            .map(|pair| {
-                // Of a point to the line between two positions.
-                let along = [0, 1, 2].map(|axis| pair[1][axis] - pair[0][axis]);
-                let to = [0, 1, 2].map(|axis| target[axis] - pair[0][axis]);
-                let dot: f32 = (0..3).map(|axis| along[axis] * to[axis]).sum();
-                let share = (dot / length(along).powi(2).max(1e-9)).clamp(0.0, 1.0);
-                distance(
-                    target,
-                    [0, 1, 2].map(|axis| pair[0][axis] + along[axis] * share),
-                )
-            })
-            .fold(f32::MAX, f32::min);
-        // On the floor, the ball touches before its centre gets there.
-        let allowed = if target[1] == 0.0 { 0.2 } else { 0.01 };
-        assert!(nearest <= allowed, "{target:?} missed by {nearest}");
+        let path = path(&sim, thrower, &throw(yaw, pitch, power));
+        assert_eq!(path.len(), 90);
+        let speed = 18.0 * f32::from(power) / 100.0;
+        let [yaw, pitch] = [yaw, pitch].map(|angle| (f32::from(angle) / 100.0).to_radians());
+        let level = speed * pitch.cos();
+        // Yaw 0 looks to -z and turns left, to -x.
+        let vel = [-yaw.sin() * level, speed * pitch.sin(), -yaw.cos() * level];
+        for ticks in [1, 10, 20] {
+            let expected = on_parabola(eye, vel, ticks);
+            let off = distance(path[ticks - 1], expected);
+            assert!(off < 2e-3, "{yaw} {pitch} {power}: {off} after {ticks}");
+        }
     }
 }
 
 #[test]
-fn a_target_out_of_reach_gets_the_45_degree_throw() {
-    let path = path(
-        &sim(),
-        player([-16.0, 0.0, 18.0], NORTH),
-        [-16.0, 0.0, -60.0],
+fn it_leaves_from_where_the_player_is_and_looks_when_the_frame_is_reached() {
+    let sim = sim();
+    let thrower = player([-16.0, 0.0, 16.0], NORTH);
+    let walk = forward(20);
+    // 20 ticks of 7 m/s.
+    let there = [-16.0, 1.6, 16.0 - 20.0 * 7.0 / 60.0];
+    let start = |plan: &Plan| path(&sim, thrower, plan)[0];
+    let speed = 9.0;
+
+    // Turning and throwing at once, with whatever comes after it.
+    let plan = walk.clone().throw(9000, 0, 50).turn(9000, 0).hold(BACK, 30);
+    let expected = on_parabola(there, [-speed, 0.0, 0.0], 1);
+    assert!(
+        distance(start(&plan), expected) < 5e-3,
+        "{:?}",
+        start(&plan)
     );
-    // 18 * sin(45 degrees) = 12.728 m/s each way, for a sixtieth of a second.
-    let step = 12.728 / 60.0;
-    let fall = 20.0 / 2.0 / 3600.0;
-    assert!((path[0][2] - (18.0 - step)).abs() < 1e-3, "{:?}", path[0]);
-    assert!((path[0][1] - (1.6 + step - fall)).abs() < 1e-3);
-    // The parabola after half a second.
-    assert!((path[29][1] - (1.6 + 12.728 / 2.0 - 2.5)).abs() < 1e-3);
+    // The turns before it count, the one after it does not.
+    let plan = walk.clone().turn(-9000, 0).throw(0, 0, 50).turn(5000, 0);
+    let expected = on_parabola(there, [speed, 0.0, 0.0], 1);
+    assert!(
+        distance(start(&plan), expected) < 5e-3,
+        "{:?}",
+        start(&plan)
+    );
+    // On a frame that walks, it leaves before the step.
+    let step = Frame {
+        power: 50,
+        ..FORWARD
+    };
+    let plan = walk.hold(step, 1).hold(FORWARD, 10);
+    let expected = on_parabola(there, [0.0, 0.0, -speed], 1);
+    assert!(
+        distance(start(&plan), expected) < 5e-3,
+        "{:?}",
+        start(&plan)
+    );
+}
+
+#[test]
+fn a_throw_in_mid_air_turns_no_faster_than_the_player_can() {
+    let sim = sim();
+    let thrower = player([0.0; 3], NORTH);
+    // 6 of the 90 degrees that it asks for, by a jump of 10 ticks.
+    let plan = idle().hold(JUMP, 1).hold(IDLE, 9).throw(9000, 0, 100);
+    let path = path(&sim, thrower, &plan);
+    let step = [path[1][0] - path[0][0], path[1][2] - path[0][2]];
+    let yaw = (-step[0]).atan2(-step[1]).to_degrees();
+    assert!((yaw - 6.0).abs() < 0.05, "{yaw}");
+    // The sum of (6 - k / 3) / 60 for k in 1..=10.
+    let height = 1.6 + 0.6944;
+    assert!((path[0][1] - height).abs() < 5e-3, "{:?}", path[0]);
+}
+
+#[test]
+fn a_plan_without_a_throw_has_no_path() {
+    let plan = forward(10).turn(9000, 0).watch([0.0; 3], 1.0);
+    assert_eq!(path(&sim(), player([0.0; 3], NORTH), &plan), [[0.0; 3]; 0]);
 }
 
 #[test]
@@ -212,21 +272,31 @@ fn it_slides_then_rolls_and_friction_stops_it() {
 }
 
 #[test]
-fn a_thrown_grenade_goes_off_near_its_target_in_the_open() {
+fn a_lob_lands_by_its_power_and_comes_to_rest() {
     let thrower = player([-12.0, 0.0, 17.0], NORTH);
     let long_fuse = sim_with(&[("grenade_fuse_ticks", 200.0)]);
-    for (aim, farther) in [(2.0, 1.5), (5.0, 2.5), (10.0, 3.0)] {
-        let target = [-12.0, 0.0, 17.0 - aim];
-        let blast = path(&sim(), thrower, target)[89];
-        let overshoot = target[2] - blast[2];
-        assert!((0.0..farther).contains(&overshoot), "{aim}: {overshoot}");
+    let mut last = 0.0;
+    for power in [30, 50, 70, 90] {
+        let plan = throw(0, 4500, power);
+        let path = path(&long_fuse, thrower, &plan);
+        let landed = path.iter().position(|pos| pos[1] < RADIUS + 0.02).unwrap();
+        // From 1.55 m above where it touches the floor, at 45 degrees.
+        let each_way = 18.0 * f32::from(power) / 100.0 / 2f32.sqrt();
+        let time = (each_way + (each_way * each_way + 2.0 * 20.0 * 1.55).sqrt()) / 20.0;
+        let flown = 17.0 - path[landed][2];
+        assert!((flown - each_way * time).abs() < 0.3, "{power}: {flown}");
+        assert!(flown > last);
+        last = flown;
 
-        // It comes to rest on the floor, not in mid-air.
-        let path = path(&long_fuse, thrower, target);
+        // It comes to rest on the floor a few metres on, not in mid-air.
         let rest = path[199];
         assert!((rest[1] - RADIUS).abs() < SINKING, "{rest:?}");
+        assert!(
+            (0.0..4.5).contains(&(path[landed][2] - rest[2])),
+            "{rest:?}"
+        );
         let still = path.iter().position(|pos| *pos == rest).unwrap();
-        assert!(still < 130 && path[still..].iter().all(|pos| *pos == rest));
+        assert!(still < 150 && path[still..].iter().all(|pos| *pos == rest));
     }
 }
 
@@ -234,11 +304,9 @@ fn a_thrown_grenade_goes_off_near_its_target_in_the_open() {
 fn the_farthest_throw_lands_before_it_goes_off() {
     // From 1.6 m up, 18 m/s reach 17.7 m.
     let thrower = player([-12.0, 0.0, 19.0], NORTH);
-    for aim in [17.7, 30.0] {
-        let path = path(&sim(), thrower, [-12.0, 0.0, 19.0 - aim]);
-        let landed = path.iter().position(|pos| pos[1] < RADIUS + 0.02).unwrap();
-        assert!((75..86).contains(&landed), "{aim}: {landed}");
-    }
+    let path = path(&sim(), thrower, &throw(0, 4500, 100));
+    let landed = path.iter().position(|pos| pos[1] < RADIUS + 0.02).unwrap();
+    assert!((75..86).contains(&landed), "{landed}");
 }
 
 #[test]
@@ -271,37 +339,71 @@ fn it_rests_on_walkable_slopes_only() {
     assert!(!steep.at_rest && steep.pos[2] > -7.7, "{steep:?}");
 }
 
-/// Throws that bounce off walls and furniture, or roll far.
-fn eventful_throws() -> Vec<(&'static str, Player, [f32; 3])> {
+/// Throws that bounce off walls and furniture, or roll far, some of them after a walk,
+/// a turn or a jump.
+fn eventful_throws() -> Vec<(&'static str, Player, Plan)> {
     let mut throws = vec![
-        (ARENA, player([-12.0, 0.0, 16.0], NORTH), [-12.0, 0.0, 6.0]),
-        (ARENA, player([-12.0, 0.0, 4.0], NORTH), [-8.0, 2.0, 4.5]),
-        (ARENA, player([-16.0, 0.0, 2.0], NORTH), [-15.5, 1.0, -7.0]),
-        (OFFICE, player([-9.0, 0.0, 0.0], NORTH), [-7.0, 1.0, 0.3]),
+        (ARENA, player([-12.0, 0.0, 16.0], NORTH), throw(0, 2000, 80)),
+        (
+            ARENA,
+            player([-12.0, 0.0, 4.0], NORTH),
+            throw(-9500, 500, 60),
+        ),
+        (
+            ARENA,
+            player([-16.0, 0.0, 2.0], NORTH),
+            throw(-300, -500, 90),
+        ),
+        (OFFICE, player([-9.0, 0.0, 0.0], NORTH), throw(-8000, 0, 40)),
         (
             OFFICE,
             player([-16.0, 0.0, 13.0], NORTH),
-            [-20.0, 0.0, 16.0],
+            throw(12700, 1000, 70),
         ),
-        (OFFICE, player([5.0, 0.0, 9.5], NORTH), [6.0, 0.5, 7.0]),
+        (
+            OFFICE,
+            player([5.0, 0.0, 9.5], NORTH),
+            throw(-2000, -2000, 50),
+        ),
+        (
+            ARENA,
+            player([-16.0, 0.0, 16.0], NORTH),
+            forward(25)
+                .turn(4000, 0)
+                .throw(4000, 3000, 75)
+                .turn(-8000, -3000)
+                .hold(FORWARD, 30),
+        ),
+        (
+            OFFICE,
+            player([-9.0, 0.0, 6.0], NORTH),
+            idle()
+                .turn(-9000, 0)
+                .hold(JUMP, 1)
+                .hold(FORWARD, 12)
+                .throw(-9000, 9000, 65)
+                .hold(IDLE, 5),
+        ),
     ];
     for step in 0..12 {
-        let angle = step as f32 * std::f32::consts::TAU / 12.0;
-        let target = [angle.sin() * 6.0 - 4.0, 0.0, angle.cos() * 6.0 + 3.0];
-        throws.push((OFFICE, player([-4.0, 0.0, 3.0], NORTH), target));
-        throws.push((ARENA, player([-4.0, 0.0, 3.0], NORTH), target));
+        let yaw = (step * 3000 - 18000) as i16;
+        let lob = throw(yaw, 1000 + 500 * (step % 5) as i16, 70);
+        throws.push((OFFICE, player([-4.0, 0.0, 3.0], NORTH), lob.clone()));
+        throws.push((ARENA, player([-4.0, 0.0, 3.0], NORTH), lob));
     }
     throws
 }
 
 #[test]
 fn a_tick_depends_on_nothing_but_the_encoded_state() {
-    for (map, thrower, target) in eventful_throws() {
-        let throw = [idle().throw(target)];
+    for (map, thrower, plan) in eventful_throws() {
+        // Only throws at the start fit into slices of a single tick.
+        if plan.frames.len() > 1 {
+            continue;
+        }
+        let throw = [plan];
         let start = match_of(&[thrower]);
-        let path = sim_on(map)
-            .grenade_path(&start.encode(), 0, target)
-            .unwrap();
+        let path = path(&sim_on(map), thrower, &throw[0]);
         // All ticks in slices of 60, and with the state encoded and decoded after
         // each one.
         for (constants, slices) in [(&[][..], 2), (&[ONE_TICK][..], 90)] {
@@ -316,45 +418,51 @@ fn a_tick_depends_on_nothing_but_the_encoded_state() {
                 ends.extend(blasts(&ticks).iter().map(|(_, _, point)| *point));
                 state = next;
             }
-            assert_eq!(positions, path[..89], "{map} {target:?} {constants:?}");
-            assert_eq!(ends, path[89..], "{map} {target:?} {constants:?}");
+            assert_eq!(positions, path[..89], "{map} {throw:?} {constants:?}");
+            assert_eq!(ends, path[89..], "{map} {throw:?} {constants:?}");
         }
     }
 }
 
 #[test]
 fn the_path_is_what_resolving_does() {
-    let sim = sim_on(OFFICE);
-    let state = sim.initial_state(2, 0).unwrap();
-    let state = State::decode(&state).unwrap();
-    for target in [[-12.0, 1.0, -13.0], [-5.0, 4.0, -9.0], [0.0, 0.0, 0.0]] {
-        let expected = sim.grenade_path(&state.encode(), 1, target).unwrap();
+    for (map, thrower, plan) in eventful_throws() {
+        let sim = sim_on(map);
+        // Someone far away has the lower index.
+        let state = match_of(&[player([19.0, 0.0, 19.0], NORTH), thrower]);
+        let ask = |state: &State| sim.grenade_path(&state.encode(), 1, &plan.encode());
+        let expected = ask(&state).unwrap();
         assert_eq!(expected.len(), 90);
-        let throw = [idle(), forward(20).throw(target)];
-        let (middle, first) = play(&sim, &state, &throw);
+        let until = plan.frames.iter().take_while(|frame| frame.power == 0);
+        let start = until.filter(|frame| frame.is_timed()).count();
+
+        let (middle, first) = play(&sim, &state, &[idle(), plan.clone()]);
         let (_, second) = play(&sim, &middle, &[idle(), idle()]);
+        let (_, third) = play(&sim, &middle, &[idle(), idle()]);
+        assert_eq!(second, third);
         let ticks: Vec<_> = first.iter().chain(&second).cloned().collect();
-        for (index, tick) in ticks[..89].iter().enumerate() {
+        assert!(ticks[..start].iter().all(|tick| tick.grenades.is_empty()));
+        for (index, tick) in ticks[start..start + 89].iter().enumerate() {
             let [grenade] = tick.grenades[..] else {
                 panic!("{:?}", tick.grenades);
             };
-            assert_eq!(grenade.owner, 1);
-            assert_eq!(grenade.pos, expected[index]);
+            assert_eq!(
+                (grenade.owner, grenade.pos),
+                (1, expected[index]),
+                "{plan:?}"
+            );
             assert_eq!(grenade.fuse, 89 - index as i32);
         }
-        assert_eq!(blasts(&ticks), [(89, 1, expected[89])]);
-        assert!(ticks[89..].iter().all(|tick| tick.grenades.is_empty()));
+        // The fuse runs from the tick of the throw.
+        assert_eq!(blasts(&ticks), [(start + 89, 1, expected[89])]);
+
         // Having no grenade makes no difference to the question.
-        assert_eq!(
-            sim.grenade_path(&middle.encode(), 0, target).unwrap().len(),
-            90
-        );
         let again = State {
             players: state.players.clone(),
             ..middle
         };
-        let again = sim.grenade_path(&again.encode(), 1, target).unwrap();
-        assert_eq!(again, expected);
+        assert!(!again.grenades.is_empty());
+        assert_eq!(ask(&again).unwrap(), expected);
     }
 }
 
@@ -362,11 +470,12 @@ fn the_path_is_what_resolving_does() {
 fn bad_questions_about_paths_are_refused() {
     let state = match_of(&[player([0.0; 3], NORTH)]).encode();
     let sim = sim();
-    let ask = |state: &[u8], player, x| sim.grenade_path(state, player, [x, 0.0, 0.0]);
-    assert_eq!(ask(&state, 1, 0.0), Err(SimError::BadPlayerIndex));
-    assert_eq!(ask(&state[1..], 0, 0.0), Err(SimError::BadState));
-    assert_eq!(ask(&state, 0, f32::INFINITY), Err(SimError::PlanBadTarget));
-    assert_eq!(ask(&state, 0, f32::MAX).unwrap().len(), 90);
+    let ask = |state: &[u8], player, plan: &Plan| sim.grenade_path(state, player, &plan.encode());
+    let throw = throw(0, 0, 50);
+    assert_eq!(ask(&state, 1, &throw), Err(SimError::BadPlayerIndex));
+    assert_eq!(ask(&state[1..], 0, &throw), Err(SimError::BadState));
+    let twice = throw.throw(0, 0, 50);
+    assert_eq!(ask(&state, 0, &twice), Err(SimError::PlanBadThrow));
 }
 
 /// Distance from a point to a box of the map, 0 inside.
@@ -384,8 +493,8 @@ proptest! {
     fn grenades_never_get_into_or_through_anything(
         spawn in 0u32..8,
         is_office in any::<bool>(),
-        yaw in 0f32..std::f32::consts::TAU,
-        slope in -3f32..3.0,
+        yaw in -18000i16..18000,
+        pitch in -7500i16..7500,
         speed in prop_oneof![Just(18.0), Just(200.0)],
         restitution in prop_oneof![Just(0.4), Just(1.0)],
     ) {
@@ -395,10 +504,9 @@ proptest! {
             &[("grenade_speed", speed), ("grenade_restitution", restitution)],
         );
         let state = sim.initial_state(8, 0).unwrap();
-        let [x, y, z] = State::decode(&state).unwrap().players[spawn as usize].pos;
-        let target = [x + yaw.sin(), y + 1.6 + slope, z + yaw.cos()];
+        let plan = throw(yaw, pitch, 100).encode();
         let level: Value = serde_json::from_slice(map(map_name)).unwrap();
-        for pos in sim.grenade_path(&state, spawn, target).unwrap() {
+        for pos in sim.grenade_path(&state, spawn, &plan).unwrap() {
             prop_assert!(pos.iter().all(|value| value.is_finite()));
             for cuboid in level["boxes"].as_array().unwrap() {
                 let distance = distance_to_box(pos, cuboid);
@@ -444,9 +552,10 @@ fn a_corner_holds_it() {
     // Into the south-west corner of the arena, on the floor.
     for speed in [18.0, 180.0] {
         let sim = sim_with(&[("grenade_speed", speed)]);
-        for aside in [-0.5, 0.0, 0.3] {
+        for aside in [-1500, 0, 1000] {
+            // To the south-west and down.
             let thrower = player([-19.0, 0.0, 19.0], NORTH);
-            for pos in path(&sim, thrower, [-20.0, 0.0, 20.0 + aside]) {
+            for pos in path(&sim, thrower, &throw(13500 + aside, -4000, 100)) {
                 let least = RADIUS - SINKING;
                 assert!(pos[0] > -20.0 + least && pos[2] < 20.0 - least, "{pos:?}");
                 assert!(pos[1] > least, "{pos:?}");
@@ -462,7 +571,7 @@ fn it_goes_off_half_way_through_the_next_slice() {
         player([-16.0, 0.0, 4.0], NORTH),
     ]);
     let sim = sim();
-    let (middle, first) = play(&sim, &state, &[idle().throw([-16.0, 0.0, 8.0]), idle()]);
+    let (middle, first) = play(&sim, &state, &[throw(0, 4500, 60), idle()]);
     assert_eq!(blasts(&first), []);
     let grenade = middle.grenades[0];
     assert_eq!((grenade.owner, grenade.fuse), (0, 30));
@@ -486,8 +595,9 @@ fn it_goes_off_half_way_through_the_next_slice() {
     assert_eq!(end.players[1].health, 100 - hits[0].3);
     assert_eq!(second[28].players[1].health, 100);
     assert_eq!(second[29].players[1].health, 100 - hits[0].3);
-    // Where it went off, until the cooldown is over.
-    assert_eq!((end.grenades[0].fuse, end.grenades[0].pos), (-30, point));
+    // Where it went off, until its owner has the next one.
+    let gone = end.grenades[0];
+    assert_eq!((gone.fuse, gone.pos, gone.wait), (-30, point, 1));
 }
 
 #[test]
@@ -587,52 +697,96 @@ fn bullets_count_before_blasts() {
 }
 
 #[test]
-fn the_next_grenade_comes_after_the_cooldown() {
+fn a_player_can_throw_again_two_slices_after_the_slice_of_the_throw() {
     let sim = sim();
-    let mut state = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]);
-    let throw = [forward(24).throw([-16.0, 0.0, 0.0])];
-    let mut thrown = Vec::new();
-    for slice in 0..14 {
-        let before = state.grenades.clone();
-        let (next, _) = play(&sim, &state, &throw);
-        // A throw starts a new fuse.
-        if next
-            .grenades
-            .first()
-            .is_some_and(|grenade| grenade.fuse == 30)
-        {
-            assert_eq!(before, []);
-            thrown.push(slice);
+    let start = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]);
+    let now = throw(0, 4500, 30);
+    // At the first and at the last tick of a slice makes no difference.
+    let late = idle().hold(IDLE, 59).hold(
+        Frame {
+            power: 30,
+            ..FORWARD
+        },
+        1,
+    );
+    for plan in [now, late] {
+        let mut state = start.clone();
+        let mut thrown = Vec::new();
+        let mut waits = Vec::new();
+        for slice in 0..8 {
+            let had_one = state.grenades.is_empty();
+            let (next, ticks) = play(&sim, &state, std::slice::from_ref(&plan));
+            // Only in the tick of the throw is all of the fuse but one left.
+            let throws = ticks.iter().flat_map(|tick| &tick.grenades);
+            let throws = throws.filter(|grenade| grenade.fuse == 89).count();
+            assert_eq!(throws, usize::from(had_one), "{slice}");
+            if had_one {
+                thrown.push(slice);
+            }
+            waits.push(next.grenades.first().map(|grenade| grenade.wait));
+            state = next;
+            state.players[0] = start.players[0];
         }
-        state = next;
-        state.players[0] = player([-16.0, 0.0, 16.0], NORTH);
+        assert_eq!(thrown, [0, 3, 6]);
+        assert_eq!(waits[..3], [Some(2), Some(1), None]);
     }
-    // 90 + 240 ticks are five and a half slices.
-    assert_eq!(thrown, [0, 6, 12]);
 }
 
 #[test]
-fn a_throw_without_a_grenade_is_ignored_but_costs_its_reservation() {
+fn a_grenade_that_is_still_to_go_off_keeps_its_owner_from_the_next() {
+    let sim = sim_with(&[("grenade_cooldown_slices", 0.0)]);
+    let mut state = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]);
+    let mut thrown = Vec::new();
+    for slice in 0..4 {
+        if state.grenades.is_empty() {
+            thrown.push(slice);
+        }
+        state = play(&sim, &state, &[throw(0, 4500, 30)]).0;
+        state.players[0].health = 100;
+    }
+    // 90 ticks end in the middle of the second slice.
+    assert_eq!(thrown, [0, 2]);
+}
+
+#[test]
+fn a_zone_and_a_throw_work_in_one_slice() {
     let sim = sim();
-    let target = [-16.0, 0.0, 2.0];
+    let state = match_of(&[
+        player([-16.0, 0.0, 16.0], NORTH),
+        player([-16.0, 0.0, 4.0], NORTH),
+    ]);
+    let shoot = idle().watch([-16.0, 0.9, 4.0], 1.0);
+    // Throws over its shoulder and is back on target before the first tick.
+    let both = shoot.clone().throw(17000, 3000, 60).turn(-17000, -3000);
+    let (alone, expected) = play(&sim, &state, &[shoot, idle()]);
+    let (end, ticks) = play(&sim, &state, &[both, idle()]);
+    assert_eq!(alone.players, end.players);
+    assert_eq!(end.players[0].frags, 1);
+    assert_eq!(end.grenades.len(), 1);
+    for (tick, expected) in ticks.iter().zip(&expected) {
+        assert_eq!(tick.events, expected.events);
+        assert_eq!(tick.players, expected.players);
+    }
+}
+
+#[test]
+fn a_throw_without_a_grenade_is_ignored() {
+    let sim = sim();
     let mut state = match_of(&[player([0.0, 0.0, 16.0], NORTH)]);
-    state.grenades = vec![lying(0, [5.0, 0.05, 5.0], -200)];
-    let (end, _) = play(&sim, &state, &[forward(24).throw(target)]);
-    assert_eq!(end.grenades, []);
+    let old = lying(0, [5.0, 0.05, 5.0], -200);
+    state.grenades = vec![old];
+    let plan = forward(24).throw(0, 4500, 60);
+    let (end, ticks) = play(&sim, &state, &[plan]);
+    assert!(ticks.iter().all(|tick| tick.grenades.is_empty()));
+    assert_eq!((end.grenades.len(), end.grenades[0].pos), (1, old.pos));
+    // The rest of the plan is played as if it had one.
     assert!(end.players[0].pos[2] < 14.0);
-    let state = state.encode();
-    let plan = |plan: Plan| sim.validate_plan(&state, 0, &plan.encode());
-    assert_eq!(sim.grenade_reserved_ticks(), 36);
-    assert_eq!(plan(forward(24).throw(target)), Ok(()));
-    assert_eq!(
-        plan(forward(25).throw(target)),
-        Err(SimError::PlanOverBudget)
-    );
+    assert_eq!(end.players[0].pitch, 4500);
 
     // The dead do not throw.
     let mut dead = match_of(&[player([0.0; 3], NORTH), player([0.0, 0.0, 9.0], NORTH)]);
     dead.players[0].health = 0;
-    let (end, _) = play(&sim, &dead, &[idle().throw(target), idle()]);
+    let (end, _) = play(&sim, &dead, &[throw(0, 0, 60), idle()]);
     assert_eq!(end.grenades, []);
 }
 
@@ -640,9 +794,8 @@ fn a_throw_without_a_grenade_is_ignored_but_costs_its_reservation() {
 fn players_do_not_stop_it() {
     let sim = sim();
     let thrower = player([-16.0, 0.0, 16.0], EAST);
-    let target = [-4.0, 0.0, 16.0];
     let bystander = player([-15.0, 0.0, 16.0], NORTH);
-    let throw = idle().throw(target);
+    let throw = throw(0, 4500, 80);
     let (alone, _) = play(&sim, &match_of(&[thrower]), std::slice::from_ref(&throw));
     let (together, _) = play(
         &sim,

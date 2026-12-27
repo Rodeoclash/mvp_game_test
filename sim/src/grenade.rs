@@ -10,9 +10,9 @@ use crate::combat::body_center;
 use crate::config::Config;
 use crate::level::Level;
 use crate::physics::{self, Ball};
-use crate::state::{Grenade, Player, State};
+use crate::state::{FUSE_RANGE, Grenade, Player, State};
 use crate::trace::{Event, EventKind};
-use crate::zone::eye;
+use crate::zone::{eye, view_direction};
 
 /// A grenade that touches a walkable surface comes to rest when it is slower than
 /// this, in metres per second, and its own surface turns slower than this, too.
@@ -21,64 +21,30 @@ const REST_SPEED: f32 = 0.3;
 /// and flat next to it is a shelter.
 const BLAST_RISE: f32 = 0.3;
 
-/// The velocity that takes a grenade from `from` to `target` with the least speed
-/// that gets there. Its direction is half-way between straight up and the
-/// target, so it comes down steeply and slowly and does not roll far. A target
-/// that takes more than `grenade_speed` gets a throw at that speed, at 45 degrees
-/// towards it, or straight up if it is right above.
-fn launch_velocity(from: Vector, target: Vector, config: &Config) -> Vector {
-    // In `f64`, where the squares of no two finite `f32` overflow.
-    let [x, y, z] = [target.x - from.x, target.y - from.y, target.z - from.z].map(f64::from);
-    let (most, gravity) = (f64::from(config.grenade_speed), f64::from(config.gravity));
-    let across = libm::sqrt(x * x + z * z);
-    let distance = libm::sqrt(across * across + y * y);
-    // The distance plus the height of the target. Below the eye, the plain sum
-    // would lose its digits.
-    let climb = if y < 0.0 {
-        across * across / (distance - y)
-    } else {
-        distance + y
-    };
-    let square = gravity * climb;
-    if square > most * most {
-        let up = if across > 0.0 { across } else { 1.0 };
-        let share = most / libm::sqrt(across * across + up * up);
-        return Vector::new((x * share) as f32, (up * share) as f32, (z * share) as f32);
-    }
-    // Right below, or at the eye: it just drops.
-    if climb == 0.0 {
-        return Vector::ZERO;
-    }
-    // Along (x, climb, z), whose length is sqrt(2 * distance * climb).
-    let share = libm::sqrt(gravity / (2.0 * distance));
-    Vector::new(
-        (x * share) as f32,
-        (climb * share) as f32,
-        (z * share) as f32,
-    )
-}
-
-/// The grenade that `thrower` throws at `target`, as it leaves the hand.
-fn thrown(owner: u8, thrower: &Player, target: [f32; 3], config: &Config) -> Grenade {
-    let eye = eye(thrower, config);
+/// The grenade that `thrower` throws along its view with `power` percent of the
+/// highest speed, as it leaves the eye.
+fn thrown(owner: u8, thrower: &Player, power: u8, config: &Config) -> Grenade {
+    let speed = config.grenade_speed * f32::from(power) / 100.0;
     // Rapier applies all of a tick's gravity before it moves a body. Half a tick of it
     // on top puts every position on the parabola.
     let lead = Vector::Y * (config.gravity * config.dt / 2.0);
     Grenade {
         owner,
-        pos: eye.into(),
-        vel: (launch_velocity(eye, target.into(), config) + lead).into(),
+        pos: eye(thrower, config).into(),
+        vel: (view_direction(thrower) * speed + lead).into(),
         angvel: [0.0; 3],
         fuse: config.grenade_fuse_ticks.into(),
         at_rest: false,
+        wait: config.grenade_cooldown_slices + 1,
     }
 }
 
-/// Throws the player's grenade, if there is one. The dead and those whose last
-/// grenade has not cooled down have none.
-pub fn throw(thrower: usize, target: [f32; 3], state: &mut State, config: &Config) {
-    if state.can_throw(thrower) {
-        let grenade = thrown(thrower as u8, &state.players[thrower], target, config);
+/// Throws the grenade of the player at `index`, if there is one, from where
+/// `thrower` stands and looks, which is that player at the moment of the throw. The
+/// dead have none, nor do those whose last one is not forgotten yet.
+pub fn throw(index: usize, thrower: &Player, power: u8, state: &mut State, config: &Config) {
+    if state.can_throw(index) {
+        let grenade = thrown(index as u8, thrower, power, config);
         state.grenades.push(grenade);
     }
 }
@@ -119,16 +85,16 @@ fn flight(mut grenade: Grenade, config: &Config, level: &Level) -> impl Iterator
     })
 }
 
-/// Where a grenade that `thrower` throws at `target` is after each tick up to
-/// its blast.
+/// Where a grenade that `thrower` throws along its view is after each tick up to its
+/// blast.
 pub fn path(
     thrower: &Player,
-    target: [f32; 3],
+    power: u8,
     config: &Config,
     level: &Level,
 ) -> impl Iterator<Item = [f32; 3]> {
     // Whose it is does not change where it goes.
-    flight(thrown(0, thrower, target, config), config, level)
+    flight(thrown(0, thrower, power, config), config, level)
 }
 
 /// The blast that a live grenade is going to make.
@@ -176,7 +142,7 @@ impl Blast {
 }
 
 /// Moves every grenade by one tick, counts its fuse down, and sets off those
-/// whose fuse has run out. Forgets those whose owner may throw again.
+/// whose fuse has run out.
 pub fn advance(state: &mut State, events: &mut Vec<Event>, config: &Config, level: &Level) {
     let mut blasts = Vec::new();
     for grenade in &mut state.grenades {
@@ -186,19 +152,26 @@ pub fn advance(state: &mut State, events: &mut Vec<Event>, config: &Config, leve
                 blasts.push((grenade.owner, Blast::at(grenade.pos, level)));
             }
         }
-        grenade.fuse -= 1;
+        grenade.fuse = (grenade.fuse - 1).max(*FUSE_RANGE.start());
     }
     if !blasts.is_empty() {
         set_off(&blasts, &mut state.players, events, config, level);
     }
-    let cooled_down = -i32::from(config.grenade_cooldown_ticks);
-    state.grenades.retain(|grenade| grenade.fuse > cooled_down);
+}
+
+/// Ends the slice: forgets the grenades whose owners may throw in the next one. One
+/// that has not gone off is never forgotten.
+pub fn end_slice(grenades: &mut Vec<Grenade>) {
+    for grenade in grenades.iter_mut() {
+        grenade.wait = grenade.wait.saturating_sub(1);
+    }
+    grenades.retain(|grenade| grenade.wait > 0 || grenade.is_live());
 }
 
 /// Applies the blasts of one tick, all at once: what they take from a player
 /// adds up. If that kills, the frag is for the blast that took the most, or among
 /// equals for the grenade thrown first, which is that of the lower player index
-/// if they were thrown in the same slice.
+/// if they were thrown in the same tick.
 fn set_off(
     blasts: &[(u8, Blast)],
     players: &mut [Player],
@@ -257,49 +230,5 @@ fn set_off(
                 }));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fixtures::CONFIG;
-
-    fn launch(target: [f32; 3]) -> Vector {
-        let config = Config::parse(CONFIG).unwrap();
-        launch_velocity(Vector::ZERO, target.into(), &config)
-    }
-
-    #[track_caller]
-    fn assert_near(actual: Vector, expected: [f32; 3]) {
-        assert!(actual.distance(expected.into()) < 1e-3, "{actual}");
-    }
-
-    #[test]
-    fn launch_is_as_slow_as_the_target_allows() {
-        // On level ground, 45 degrees and sqrt(20 * 10) = 14.142 m/s for 10 m.
-        assert_near(launch([6.0, 0.0, -8.0]), [6.0, 10.0, -8.0]);
-        // 45 degrees up and down: 45 +- 22.5 degrees and sqrt(20 * (5 * sqrt(2) +- 5)).
-        assert_near(launch([5.0, 5.0, 0.0]), [5.9460, 14.3549, 0.0]);
-        assert_near(launch([5.0, -5.0, 0.0]), [5.9460, 2.4629, 0.0]);
-        // As far as 18 m/s get.
-        assert!((launch([16.19, 0.0, 0.0]).length() - 18.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn launch_beyond_reach_is_at_45_degrees() {
-        const EACH_WAY: f32 = 12.7279;
-        assert_near(launch([17.0, 0.0, 0.0]), [EACH_WAY, EACH_WAY, 0.0]);
-        assert_near(launch([0.0, 20.0, 1.0]), [0.0, EACH_WAY, EACH_WAY]);
-        assert_near(launch([f32::MAX, 0.0, f32::MIN]), [9.0, EACH_WAY, -9.0]);
-    }
-
-    #[test]
-    fn launch_straight_up_and_down() {
-        // sqrt(2 * 20 * 3.6) = 12 m/s get 3.6 m high.
-        assert_near(launch([0.0, 3.6, 0.0]), [0.0, 12.0, 0.0]);
-        assert_near(launch([0.0, 50.0, 0.0]), [0.0, 18.0, 0.0]);
-        assert_eq!(launch([0.0, -3.0, 0.0]), Vector::ZERO);
-        assert_eq!(launch([0.0; 3]), Vector::ZERO);
     }
 }

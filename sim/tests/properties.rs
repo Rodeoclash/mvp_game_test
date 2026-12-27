@@ -4,7 +4,7 @@ mod common;
 
 use common::{
     Plan, TICKS, TURN_CAP, Tick, decode_trace, distance, encode_plans, match_of, player,
-    separation, sim,
+    separation, sim, turn,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
@@ -27,6 +27,7 @@ fn valid_frame() -> impl Strategy<Value = Frame> {
             forward,
             strafe,
             jump,
+            power: 0,
             yaw_delta,
             pitch_delta,
         })
@@ -43,7 +44,9 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
         };
         (frame, ticks)
     });
-    vec(prop_oneof![turning, straight], 0..6).prop_map(|segments| {
+    // Takes no tick, and any turn goes.
+    let looking = (any::<i16>(), any::<i16>()).prop_map(|(yaw, pitch)| (turn(yaw, pitch), 1));
+    vec(prop_oneof![turning, straight, looking], 0..6).prop_map(|segments| {
         let mut plan = segments
             .into_iter()
             .fold(Plan::default(), |plan, (frame, ticks)| {
@@ -65,13 +68,21 @@ fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     })
 }
 
-/// A plan that throws a grenade around the middle of the arena.
+/// A plan that watches a place and throws a grenade at any time in between.
 fn valid_plan_with_throw() -> impl Strategy<Value = Plan> {
-    let target = (-9f32..9.0, 0f32..5.0, -13f32..7.0);
-    (valid_plan(), target).prop_map(|(mut plan, (x, y, z))| {
-        plan.frames
-            .truncate(TICKS - sim().grenade_reserved_ticks() as usize);
-        plan.throw([x, y, z])
+    let position = any::<prop::sample::Index>();
+    (valid_plan_with_zone(), position, 1u8..=100).prop_map(|(mut plan, position, power)| {
+        // With a frame of its own at the end, or on one that is there.
+        let index = position.index(plan.frames.len() + 1);
+        if index == plan.frames.len() {
+            plan.frames.truncate(TICKS - 1);
+            plan.throw(0, 3000, power)
+        } else {
+            let frame = plan.frames[index];
+            // Idle frames stop being timed that way, which only shortens the plan.
+            plan.frames[index] = Frame { power, ..frame };
+            plan
+        }
     })
 }
 
@@ -153,9 +164,10 @@ fn frame_over_the_turn_cap() -> impl Strategy<Value = Frame> {
             pitch_delta,
             ..frame
         })
-        .prop_filter("within the turn cap", |frame| {
+        .prop_filter("instant, or within the turn cap", |frame| {
             let square = |value: i16| i64::from(value) * i64::from(value);
-            square(frame.yaw_delta) + square(frame.pitch_delta) > square(TURN_CAP)
+            frame.is_timed()
+                && square(frame.yaw_delta) + square(frame.pitch_delta) > square(TURN_CAP)
         })
 }
 
@@ -337,8 +349,13 @@ proptest! {
 
         // Each part names the zone again.
         let part =
-            |frames: &[Frame]| Plan { frames: frames.to_vec(), action: plan.action }.encode();
-        let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
+            |frames: &[Frame]| Plan { frames: frames.to_vec(), zone: plan.zone }.encode();
+        // Not between a turn and the tick that it belongs to.
+        let mut split = split.index(plan.frames.len() + 1);
+        while split > 0 && !plan.frames[split - 1].is_timed() {
+            split -= 1;
+        }
+        let (first, second) = plan.frames.split_at(split);
         let first = sim.preview(&start, 0, &part(first)).unwrap();
         let second = sim.preview(&first.state, 0, &part(second)).unwrap();
         prop_assert_eq!(second.state, whole.state);

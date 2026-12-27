@@ -4,17 +4,18 @@ mod common;
 
 use common::{
     FORWARD, IDLE, JUMP, NORTH, Plan, SOUTH, TICKS, TURN_CAP, decode_trace, encode_plans, forward,
-    idle, match_of, player, scenarios, sim, sim_on, turn_left,
+    idle, match_of, player, scenarios, sim, sim_on,
 };
 use fps_sim::SimError;
-use fps_sim::plan::{Action, Frame};
+use fps_sim::plan::Frame;
 use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
 /// Adds the idle frames that resolving plays after a short plan. Leaves out the
-/// action, which would not leave room for them.
+/// zone, which would not leave room for them.
 fn pad(plan: &Plan) -> Plan {
-    let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
-    plan.action = Action::None;
+    let timed = plan.frames.iter().filter(|frame| frame.is_timed()).count();
+    let mut plan = plan.clone().hold(IDLE, TICKS - timed);
+    plan.zone = None;
     plan
 }
 
@@ -50,7 +51,17 @@ fn preview_equals_resolve_for_a_lone_player() {
                 assert_eq!(u32::from(end.banked), burst.banks);
                 end.banked = ghost.banked;
                 assert_eq!(ghost, end);
-                assert_eq!(preview.trace, resolved.trace, "{}", scenario.name);
+                let players = |trace: &[u8]| {
+                    let ticks = decode_trace(trace).into_iter();
+                    ticks.map(|tick| tick.players).collect::<Vec<_>>()
+                };
+                // Only resolving throws.
+                assert_eq!(
+                    players(&preview.trace),
+                    players(&resolved.trace),
+                    "{}",
+                    scenario.name
+                );
             }
             state = sim.resolve(&state, &encode_plans(plans)).unwrap().state;
         }
@@ -127,21 +138,34 @@ const WEST: [f32; 3] = [-20.0, 1.6, 16.0];
 fn preview_reports_when_the_zone_is_live() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
-    // The anchor is 90 degrees to the left. At 6 degrees a tick it comes within
-    // 45 degrees on the 8th tick, at 42.
-    let plan = turn_left(15).watch(WEST, 1.0);
-    let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
-    let live: Vec<_> = decode_trace(&preview.trace)
-        .iter()
-        .map(|tick| tick.players[0].zone_live)
-        .collect();
-    assert_eq!(live, [vec![false; 7], vec![true; 8]].concat());
-    assert!(preview.zone_live);
-    assert!(
-        !sim.preview(&state, 0, &turn_left(15).encode())
-            .unwrap()
-            .zone_live
+    // The anchor is 90 degrees to the left. Walking on, at 6 degrees a tick, it takes a
+    // while to come within 45 degrees.
+    let curve = Frame {
+        yaw_delta: TURN_CAP,
+        ..FORWARD
+    };
+    let live = |plan: Plan| {
+        let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
+        let ticks = decode_trace(&preview.trace);
+        let live: Vec<_> = ticks.iter().map(|tick| tick.players[0].zone_live).collect();
+        (live, preview.zone_live)
+    };
+    let (walking, is_live) = live(idle().hold(curve, 15).watch(WEST, 1.0));
+    let from = walking.iter().position(|live| *live).unwrap();
+    assert!((7..12).contains(&from) && walking[from..].iter().all(|live| *live));
+    assert!(is_live);
+    // Standing, it turns at once. A turn at the end shows in the state only.
+    let standing = live(
+        idle()
+            .hold(IDLE, 2)
+            .turn(9000, 0)
+            .hold(IDLE, 1)
+            .watch(WEST, 1.0),
     );
+    assert_eq!(standing, (vec![false, false, true], true));
+    let at_the_end = live(idle().hold(IDLE, 2).turn(9000, 0).watch(WEST, 1.0));
+    assert_eq!(at_the_end, (vec![false; 2], true));
+    assert_eq!(live(idle().turn(9000, 0)), (vec![], false));
 }
 
 #[test]
@@ -156,7 +180,9 @@ fn a_plan_without_frames_reports_the_zone_right_now() {
     };
     assert!(!zone_live(&state, WEST));
     assert!(zone_live(&state, [-16.0, 1.6, 2.0]));
-    let turned = sim.preview(&state, 0, &turn_left(15).encode()).unwrap();
+    let turned = sim
+        .preview(&state, 0, &idle().turn(9000, 0).encode())
+        .unwrap();
     assert!(zone_live(&turned.state, WEST));
 }
 
@@ -195,7 +221,7 @@ fn previews_never_fire_or_move_bullets() {
 fn previews_neither_throw_nor_move_grenades() {
     let sim = sim();
     let state = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]).encode();
-    let throw = idle().throw([-16.0, 0.0, 6.0]);
+    let throw = idle().throw(0, 4500, 60).turn(0, -4500);
     let preview = sim.preview(&state, 0, &throw.encode()).unwrap();
     assert_eq!(preview.state, state);
 
@@ -229,8 +255,10 @@ fn bad_input_is_rejected() {
     let bad_move = ending_in(Frame { forward: 2, ..IDLE });
     let fast_turn = ending_in(Frame {
         yaw_delta: TURN_CAP + 1,
-        ..IDLE
+        ..FORWARD
     });
+    let throws_twice = idle().throw(0, 0, 50).hold(FORWARD, 1).throw(0, 0, 50);
+    let too_hard = idle().throw(0, 0, 101);
     for (plan, error) in [
         (valid[..valid.len() - 1].to_vec(), SimError::BadPlanEncoding),
         ([valid, vec![0]].concat(), SimError::BadPlanEncoding),
@@ -243,14 +271,9 @@ fn bad_input_is_rejected() {
             forward(13).watch([0.0; 3], 4.0).encode(),
             SimError::PlanOverBudget,
         ),
-        (
-            forward(25).throw([0.0; 3]).encode(),
-            SimError::PlanOverBudget,
-        ),
-        (
-            idle().throw([f32::NAN; 3]).encode(),
-            SimError::PlanBadTarget,
-        ),
+        (throws_twice.encode(), SimError::PlanBadThrow),
+        (too_hard.encode(), SimError::PlanBadThrow),
+        (forward(TICKS).turn(1, 0).encode(), SimError::PlanTooLong),
     ] {
         assert_eq!(sim.preview(&state, 0, &plan), Err(error));
     }

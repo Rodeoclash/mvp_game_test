@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use fps_sim::bot::Style;
-use fps_sim::plan::{Action, Frame, Zone};
+use fps_sim::plan::{Frame, Zone};
 use fps_sim::rng::Rng;
 use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
 use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE};
@@ -20,7 +20,8 @@ pub const MAPS: [&str; 3] = [OFFICE, ARENA, CAMPUS];
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
-/// Largest view delta per tick under the fixture config, in centidegrees.
+/// Largest view delta of a frame that walks, under the fixture config, in
+/// centidegrees.
 pub const TURN_CAP: i16 = 600;
 /// The same in a burst frame.
 pub const BURST_TURN_CAP: i16 = 900;
@@ -29,6 +30,7 @@ pub const IDLE: Frame = Frame {
     forward: 0,
     strafe: 0,
     jump: false,
+    power: 0,
     yaw_delta: 0,
     pitch_delta: 0,
 };
@@ -87,7 +89,7 @@ pub fn sim_on_with(name: &str, constants: &[(&str, f64)]) -> Sim {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub frames: Vec<Frame>,
-    pub action: Action,
+    pub zone: Option<Zone>,
 }
 
 impl Plan {
@@ -99,32 +101,40 @@ impl Plan {
 
     /// Sets the overwatch zone.
     pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
-        self.action = Action::Watch(Zone { anchor, radius });
+        self.zone = Some(Zone { anchor, radius });
         self
     }
 
-    /// Throws a grenade as the slice begins.
-    pub fn throw(mut self, target: [f32; 3]) -> Plan {
-        self.action = Action::Throw(target);
+    /// Appends a frame that throws a grenade along the view, after turning it, and
+    /// takes no tick.
+    pub fn throw(mut self, yaw_delta: i16, pitch_delta: i16, power: u8) -> Plan {
+        self.frames.push(Frame {
+            power,
+            ..turn(yaw_delta, pitch_delta)
+        });
+        self
+    }
+
+    /// Appends a turn that takes no tick.
+    pub fn turn(mut self, yaw_delta: i16, pitch_delta: i16) -> Plan {
+        self.frames.push(turn(yaw_delta, pitch_delta));
         self
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
-        let (action, values) = match self.action {
-            Action::None => (0, vec![]),
-            Action::Watch(Zone { anchor, radius }) => (1, [&anchor[..], &[radius]].concat()),
-            Action::Throw(target) => (2, target.to_vec()),
-        };
-        bytes.push(action);
-        for value in values {
-            bytes.extend(value.to_le_bytes());
+        bytes.push(self.zone.is_some().into());
+        if let Some(Zone { anchor, radius }) = self.zone {
+            for value in anchor.into_iter().chain([radius]) {
+                bytes.extend(value.to_le_bytes());
+            }
         }
         for frame in &self.frames {
             bytes.extend([
                 frame.forward as u8,
                 frame.strafe as u8,
                 u8::from(frame.jump),
+                frame.power,
             ]);
             bytes.extend(frame.yaw_delta.to_le_bytes());
             bytes.extend(frame.pitch_delta.to_le_bytes());
@@ -142,15 +152,13 @@ pub fn forward(ticks: usize) -> Plan {
     idle().hold(FORWARD, ticks)
 }
 
-/// Turns left on the spot at the turn-rate cap, 6 degrees per tick.
-pub fn turn_left(ticks: usize) -> Plan {
-    idle().hold(
-        Frame {
-            yaw_delta: TURN_CAP,
-            ..IDLE
-        },
-        ticks,
-    )
+/// A frame that only turns, which takes no tick.
+pub fn turn(yaw_delta: i16, pitch_delta: i16) -> Frame {
+    Frame {
+        yaw_delta,
+        pitch_delta,
+        ..IDLE
+    }
 }
 
 /// Encodes one slice's plans back to back, as `Sim::resolve` takes them.
@@ -482,21 +490,23 @@ fn solo_walk_turn_jump() -> Vec<Vec<Plan>> {
     };
     vec![
         vec![forward(60)],
-        vec![turn_left(15).hold(BACK, 45)],
-        vec![idle().hold(running_jump, 1).hold(look_up, 40)],
-        vec![idle().hold(RIGHT, 30).hold(JUMP, 1)],
+        vec![idle().turn(9000, 0).hold(BACK, 45)],
+        // The turn at the end comes in mid-air, where only a part of it is made.
+        vec![
+            idle()
+                .hold(running_jump, 1)
+                .hold(look_up, 20)
+                .turn(12000, -3000),
+        ],
+        vec![idle().hold(RIGHT, 30).turn(-17000, 100).hold(JUMP, 1)],
     ]
 }
 
 /// Players 0 and 1 cross the step from both sides, facing east; player 2 climbs
 /// the west ramp onto the deck.
 fn ramp_and_step() -> Vec<Vec<Plan>> {
-    let turn_right = Frame {
-        yaw_delta: -TURN_CAP,
-        ..IDLE
-    };
     // The step is 2 m closer to the centre than spawns 0 and 1.
-    let approach = forward(17).hold(turn_right, 15);
+    let approach = forward(17).turn(-9000, 0);
     let slice = |player0, player1| vec![player0, player1, forward(60)];
     let back = |ticks| idle().hold(BACK, ticks);
     vec![
@@ -510,7 +520,7 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
     let mut plan = || Plan {
         frames: (0..TICKS).map(|_| random.frame()).collect(),
-        action: Action::None,
+        zone: None,
     };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
 }
@@ -526,11 +536,11 @@ fn combat() -> Vec<Vec<Plan>> {
             idle().watch([-16.0, 0.9, 2.0], 1.0),
             forward(20).watch([16.0, 0.9, 2.0], 2.5),
             idle(),
-            turn_left(15),
+            idle().turn(9000, 0),
         ],
         vec![
             idle(),
-            turn_left(15),
+            idle().turn(9000, 0),
             idle().watch(south, 3.0),
             idle().hold(RIGHT, 20).watch(north, 1.5),
         ],
@@ -573,44 +583,55 @@ fn blocking() -> Vec<Vec<Plan>> {
     ]
 }
 
-/// Player 0 hurts player 2 with a grenade, and player 1 throws one against the
-/// east wall. Player 0 tries again too early, and once more when it has a grenade
-/// again.
+/// Player 0 walks, looks up to throw a grenade at player 2, looks back and goes on
+/// under a zone. Player 1 throws one against the east wall in the middle of a jump.
+/// Player 0 tries again two slices in a row, too early, and in the third it can.
 fn grenades() -> Vec<Vec<Plan>> {
-    let at_2 = [-16.0, 0.0, 6.0];
-    let all_idle = || vec![idle(); 4];
-    let mut slices = vec![all_idle(); 8];
-    slices[0][0] = forward(24).throw(at_2);
-    slices[0][1] = idle().throw([20.0, 2.0, 10.0]);
-    slices[1][0] = idle().throw(at_2);
+    let mut slices = vec![vec![idle(); 4]; 6];
+    let lob = |plan: Plan| plan.throw(0, 4500, 68).turn(0, -4500);
+    slices[0][0] = lob(forward(24)).hold(FORWARD, 20).watch(AT_2, 1.0);
+    slices[0][1] = idle()
+        .turn(-6000, 0)
+        .hold(JUMP, 1)
+        .hold(IDLE, 9)
+        .throw(0, 500, 70);
+    slices[1][0] = lob(idle());
     slices[1][3] = forward(60);
-    slices[6][0] = idle().throw([-10.0, 3.0, 0.0]);
+    slices[2][0] = lob(idle());
+    slices[3][0] = lob(idle().hold(BACK, 30));
+    slices[3][2] = idle().hold(RIGHT, 20).throw(3000, 2000, 100);
     slices
 }
+
+/// The middle of player 2's body as it starts on the arena.
+const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
 /// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
 /// than it otherwise could. Player 1 banks what a zone leaves and spends it on
 /// jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
-    let turn = |yaw_delta| Frame { yaw_delta, ..IDLE };
+    let curve = |yaw_delta| Frame {
+        yaw_delta,
+        ..FORWARD
+    };
     let north = [16.0, 0.9, 2.0];
     vec![
         vec![
             idle(),
             idle().watch(north, 2.25),
             idle(),
-            idle().throw([10.0, 0.0, 16.0]),
+            idle().throw(9000, 3000, 50),
         ],
         vec![
             idle()
                 .hold(IDLE, 5)
                 .hold(FORWARD, 30)
-                .hold(turn(BURST_TURN_CAP), 20)
-                .hold(turn(-TURN_CAP), 5),
+                .hold(curve(BURST_TURN_CAP), 20)
+                .hold(curve(-TURN_CAP), 5),
             idle()
                 .hold(JUMP, 1)
-                .hold(turn(-BURST_TURN_CAP), 10)
-                .hold(turn(BURST_TURN_CAP), 10)
+                .hold(curve(-BURST_TURN_CAP), 10)
+                .hold(curve(BURST_TURN_CAP), 10)
                 .hold(RIGHT, 20),
             idle().hold(BACK, 30),
             idle().hold(BACK, 24).hold(FORWARD, 30),
@@ -618,15 +639,15 @@ fn burst() -> Vec<Vec<Plan>> {
         vec![
             forward(60),
             forward(20).watch(north, 1.0),
-            turn_left(30).watch([-16.0, 0.9, 16.0], 0.5),
+            idle().turn(18000, 0).watch([-16.0, 0.9, 16.0], 0.5),
             forward(40),
         ],
         vec![idle().hold(BACK, 60), forward(60), forward(60), idle()],
     ]
 }
 
-/// Two adaptive bots, a camper and a rusher outside, inside and upstairs, each with the memory of
-/// its last plan.
+/// Two adaptive bots, a camper and a rusher outside, inside and upstairs, each with
+/// the memory of its last plan.
 fn adaptive(seed: u64) -> Vec<Vec<Plan>> {
     let styles = [
         Style::Adaptive,
@@ -690,31 +711,27 @@ pub fn remembering_plan(
 }
 
 pub fn decode_plan(bytes: &[u8]) -> Plan {
-    let (&[count0, count1, action], rest) = bytes.split_first_chunk().unwrap();
-    let mut reader = Reader(rest);
-    let action = match action {
-        0 => Action::None,
-        1 => Action::Watch(Zone {
-            anchor: reader.vector(),
-            radius: f32::from_le_bytes(reader.bytes()),
-        }),
-        2 => Action::Throw(reader.vector()),
-        other => panic!("unknown action {other}"),
-    };
-    let frames = (0..u16::from_le_bytes([count0, count1]))
+    let mut reader = Reader(bytes);
+    let count = u16::from_le_bytes(reader.bytes());
+    let zone = reader.bool().then(|| Zone {
+        anchor: reader.vector(),
+        radius: f32::from_le_bytes(reader.bytes()),
+    });
+    let frames = (0..count)
         .map(|_| {
-            let [forward, strafe, jump, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
+            let [forward, strafe, jump, power, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
             Frame {
                 forward: forward as i8,
                 strafe: strafe as i8,
                 jump: jump != 0,
+                power,
                 yaw_delta: i16::from_le_bytes([yaw0, yaw1]),
                 pitch_delta: i16::from_le_bytes([pitch0, pitch1]),
             }
         })
         .collect();
     assert!(reader.0.is_empty());
-    Plan { frames, action }
+    Plan { zone, frames }
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no
@@ -736,6 +753,7 @@ impl Lcg {
             forward: self.range(-1, 1) as i8,
             strafe: self.range(-1, 1) as i8,
             jump: self.range(0, 29) == 0,
+            power: 0,
             yaw_delta: self.range(-500, 500),
             pitch_delta: self.range(-300, 300),
         }

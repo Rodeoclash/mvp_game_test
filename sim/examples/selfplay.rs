@@ -332,8 +332,9 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
             let (planned, time) = &mut scorer.stats.planning[*style as usize];
             *planned += 1;
             *time += start.elapsed();
-            // The third byte says what the plan does besides moving.
-            scorer.stats.throws += u64::from(plan[2] == 2);
+            let frames = common::decode_plan(&plan).frames;
+            let throws = frames.iter().filter(|frame| frame.power > 0).count();
+            scorer.stats.throws += throws as u64;
             memories[index] = memory;
             plans.extend(plan);
         }

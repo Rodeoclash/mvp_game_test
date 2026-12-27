@@ -7,10 +7,14 @@ use common::{
     idle, match_of, play, player, remembering_plan, sim_on, sim_on_with,
 };
 use fps_sim::bot::Style;
-use fps_sim::plan::{Action, Frame};
+use fps_sim::plan::Frame;
 use fps_sim::state::{Grenade, Player, State, state_hash};
 use fps_sim::trace::EventKind;
 use fps_sim::{Sim, SimError};
+
+fn throws(plan: &Plan) -> bool {
+    plan.frames.iter().any(|frame| frame.power > 0)
+}
 
 fn count(ticks: &[Tick], is_wanted: impl Fn(&EventKind) -> bool) -> usize {
     let events = ticks.iter().flat_map(|tick| &tick.events);
@@ -26,6 +30,7 @@ fn grenade(owner: u8, pos: [f32; 3]) -> Grenade {
         angvel: [0.0; 3],
         fuse: 30,
         at_rest: true,
+        wait: 2,
     }
 }
 
@@ -54,17 +59,14 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
         let mut state = State::decode(&sim.initial_state(6, 3).unwrap()).unwrap();
         let (mut bots, mut again) = (Bots(vec![vec![]; 6]), Bots(vec![vec![]; 6]));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
-        let (mut throws, mut bursts, mut heights) = (0, 0, [0; 2]);
+        let (mut throwers, mut bursts, mut heights) = (0, 0, [0; 2]);
         for slice in 0..60 {
             // Every ten slices another one, so that each gets into every situation.
             let style_of = |player| Style::ALL[(player + slice / 10) % Style::ALL.len()];
             let plans = bots.plan(&sim, &state, style_of);
             assert_eq!(plans, again.plan(&sim, &state, style_of));
             assert_eq!(bots.0, again.0);
-            throws += plans
-                .iter()
-                .filter(|plan| matches!(plan.action, Action::Throw(_)))
-                .count();
+            throwers += plans.iter().filter(|plan| throws(plan)).count();
             let (next, ticks) = play(&sim, &state, &plans);
             shots += count(&ticks, |kind| matches!(kind, EventKind::Shot { .. }));
             kills += count(&ticks, |kind| {
@@ -84,8 +86,8 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
         );
         assert!(
             // Nobody who knows about a grenade stays near it, if there is anywhere to go.
-            map == ARENA || (throws > 2 && (map == CAMPUS || blast_hits > 0)),
-            "{map}: {throws} throws, {blast_hits} hits"
+            map == ARENA || (throwers > 2 && (map == CAMPUS || blast_hits > 0)),
+            "{map}: {throwers} throws, {blast_hits} hits"
         );
         assert!(map == OFFICE || heights.iter().all(|ticks| *ticks > 1000));
     }
@@ -157,7 +159,7 @@ fn bots_find_their_way_to_an_enemy_on_another_floor() {
             let arrival = (0..20).find(|_| {
                 // Neither shoots, so that nobody respawns elsewhere.
                 let mut plan = bot_plan(&sim, &state.encode(), 0, Style::Rusher);
-                plan.action = Action::None;
+                plan.zone = None;
                 state = play(&sim, &state, &[plan, idle()]).0;
                 let own = state.players[0];
                 println!("{:?}", own.pos);
@@ -177,7 +179,7 @@ fn a_grenade_is_thrown_and_fled_from_floor_to_floor() {
         player([-1.0, 3.5, 10.5], NORTH),
     ]);
     let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(matches!(plan.action, Action::Throw(_)), "{plan:?}");
+    assert!(throws(&plan) && plan.zone.is_some(), "{plan:?}");
     let (next, _) = play(&sim, &state, &[plan, idle()]);
     assert!(next.grenades[0].pos[1] > 3.5, "{:?}", next.grenades);
     let escape = bot_plan(&sim, &next.encode(), 1, Style::Peeker);
@@ -224,7 +226,7 @@ fn a_sieger_throws_over_a_partition_at_who_does_not_see_it() {
         player([-5.0, 0.0, 0.0], WEST),
     ]);
     let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(matches!(plan.action, Action::Throw(_)), "{plan:?}");
+    assert!(throws(&plan) && plan.zone.is_some(), "{plan:?}");
     let (next, _) = play(&sim, &state, &[plan, idle()]);
     let (_, ticks) = play(&sim, &next, &[idle(), idle()]);
     let hits = ticks.iter().flat_map(|tick| &tick.events);
@@ -242,10 +244,10 @@ fn a_sieger_throws_over_a_partition_at_who_does_not_see_it() {
 
     // Not again before it has another one, and not at someone in sight.
     let plan = bot_plan(&sim, &next.encode(), 0, Style::Sieger);
-    assert!(!matches!(plan.action, Action::Throw(_)));
+    assert!(!throws(&plan));
     state.players[1].pos = [-9.0, 0.0, 6.0];
     let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(matches!(plan.action, Action::Watch(_)), "{plan:?}");
+    assert!(!throws(&plan) && plan.zone.is_some(), "{plan:?}");
 }
 
 #[test]
@@ -316,7 +318,7 @@ fn a_memory_that_makes_no_sense_counts_as_empty() {
 
     // Whole, but with values that cannot be: another version, a seat, an arm and a
     // target that do not exist.
-    for (index, value) in [(0, 2), (2, 9), (7, 9), (8, 3)] {
+    for (index, value) in [(0, 1), (2, 9), (7, 8), (8, 3)] {
         let mut forged = memory[..memory.len() - 8].to_vec();
         forged[index] = value;
         forged.extend(state_hash(&forged).to_le_bytes());

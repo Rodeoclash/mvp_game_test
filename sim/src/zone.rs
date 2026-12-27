@@ -18,7 +18,7 @@ pub fn eye(player: &Player, config: &Config) -> Vector {
 }
 
 /// Unit vector along the centre of the view.
-fn view_direction(player: &Player) -> Vector {
+pub fn view_direction(player: &Player) -> Vector {
     const RADIANS: f32 = PI / 18000.0;
     let (yaw, pitch) = (player.yaw as f32 * RADIANS, player.pitch as f32 * RADIANS);
     let level = libm::cosf(pitch);
