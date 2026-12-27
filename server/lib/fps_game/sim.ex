@@ -29,7 +29,7 @@ defmodule FpsGame.Sim do
   }
 
   # In the order of their numbers in the compiled module.
-  @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger]
+  @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger, :adaptive]
 
   @enforce_keys [:pid, :store, :memory]
   defstruct @enforce_keys
@@ -76,7 +76,25 @@ defmodule FpsGame.Sim do
   @type point :: {float(), float(), float()}
 
   @typedoc "How a bot plays."
-  @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger
+  @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger | :adaptive
+
+  @typedoc """
+  What a bot has learned in a match, as an opaque binary. A new bot has an empty one.
+
+  Only an adaptive bot ever learns anything.
+  """
+  @type bot_memory :: binary()
+
+  @typedoc """
+  What a plan so far makes of the time that its player has banked: the banked ticks it has not
+  spent, the largest view delta of its next frame in hundredths of a degree, and the ticks it would
+  bank for the next slice if nothing were added.
+  """
+  @type burst :: %{
+          left: non_neg_integer(),
+          turn_cap: non_neg_integer(),
+          banks: non_neg_integer()
+        }
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
   @spec wasm_path() :: Path.t()
@@ -126,7 +144,11 @@ defmodule FpsGame.Sim do
   @spec ticks_per_slice(t()) :: pos_integer()
   def ticks_per_slice(%__MODULE__{} = sim), do: call_returning!(sim, "sim_ticks_per_slice", [])
 
-  @doc "Largest view delta per tick, in hundredths of a degree."
+  @doc """
+  Largest view delta per tick outside a burst, in hundredths of a degree.
+
+  `burst/4` tells the one of a certain frame.
+  """
   @spec turn_cap(t()) :: non_neg_integer()
   def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
 
@@ -162,10 +184,30 @@ defmodule FpsGame.Sim do
   @spec empty_plan() :: binary()
   def empty_plan, do: <<0::little-16, 0>>
 
-  @doc "Checks one player's encoded plan."
-  @spec validate_plan(t(), plan :: binary()) :: :ok | {:error, error()}
-  def validate_plan(%__MODULE__{} = sim, plan) when is_binary(plan) do
-    call_with_inputs(sim, "sim_validate_plan", [plan])
+  @doc """
+  Checks one player's encoded plan for the slice that starts from `state`.
+
+  `player` is the player's index. The state matters because banked time allows faster turns.
+  """
+  @spec validate_plan(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
+          :ok | {:error, error()}
+  def validate_plan(%__MODULE__{} = sim, state, player, plan)
+      when is_binary(state) and is_integer(player) and is_binary(plan) do
+    call_with_inputs(sim, "sim_validate_plan", [state, player, plan])
+  end
+
+  @doc """
+  What an encoded plan so far makes of the time that a player has banked.
+
+  `player` is the player's index. An empty plan asks about `state` itself.
+  """
+  @spec burst(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
+          {:ok, burst()} | {:error, error()}
+  def burst(%__MODULE__{} = sim, state, player, plan) when is_binary(state) and is_integer(player) and is_binary(plan) do
+    with :ok <- call_with_inputs(sim, "sim_burst", [state, player, plan]) do
+      <<left::little-32, turn_cap::little-32, banks::little-32>> = read_output(sim)
+      {:ok, %{left: left, turn_cap: turn_cap, banks: banks}}
+    end
   end
 
   @doc "Plays one slice from `state`. `plans` holds one encoded plan per player, in player order."
@@ -233,18 +275,20 @@ defmodule FpsGame.Sim do
 
   @doc """
   The encoded plan of a bot that plays the player at index `player`, for the slice that starts from
-  `state`.
+  `state`, and the bot's new memory.
 
-  It is always valid, and the same for the same arguments.
+  Pass that memory in with the next state of the same match. The plan is always valid. The same
+  arguments always give the same result.
   """
-  @spec bot_plan(t(), state :: binary(), player :: non_neg_integer(), bot_style()) ::
-          {:ok, binary()} | {:error, error()}
-  def bot_plan(%__MODULE__{} = sim, state, player, style)
-      when is_binary(state) and is_integer(player) and style in @bot_styles do
+  @spec bot_plan(t(), state :: binary(), player :: non_neg_integer(), bot_style(), bot_memory()) ::
+          {:ok, %{plan: binary(), memory: bot_memory()}} | {:error, error()}
+  def bot_plan(%__MODULE__{} = sim, state, player, style, memory)
+      when is_binary(state) and is_integer(player) and style in @bot_styles and is_binary(memory) do
     number = Enum.find_index(@bot_styles, &(&1 == style))
 
-    with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, player, number]) do
-      {:ok, read_output(sim)}
+    with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, player, number, memory]) do
+      <<plan_len::little-32, plan::binary-size(plan_len), memory::binary>> = read_output(sim)
+      {:ok, %{plan: plan, memory: memory}}
     end
   end
 

@@ -37,6 +37,8 @@ defmodule FpsGame.RoomPlayer do
 
   def remove_bot(player, index), do: Rooms.remove_bot(player.room_id, player.token, index)
 
+  def set_map(player, map), do: Rooms.set_map(player.room_id, player.token, map)
+
   def leave(player), do: Rooms.leave(player.room_id, player.token)
 
   defp start_connection do

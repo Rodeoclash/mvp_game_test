@@ -17,7 +17,7 @@ defmodule FpsGameWeb.SandboxControllerTest do
       assert body["tuning"]["sim"] == JSON.decode!(FpsGame.Sim.config_json())
 
       assert body["tuning"]["presentation"] |> Map.keys() |> Enum.sort() ==
-               ~w(mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)
+               ~w(grenade_distance_step_m mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)
 
       assert body["tuning"]["presentation"]["playback_speed"] ==
                Application.fetch_env!(:fps_game, FpsGame.Rooms)[:playback_speed]

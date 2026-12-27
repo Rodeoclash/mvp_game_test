@@ -25,6 +25,7 @@ defmodule FpsGameWeb.RoomJSONTest do
              ],
              "config_b64" => Base.encode64(~s({"tick_rate":60})),
              "map" => "office01",
+             "map_path" => "/maps/office01.json",
              "playback_speed" => 0.5,
              "planning_seconds" => 10,
              "match_seconds" => 600
@@ -63,6 +64,8 @@ defmodule FpsGameWeb.RoomJSONTest do
   test "lobby" do
     payload = %{
       phase: :lobby,
+      map: "campus01",
+      maps: ["office01", "campus01"],
       players: [
         %{name: "Ann", bot: nil, ready: true, connected: true, you: false},
         %{name: "Bot Camper", bot: :camper, ready: true, connected: true, you: false}
@@ -74,6 +77,8 @@ defmodule FpsGameWeb.RoomJSONTest do
 
     encoded = %{
       "phase" => "lobby",
+      "map" => "campus01",
+      "maps" => ["office01", "campus01"],
       "players" => [
         %{"name" => "Ann", "bot" => nil, "ready" => true, "connected" => true, "you" => false},
         %{"name" => "Bot Camper", "bot" => "camper", "ready" => true, "connected" => true, "you" => false}

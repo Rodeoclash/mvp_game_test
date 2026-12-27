@@ -71,6 +71,7 @@ defmodule FpsGameWeb.RoomChannelTest do
         started = assert_event(client, "started", %{slot: ^slot})
         assert Base.decode64!(started.config_b64) == Sim.config_json()
         assert started.map == "office01"
+        assert started.map_path == "/maps/office01.json"
       end
 
       %{state_b64: before} = assert_event(ann, "slice", %{index: 0, trace_b64: nil, hash: nil})
@@ -167,6 +168,9 @@ defmodule FpsGameWeb.RoomChannelTest do
       assert_error(push(ann, "add_bot", %{style: "rusher"}), :full)
       assert_error(push(ann, "remove_bot", %{index: 0}), :not_a_bot)
       assert_ok(push(ann, "remove_bot", %{index: 1}))
+      assert_ok(push(ann, "add_bot", %{style: "adaptive"}))
+      assert_event(ann, "lobby", %{players: [_ann, %{name: "Bot Adaptive", bot: :adaptive}]})
+      assert_ok(push(ann, "remove_bot", %{index: 1}))
       assert_error(push(ann, "add_bot", %{style: "sleeper"}), :bad_style)
     end
 
@@ -187,6 +191,28 @@ defmodule FpsGameWeb.RoomChannelTest do
       assert_error(push(ann, "remove_bot", %{index: 1}), :in_progress)
       ready(ann)
       assert_event(ann, "slice", %{index: 1})
+    end
+  end
+
+  describe "the map" do
+    test "is chosen in the lobby and loaded from the path of the match" do
+      room_id = create_room()
+      [ann, bob] = for name <- ~w(Ann Bob), do: join_room!(room_id, name)
+      assert_event(bob, "lobby", %{map: "office01", maps: ["office01", "campus01"]})
+
+      assert_ok(push(ann, "set_map", %{map: "campus01"}))
+      for client <- [ann, bob], do: assert_event(client, "lobby", %{map: "campus01"})
+      # The arena exists, but not for rooms.
+      assert_error(push(ann, "set_map", %{map: "arena01"}), :bad_map)
+
+      Enum.each([ann, bob], &ready/1)
+      started = assert_event(bob, "started", %{map: "campus01"})
+      response = Phoenix.ConnTest.dispatch(Phoenix.ConnTest.build_conn(), @endpoint, :get, started.map_path)
+      assert %{"name" => "campus01"} = response |> Phoenix.ConnTest.response(200) |> JSON.decode!()
+
+      assert_error(push(ann, "set_map", %{map: "office01"}), :in_progress)
+      returned = join_room!(room_id, "ignored", bob.assigns.token)
+      assert_event(returned, "started", ^started)
     end
   end
 

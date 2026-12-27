@@ -26,12 +26,6 @@ defmodule FpsGameWeb.RoomController do
   @doc "What the client needs before it joins a room. The rest comes from the channel."
   @spec bootstrap(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def bootstrap(conn, _params) do
-    map = :fps_game |> Application.fetch_env!(Rooms) |> Keyword.fetch!(:map)
-
-    json(conn, %{
-      wasm_path: ~p"/sim/sim.wasm",
-      map_path: ~p"/maps/#{map <> ".json"}",
-      presentation: Presentation.constants()
-    })
+    json(conn, %{wasm_path: ~p"/sim/sim.wasm", presentation: Presentation.constants()})
   end
 end

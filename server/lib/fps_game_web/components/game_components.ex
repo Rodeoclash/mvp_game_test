@@ -41,7 +41,8 @@ defmodule FpsGameWeb.GameComponents do
         <strong data-testid="zone-status"></strong>
       </div>
       <div class="sandbox-grenade" data-testid="grenade">
-        Grenade <strong data-testid="grenade-status"></strong>
+        Grenade <span data-testid="grenade-distance"></span>
+        <strong data-testid="grenade-status"></strong>
       </div>
       <ul class="sandbox-live-grenades" data-testid="live-grenades"></ul>
     </div>
@@ -54,11 +55,11 @@ defmodule FpsGameWeb.GameComponents do
       <dt>Space</dt>
       <dd>Jump</dd>
       <dt>F (hold)</dt>
-      <dd>Wait</dd>
+      <dd>Wait, which banks time for a burst in the next slice</dd>
       <dt>Left click</dt>
-      <dd>Place the zone, or move it</dd>
+      <dd>Place the zone, or aim the armed throw</dd>
       <dt>Wheel</dt>
-      <dd>Resize the zone</dd>
+      <dd>Resize the zone, or move the armed throw nearer or farther</dd>
       <dt>Right click</dt>
       <dd>Remove the zone or the throw</dd>
       <dt>G</dt>
@@ -93,6 +94,7 @@ defmodule FpsGameWeb.GameComponents do
           <span><i data-kind="airborne"></i>Airborne</span>
           <span><i data-kind="unspent"></i>Unspent</span>
           <span><i data-kind="reserved"></i>Zone or throw</span>
+          <span><i data-kind="burst"></i>Burst</span>
         </div>
         <div>
           <span data-testid="ticks-used"></span>
@@ -100,6 +102,10 @@ defmodule FpsGameWeb.GameComponents do
           ticks, <span data-testid="ticks-reserved"></span>
           reserved of <span data-testid="ticks-per-slice"></span>
         </div>
+      </div>
+      <div class="sandbox-burst">
+        <span>Burst left <strong data-testid="burst-left"></strong> s</span>
+        <span>Banks <strong data-testid="burst-banks"></strong> s for the next slice</span>
       </div>
       <div class="sandbox-timeline">
         <div class="sandbox-segments" data-testid="timeline-segments"></div>

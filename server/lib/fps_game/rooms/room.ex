@@ -13,9 +13,9 @@ defmodule FpsGame.Rooms.Room do
 
   require Logger
 
-  # `players` is in slot order. `match` is nil in the lobby. `empty_timer` runs while no human is
-  # connected.
-  @enforce_keys [:config, :config_json, :map_json, :playback_ms]
+  # `players` is in slot order. `map` is the name of the level. `match` is nil in the lobby.
+  # `empty_timer` runs while no human is connected.
+  @enforce_keys [:config, :config_json, :map, :playback_ms]
   defstruct @enforce_keys ++
               [
                 :match,
@@ -49,7 +49,7 @@ defmodule FpsGame.Rooms.Room do
     room = %__MODULE__{
       config: config,
       config_json: config_json,
-      map_json: Keyword.fetch!(opts, :map_json),
+      map: config.map,
       playback_ms: to_ms(action_seconds / config.playback_speed)
     }
 
@@ -94,7 +94,7 @@ defmodule FpsGame.Rooms.Room do
   def handle_call({:put_plan, token, plan}, _from, room) do
     with {:ok, slot} <- fetch_slot(room, token),
          :ok <- check_planning(room),
-         :ok <- Sim.validate_plan(room.match.sim, plan) do
+         :ok <- Sim.validate_plan(room.match.sim, room.match.resolved.state, slot, plan) do
       {:reply, :ok, update_player(room, slot, &%{&1 | plan: plan})}
     else
       {:error, error} -> {:reply, {:error, error}, room}
@@ -116,6 +116,18 @@ defmodule FpsGame.Rooms.Room do
          :ok <- check_lobby(room),
          :ok <- check_bot(room, index) do
       room = %{room | players: List.delete_at(room.players, index)}
+      broadcast_change(room)
+      {:reply, :ok, room}
+    else
+      {:error, error} -> {:reply, {:error, error}, room}
+    end
+  end
+
+  def handle_call({:set_map, token, map}, _from, room) do
+    with {:ok, _slot} <- fetch_slot(room, token),
+         :ok <- check_lobby(room),
+         :ok <- check_map(room, map) do
+      room = %{room | map: map}
       broadcast_change(room)
       {:reply, :ok, room}
     else
@@ -257,7 +269,7 @@ defmodule FpsGame.Rooms.Room do
 
   defp start_match(room) do
     seed = :binary.decode_unsigned(:crypto.strong_rand_bytes(8))
-    {:ok, sim} = Sim.open(room.config_json, room.map_json)
+    {:ok, sim} = Sim.open(room.config_json, read_map!(room.map))
     {:ok, state} = Sim.initial_state(sim, length(room.players), seed)
     {:ok, scores} = Sim.scores(sim, state)
 
@@ -266,6 +278,8 @@ defmodule FpsGame.Rooms.Room do
       index: 0,
       resolved: %{state: state, trace: nil, hash: nil},
       scores: scores,
+      # By slot, for the bots that have made a plan.
+      bot_memories: %{},
       deadline: now_ms() + to_ms(room.config.match_seconds),
       last_slice?: false
     }
@@ -282,8 +296,11 @@ defmodule FpsGame.Rooms.Room do
   end
 
   defp resolve(room) do
-    match = room.match
-    plans = for {player, slot} <- Enum.with_index(room.players), do: plan(match, player, slot)
+    {plans, match} =
+      room.players
+      |> Enum.with_index()
+      |> Enum.map_reduce(room.match, fn {player, slot}, match -> plan(match, player, slot) end)
+
     room = %{room | players: Enum.map(room.players, &Player.reset/1)}
 
     case Sim.resolve(match.sim, match.resolved.state, plans) do
@@ -310,10 +327,14 @@ defmodule FpsGame.Rooms.Room do
 
   defp plan(match, player, slot) do
     if player.bot do
-      {:ok, plan} = Sim.bot_plan(match.sim, match.resolved.state, slot, player.bot)
-      plan
+      memory = Map.get(match.bot_memories, slot, <<>>)
+
+      {:ok, %{plan: plan, memory: memory}} =
+        Sim.bot_plan(match.sim, match.resolved.state, slot, player.bot, memory)
+
+      {plan, put_in(match.bot_memories[slot], memory)}
     else
-      player.plan || Sim.empty_plan()
+      {player.plan || Sim.empty_plan(), match}
     end
   end
 
@@ -355,6 +376,10 @@ defmodule FpsGame.Rooms.Room do
     players = Enum.with_index(room.players)
     bot? = Enum.any?(players, &match?({%{bot: bot}, ^index} when bot != nil, &1))
     if bot?, do: :ok, else: {:error, :not_a_bot}
+  end
+
+  defp check_map(room, map) do
+    if map in room.config.maps, do: :ok, else: {:error, :bad_map}
   end
 
   defp check_planning(room) do
@@ -405,6 +430,8 @@ defmodule FpsGame.Rooms.Room do
     {:room, :lobby,
      %{
        phase: :lobby,
+       map: room.map,
+       maps: room.config.maps,
        players: players,
        min_players: room.config.min_players,
        max_players: room.config.max_players,
@@ -413,9 +440,15 @@ defmodule FpsGame.Rooms.Room do
   end
 
   defp started(room, slot) do
-    settings = Map.take(room.config, [:map, :playback_speed, :planning_seconds, :match_seconds])
+    settings = Map.take(room.config, [:playback_speed, :planning_seconds, :match_seconds])
 
-    {:room, :started, Map.merge(settings, %{slot: slot, players: roster(room), config_json: room.config_json})}
+    {:room, :started,
+     Map.merge(settings, %{
+       slot: slot,
+       players: roster(room),
+       config_json: room.config_json,
+       map: room.map
+     })}
   end
 
   defp slice(room, slot) do
@@ -460,6 +493,10 @@ defmodule FpsGame.Rooms.Room do
     for {player, slot} <- Enum.with_index(room.players) do
       %{slot: slot, name: player.name, bot: player.bot}
     end
+  end
+
+  defp read_map!(name) do
+    :fps_game |> Application.app_dir("priv/static/maps/#{name}.json") |> File.read!()
   end
 
   ## Time

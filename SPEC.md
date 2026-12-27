@@ -289,9 +289,10 @@ The first table is passed into the simulation at match start. The second belongs
 | `PLAYBACK_SPEED` | 0.5 | Speed of action-phase playback |
 | `MIN_PLAYERS`, `MAX_PLAYERS` | 2, 6 | Players that a match needs, and room capacity, bots included |
 | `EMPTY_ROOM_TTL_SECONDS` | 300 | How long a room stays open with no human connected |
-| `MAP` | `office01` | Level that rooms play (section 7) |
+| `MAPS`, `MAP` | `office01` and `campus01`, `office01` | Levels that a room can choose from, and the one that it starts with (section 7) |
 | `MOUSE_SENSITIVITY_CDEG_PER_PX` | 10 | Hundredths of a degree turned per pixel of mouse movement |
-| `ZONE_RESIZE_STEP_M` | 0.25 m | What one step of the mouse wheel adds to the radius of a zone |
+| `ZONE_RESIZE_STEP_M` | 0.5 m | What one step of the mouse wheel adds to the radius of a zone |
+| `GRENADE_DISTANCE_STEP_M` | 0.5 m | How much nearer or farther one step of the mouse wheel puts the target of a throw |
 
 ## 9. Technical shape
 
@@ -325,6 +326,7 @@ The first table is passed into the simulation at match start. The second belongs
 ### 9.5 Rooms
 
 - A room is created at `/r/<uuid>` and shared by link. No accounts; a player enters a display name.
+- Any player in the lobby can choose the level of the next match. The room keeps it after the match.
 - `robots.txt` disallows everything, and every response is to carry a noindex header. Pages and API responses do; `/health/live` and static files do not yet.
 
 ### 9.6 Demos

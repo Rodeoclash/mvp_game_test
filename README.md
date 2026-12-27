@@ -19,9 +19,17 @@ just test-all    # every test suite
 
 1. Open `http://localhost:4000` and press "Create room".
 2. Enter a name, then send the link of the page to the others.
-3. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
+3. Choose a level if you like. Anyone in the lobby can, and the room keeps it for later matches.
+4. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
 Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. Or throw a grenade instead. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+
+Time that you leave unused is not lost. Every moment in which you neither move nor turn, and which no zone or throw takes, is banked for the next slice: for that long you run and turn one and a half times as fast. Banked time that you do not use then is gone.
+
+| Level | What it is like |
+| --- | --- |
+| `office01` | One floor of offices around a hall with cubicles. Every new room starts with it |
+| `campus01` | About three times as large: an office building with two floors, galleries, and balconies, and open ground around it |
 
 - Nobody can join while a match is running.
 - If you reload the page or lose the connection, open the link again in the same browser to get your place back. Until then your character stands still.
@@ -40,8 +48,11 @@ Anyone in the lobby can add bots: choose a style and press "Add bot". "Remove" n
 | Strafer | Walks sideways while it faces you |
 | Peeker | Walks for a moment, then stands and shoots |
 | Sieger | Throws grenades over walls at players it cannot see, and otherwise plays like a peeker |
+| Adaptive | Picks a new tactic every second, such as holding, flanking, or getting above you, and learns during the match what works against whom |
 
-Out of sight of everyone, all but the camper come looking for the nearest player. Every bot runs from a grenade. Bots know where everyone is.
+Out of sight of everyone, all but the camper come looking for the nearest player. Every bot runs from a grenade. Bots know where everyone is, and find their way to other floors.
+
+To see how the styles do against each other, run `just selfplay`. It plays bots against bots on every level and prints the results. `just selfplay map=office01 matches=4` is quicker, and `move_speed=9` or any other constant tries out a value.
 
 ### On the local network
 
@@ -60,9 +71,9 @@ The page is served without encryption, so only do this on a network that you tru
 | W A S D | Move |
 | Mouse | Turn (click the page first; Escape releases the mouse) |
 | Space | Jump |
-| F (hold) | Wait |
-| Left click | Place the zone on the point under the crosshair, or move it there |
-| Mouse wheel | Resize the zone; a larger one leaves less time to move |
+| F (hold) | Wait, which banks time for a burst in the next slice |
+| Left click | Place the zone on the point under the crosshair, or move it there. After G: aim the throw at that point |
+| Mouse wheel | Resize the zone; a larger one leaves less time to move. After G: move the target of the throw nearer or farther |
 | Right click | Remove the zone or the throw |
 | G | Throw a grenade instead of placing a zone; press it again to cancel the throw |
 | E | Use the last slice's zone again, if its anchor is in view and there is time left for its size |
@@ -82,7 +93,7 @@ A grenade leaves your hand as the slice begins, from where you stand then, howev
 
 Open `http://localhost:4000/sandbox` to plan slices alone, without a clock, and watch them play against scripted dummies. Everything runs in your browser.
 
-The tuning panel edits every constant for your browser only and restarts from the first slice. To keep good values, press "Copy as JSON" and copy them by hand into `server/config/config.exs`, which is written in Elixir (`move_speed: 7.0`, not `"move_speed": 7`):
+The tuning panel edits every constant for your browser only and restarts from the first slice. To keep good values, press "Copy as JSON" and copy them by hand into `server/config/config.exs`, which is written in Elixir (`move_speed: 10.0`, not `"move_speed": 10`):
 
 | In the JSON | In `config.exs` |
 | --- | --- |

@@ -6,7 +6,7 @@ defmodule FpsGame.SelfcheckTest do
   test "every slice reproduces its golden hash" do
     result = Selfcheck.run()
 
-    assert result.abi_version == 6
+    assert result.abi_version == 7
     assert %{"tick_rate" => 60} = JSON.decode!(result.config_json)
 
     assert Enum.map(result.scenarios, &{&1.name, &1.map, &1.player_count, length(&1.slices)}) == [
@@ -16,7 +16,9 @@ defmodule FpsGame.SelfcheckTest do
              {"combat", "arena01", 4, 4},
              {"blocking", "arena01", 4, 3},
              {"grenades", "arena01", 4, 8},
-             {"bots", "office01", 5, 10}
+             {"bots", "office01", 5, 10},
+             {"burst", "arena01", 4, 4},
+             {"adaptive", "campus01", 4, 16}
            ]
 
     for scenario <- result.scenarios, {slice, index} <- Enum.with_index(scenario.slices) do

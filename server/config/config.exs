@@ -30,7 +30,9 @@ config :fps_game, FpsGame.Rooms,
   playback_speed: 0.5,
   # How long a room stays open with nobody connected
   empty_room_ttl_seconds: 300,
-  # A file in priv/static/maps
+  # The maps that the players of a room choose from, files in priv/static/maps
+  maps: ["office01", "campus01"],
+  # The one that a new room starts with
   map: "office01"
 
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
@@ -114,7 +116,9 @@ config :fps_game, FpsGameWeb.Presentation,
   # Hundredths of a degree turned per pixel of mouse movement
   mouse_sensitivity_cdeg_per_px: 10.0,
   # Metres that one step of the mouse wheel adds to the radius of a zone
-  zone_resize_step_m: 0.25
+  zone_resize_step_m: 0.5,
+  # Metres that one step of the mouse wheel moves the target of a throw
+  grenade_distance_step_m: 0.5
 
 config :fps_game, FpsGameWeb.SandboxController,
   # The players to shoot at, in spawn order after the user's. The kinds are in

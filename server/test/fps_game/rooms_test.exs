@@ -19,6 +19,7 @@ defmodule FpsGame.RoomsTest do
     min_players: 2,
     playback_speed: 1000,
     empty_room_ttl_seconds: 60,
+    maps: ["arena01", "campus01"],
     map: "arena01"
   ]
 
@@ -51,6 +52,7 @@ defmodule FpsGame.RoomsTest do
       assert %{snapshot: [{:room, :lobby, lobby}]} = join!(room_id, "Ann")
       assert lobby.max_players == config[:max_players]
       assert lobby.min_players == config[:min_players]
+      assert {lobby.map, lobby.maps} == {"office01", ["office01", "campus01"]}
     end
 
     test "refuses unknown options" do
@@ -68,6 +70,7 @@ defmodule FpsGame.RoomsTest do
       assert Rooms.put_plan(room_id, "token", @empty_plan) == {:error, :not_found}
       assert Rooms.add_bot(room_id, "token", "camper") == {:error, :not_found}
       assert Rooms.remove_bot(room_id, "token", 0) == {:error, :not_found}
+      assert Rooms.set_map(room_id, "token", "arena01") == {:error, :not_found}
       assert Rooms.leave(room_id, "token") == :ok
     end
   end
@@ -156,6 +159,40 @@ defmodule FpsGame.RoomsTest do
     test "has no plans" do
       ann = join!(create(), "Ann")
       assert put_plan(ann, @empty_plan) == {:error, :not_planning}
+    end
+  end
+
+  describe "the map" do
+    test "is chosen by any player in the lobby" do
+      room_id = create()
+      ann = join!(room_id, "Ann")
+      bob = join!(room_id, "Bob")
+      assert [{:room, :lobby, %{map: "arena01", maps: ["arena01", "campus01"]}}] = bob.snapshot
+
+      assert set_map(bob, "campus01") == :ok
+      for player <- [ann, bob], do: assert_message(player, :lobby, %{map: "campus01"})
+
+      # office01 exists, but this room does not offer it.
+      for map <- ["office01", "", "../maps/arena01"], do: assert(set_map(ann, map) == {:error, :bad_map})
+      assert set_map(%{ann | token: "unknown"}, "arena01") == {:error, :unknown_player}
+      assert %{snapshot: [{:room, :lobby, %{map: "campus01"}}]} = join!(room_id, "Cid")
+    end
+
+    test "is that of the match and stays after it" do
+      room_id = create(match_seconds: 0)
+      [ann, bob] = players = for name <- ~w(Ann Bob), do: join!(room_id, name)
+      :ok = set_map(ann, "campus01")
+      Enum.each(players, &set_ready/1)
+
+      assert_message(bob, :started, %{map: "campus01"})
+      %{state: state} = assert_message(bob, :slice, %{index: 0})
+      assert {:ok, ^state} = Sim.initial_state(open_sim("campus01"), 2, seed(state))
+      assert set_map(ann, "arena01") == {:error, :in_progress}
+      assert [{:room, :started, %{map: "campus01"}} | _] = rejoin!(bob).snapshot
+
+      play(players, [@empty_plan, @empty_plan])
+      assert_message(ann, :lobby, %{last_result: %{}, map: "campus01"})
+      assert set_map(ann, "arena01") == :ok
     end
   end
 
@@ -269,6 +306,21 @@ defmodule FpsGame.RoomsTest do
 
       slice = assert_message(ann, :slice, %{index: 1})
       assert slice.hash == resolve_hash(state, [walk(10), @empty_plan])
+    end
+
+    test "checks a draft against the time that its player has banked" do
+      [ann, bob] = players = start_match(create(), 2)
+      fast_turn = encode_plan([frame(0, 900)])
+      assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
+
+      # Only the first player leaves time unused.
+      %{state: state} = play(players, [@empty_plan, walk(60)])
+      submit([ann], [fast_turn])
+      assert put_plan(bob, fast_turn) == {:error, :plan_turn_rate}
+      Enum.each(players, &set_ready/1)
+
+      slice = assert_message(ann, :slice, %{index: 2})
+      assert slice.hash == resolve_hash(state, [fast_turn, @empty_plan])
     end
 
     test "takes neither plans nor ready marks during playback" do
@@ -588,7 +640,7 @@ defmodule FpsGame.RoomsTest do
       sim = open_sim("office01")
 
       Enum.reduce(1..3, state, fn index, state ->
-        {:ok, bot_plan} = Sim.bot_plan(sim, state, 1, :rusher)
+        {:ok, %{plan: bot_plan}} = Sim.bot_plan(sim, state, 1, :rusher, <<>>)
         slice = play([ann, bob], [walk(10), walk(20)])
         {:ok, resolved} = Sim.resolve(sim, state, [walk(10), bot_plan, walk(20)])
         assert {slice.index, slice.hash} == {index, resolved.hash}
@@ -597,23 +649,54 @@ defmodule FpsGame.RoomsTest do
       end)
     end
 
+    test "lets a bot keep its memory until the match ends" do
+      room_id = create(map: "office01", match_seconds: 2)
+      ann = join!(room_id, "Ann")
+      :ok = add_bot(ann, "camper")
+      :ok = add_bot(ann, "adaptive")
+      :ok = set_ready(ann)
+      %{state: state} = assert_message(ann, :slice, %{index: 0})
+      assert bot_memories(room_id) == %{}
+      sim = open_sim("office01")
+
+      # One more slice than it takes to pass on a memory.
+      Enum.reduce(1..3, {state, <<>>}, fn index, {state, memory} ->
+        {:ok, %{plan: camper_plan}} = Sim.bot_plan(sim, state, 1, :camper, <<>>)
+        {:ok, adaptive} = Sim.bot_plan(sim, state, 2, :adaptive, memory)
+        slice = play([ann], [walk(10)])
+        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), camper_plan, adaptive.plan])
+        assert {slice.index, slice.hash} == {index, resolved.hash}
+        refute adaptive.memory in [<<>>, memory]
+        assert bot_memories(room_id) == %{1 => <<>>, 2 => adaptive.memory}
+        {resolved.state, adaptive.memory}
+      end)
+
+      play_to_the_end(ann, 4)
+      assert_message(ann, :lobby, %{last_result: %{}})
+      :ok = set_ready(ann)
+      assert_message(ann, :slice, %{index: 0})
+      assert bot_memories(room_id) == %{}
+    end
+
+    test "is won by an adaptive bot on the campus while the human stands idle" do
+      ann = join!(create(map: "campus01", match_seconds: 2), "Ann")
+      :ok = add_bot(ann, "adaptive")
+      :ok = set_ready(ann)
+
+      play_to_the_end(ann)
+      result = assert_message(ann, :finished, %{})
+      assert %{winners: [1], scores: [%{frags: 0}, %{name: "Bot Adaptive", frags: frags}]} = result
+      assert frags > 0
+    end
+
     test "is fought by the bots while the human stands idle" do
       room_id = create(map: "office01", match_seconds: 2)
       ann = join!(room_id, "Ann")
-      styles = ~w(camper rusher strafer peeker sieger)
+      styles = ~w(camper rusher strafer peeker adaptive)
       for style <- styles, do: :ok = add_bot(ann, style)
       :ok = set_ready(ann)
 
-      last =
-        1
-        |> Stream.iterate(&(&1 + 1))
-        |> Enum.find_value(fn index ->
-          submit([ann], [@empty_plan])
-          :ok = set_ready(ann)
-          slice = assert_message(ann, :slice, %{index: ^index})
-          if slice.planning_ms == 0, do: slice
-        end)
-
+      last = play_to_the_end(ann)
       result = assert_message(ann, :finished, %{})
       assert Enum.any?(result.scores, &(&1.frags > 0))
       assert Enum.map(result.scores, & &1.frags) == Enum.map(last.scores, & &1.frags)
@@ -723,6 +806,19 @@ defmodule FpsGame.RoomsTest do
     index = current_index(first) + 1
     Enum.each(players, &set_ready/1)
     assert_message(first, :slice, %{index: ^index})
+  end
+
+  # Lets the only human of a match stand idle until the match ends. `index` is that of the next slice.
+  # Returns the last one.
+  defp play_to_the_end(human, index \\ 1) do
+    submit([human], [@empty_plan])
+    :ok = set_ready(human)
+    slice = assert_message(human, :slice, %{index: ^index})
+    if slice.planning_ms == 0, do: slice, else: play_to_the_end(human, index + 1)
+  end
+
+  defp bot_memories(room_id) do
+    :sys.get_state(Room.whereis(room_id)).match.bot_memories
   end
 
   defp current_index(player) do

@@ -10,6 +10,8 @@ defmodule FpsGame.Rooms do
   match ends. A match needs at least one connected human to start, and planning never waits for a
   bot.
 
+  Any player can choose the map in the lobby. The room keeps it from match to match.
+
   A human is connected for as long as the process it joined with lives. The room sends that process
   its messages, see `t:message/0`.
   """
@@ -36,11 +38,17 @@ defmodule FpsGame.Rooms do
           winners: [slot()]
         }
 
+  @typedoc "The name of a level, which is also that of its file in `priv/static/maps`."
+  @type map_name :: String.t()
+
   @typedoc "The style of a bot, or `nil` for a human."
   @type bot :: Sim.bot_style() | nil
 
+  @typedoc "`map` is the level of the next match, and `maps` are those to choose from."
   @type lobby :: %{
           phase: :lobby,
+          map: map_name(),
+          maps: [map_name()],
           players: [
             %{name: String.t(), bot: bot(), ready: boolean(), connected: boolean(), you: boolean()}
           ],
@@ -49,12 +57,12 @@ defmodule FpsGame.Rooms do
           last_result: result() | nil
         }
 
-  @typedoc "`slot` is the receiver's own. `map` is the name of the level."
+  @typedoc "`slot` is the receiver's own."
   @type started :: %{
           slot: slot(),
           players: [%{slot: slot(), name: String.t(), bot: bot()}],
           config_json: binary(),
-          map: String.t(),
+          map: map_name(),
           playback_speed: number(),
           planning_seconds: number(),
           match_seconds: number()
@@ -110,8 +118,7 @@ defmodule FpsGame.Rooms do
       Supervisor.start_room(
         id: room_id,
         config: Map.new(config),
-        config_json: Sim.config_json(),
-        map_json: read_map!(Keyword.fetch!(config, :map))
+        config_json: Sim.config_json()
       )
 
     {:ok, room_id}
@@ -155,6 +162,13 @@ defmodule FpsGame.Rooms do
           :ok | {:error, :not_found | :unknown_player | :in_progress | :not_a_bot}
   def remove_bot(room_id, token, index) when is_binary(room_id) and is_binary(token) and is_integer(index) do
     call(room_id, {:remove_bot, token, index})
+  end
+
+  @doc "Chooses the map of the next match, on behalf of a player."
+  @spec set_map(room_id(), token(), map_name()) ::
+          :ok | {:error, :not_found | :unknown_player | :in_progress | :bad_map}
+  def set_map(room_id, token, map) when is_binary(room_id) and is_binary(token) and is_binary(map) do
+    call(room_id, {:set_map, token, map})
   end
 
   @doc """
@@ -202,9 +216,5 @@ defmodule FpsGame.Rooms do
       digits
 
     Enum.join([a, b, c, d, e], "-")
-  end
-
-  defp read_map!(name) do
-    :fps_game |> Application.app_dir("priv/static/maps/#{name}.json") |> File.read!()
   end
 end
