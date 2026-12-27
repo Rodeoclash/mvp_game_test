@@ -21,37 +21,40 @@ const REST_SPEED: f32 = 0.3;
 /// and flat next to it is a shelter.
 const BLAST_RISE: f32 = 0.3;
 
-/// The velocity that takes a grenade from `from` through `target` on the lower of
-/// the two arcs. Throws at 45 degrees towards a target out of reach, and straight
-/// up if there is no direction to throw in.
+/// The velocity that takes a grenade from `from` to `target` with the least speed
+/// that gets there. Its direction is half-way between straight up and the
+/// target, so it comes down steeply and slowly and does not roll far. A target
+/// that takes more than `grenade_speed` gets a throw at that speed, at 45 degrees
+/// towards it, or straight up if it is right above.
 fn launch_velocity(from: Vector, target: Vector, config: &Config) -> Vector {
     // In `f64`, where the squares of no two finite `f32` overflow.
     let [x, y, z] = [target.x - from.x, target.y - from.y, target.z - from.z].map(f64::from);
-    let (speed, gravity) = (f64::from(config.grenade_speed), f64::from(config.gravity));
+    let (most, gravity) = (f64::from(config.grenade_speed), f64::from(config.gravity));
     let across = libm::sqrt(x * x + z * z);
-    let square = speed * speed;
-    let drop = gravity * across * across + 2.0 * y * square;
-    let root = square * square - gravity * drop;
-    // The slope of the lower arc is (square - sqrt(root)) / (gravity * across).
-    // Times its conjugate, it subtracts nothing and only divides at the end.
-    let (run, rise) = if root >= 0.0 {
-        (across * (square + libm::sqrt(root)), drop)
+    let distance = libm::sqrt(across * across + y * y);
+    // The distance plus the height of the target. Below the eye, the plain sum
+    // would lose its digits.
+    let climb = if y < 0.0 {
+        across * across / (distance - y)
     } else {
-        (across, across)
+        distance + y
     };
-    let length = libm::sqrt(run * run + rise * rise);
-    if length == 0.0 {
-        return Vector::Y * config.grenade_speed;
+    let square = gravity * climb;
+    if square > most * most {
+        let up = if across > 0.0 { across } else { 1.0 };
+        let share = most / libm::sqrt(across * across + up * up);
+        return Vector::new((x * share) as f32, (up * share) as f32, (z * share) as f32);
     }
-    let sideways = if across == 0.0 {
-        0.0
-    } else {
-        speed * run / length / across
-    };
+    // Right below, or at the eye: it just drops.
+    if climb == 0.0 {
+        return Vector::ZERO;
+    }
+    // Along (x, climb, z), whose length is sqrt(2 * distance * climb).
+    let share = libm::sqrt(gravity / (2.0 * distance));
     Vector::new(
-        (x * sideways) as f32,
-        (speed * rise / length) as f32,
-        (z * sideways) as f32,
+        (x * share) as f32,
+        (climb * share) as f32,
+        (z * share) as f32,
     )
 }
 
@@ -262,43 +265,41 @@ mod tests {
     use super::*;
     use crate::fixtures::CONFIG;
 
-    /// The direction of the throw as a slope, and whether it has the right speed.
-    #[track_caller]
-    fn slope(target: [f32; 3]) -> f32 {
+    fn launch(target: [f32; 3]) -> Vector {
         let config = Config::parse(CONFIG).unwrap();
-        let vel = launch_velocity(Vector::ZERO, target.into(), &config);
-        assert!((vel.length() - 18.0).abs() < 1e-4, "{vel}");
-        let toward = vel.x * target[0] + vel.z * target[2];
-        assert!(toward >= 0.0);
-        vel.y / libm::sqrtf(vel.x * vel.x + vel.z * vel.z)
+        launch_velocity(Vector::ZERO, target.into(), &config)
+    }
+
+    #[track_caller]
+    fn assert_near(actual: Vector, expected: [f32; 3]) {
+        assert!(actual.distance(expected.into()) < 1e-3, "{actual}");
     }
 
     #[test]
-    fn launch_takes_the_lower_arc() {
-        // On level ground 18^2 * sin(2a) / 20 = 10 at a = 19.06 degrees.
-        assert!((slope([6.0, 0.0, -8.0]) - 0.345_52).abs() < 1e-3);
-        // 16.2 m is as far as it gets.
-        assert!((slope([16.19, 0.0, 0.0]) - 1.0).abs() < 0.05);
+    fn launch_is_as_slow_as_the_target_allows() {
+        // On level ground, 45 degrees and sqrt(20 * 10) = 14.142 m/s for 10 m.
+        assert_near(launch([6.0, 0.0, -8.0]), [6.0, 10.0, -8.0]);
+        // 45 degrees up and down: 45 +- 22.5 degrees and sqrt(20 * (5 * sqrt(2) +- 5)).
+        assert_near(launch([5.0, 5.0, 0.0]), [5.9460, 14.3549, 0.0]);
+        assert_near(launch([5.0, -5.0, 0.0]), [5.9460, 2.4629, 0.0]);
+        // As far as 18 m/s get.
+        assert!((launch([16.19, 0.0, 0.0]).length() - 18.0).abs() < 0.01);
     }
 
     #[test]
     fn launch_beyond_reach_is_at_45_degrees() {
-        for target in [
-            [17.0, 0.0, 0.0],
-            [0.0, 20.0, 1.0],
-            [f32::MAX, 0.0, f32::MIN],
-        ] {
-            assert!((slope(target) - 1.0).abs() < 1e-5);
-        }
+        const EACH_WAY: f32 = 12.7279;
+        assert_near(launch([17.0, 0.0, 0.0]), [EACH_WAY, EACH_WAY, 0.0]);
+        assert_near(launch([0.0, 20.0, 1.0]), [0.0, EACH_WAY, EACH_WAY]);
+        assert_near(launch([f32::MAX, 0.0, f32::MIN]), [9.0, EACH_WAY, -9.0]);
     }
 
     #[test]
     fn launch_straight_up_and_down() {
-        let config = Config::parse(CONFIG).unwrap();
-        let launch = |y| launch_velocity(Vector::ZERO, Vector::Y * y, &config);
-        assert_eq!(launch(3.0), Vector::Y * 18.0);
-        assert_eq!(launch(-3.0), Vector::Y * -18.0);
-        assert_eq!(launch(0.0), Vector::Y * 18.0);
-        assert_eq!(launch(50.0), Vector::Y * 18.0);
+        // sqrt(2 * 20 * 3.6) = 12 m/s get 3.6 m high.
+        assert_near(launch([0.0, 3.6, 0.0]), [0.0, 12.0, 0.0]);
+        assert_near(launch([0.0, 50.0, 0.0]), [0.0, 18.0, 0.0]);
+        assert_eq!(launch([0.0, -3.0, 0.0]), Vector::ZERO);
+        assert_eq!(launch([0.0; 3]), Vector::ZERO);
     }
 }

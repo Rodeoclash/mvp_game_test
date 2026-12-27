@@ -368,7 +368,7 @@ test("combat screenshots", async ({ page }, testInfo) => {
 });
 
 // Lands well short of dummy 2 and rolls on, to within reach of it.
-const DEGREES_DOWN_TO_THROW = 14;
+const DEGREES_DOWN_TO_THROW = 10;
 
 test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   await retune(page, { presentation: { playback_speed: 2 } });

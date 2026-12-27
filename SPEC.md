@@ -127,9 +127,9 @@ A seeded random roll picks the shot's deviation inside that cone. All randomness
 
 - A plan places a zone, or throws a grenade at a target point, or neither. Never both.
 - A throw reserves `GRENADE_RESERVE_FRACTION` of the slice, taken from the end like a zone's reservation.
-- The grenade leaves the thrower's eye as the slice begins, at `GRENADE_SPEED`, on the lower of the two arcs that pass through the target. A target too far for that speed gets the 45 degree throw towards it.
+- The grenade leaves the thrower's eye as the slice begins, with the least speed that reaches the target. That is a lob at 45 degrees plus half the elevation of the target, which comes down steeply. `GRENADE_SPEED` is the most a player can throw: a target that needs more gets the 45 degree throw at that speed towards it.
 - It is a ball of `GRENADE_BODY_RADIUS` and a rigid body of the physics engine: it flies under `GRAVITY`, collides with the level with `GRENADE_RESTITUTION` and `GRENADE_FRICTION`, spins, and rolls. On a walkable surface it stays where it is once it has all but stopped. Players do not stop it.
-- The target is where the arc leads, not where the grenade ends up. In the open it slides and rolls on for several metres. Walls and furniture stop it.
+- The target is where the arc leads, not where the grenade ends up. In the open it bounces and rolls on for a few metres. Walls and furniture stop it.
 - It goes off `GRENADE_FUSE_TICKS` after the start of the slice of the throw, which is half a second into the next one. Everyone sees it, frozen, during the planning phase in between.
 - The blast hurts every living player within `GRENADE_RADIUS` whom the level does not shield, the thrower included: `GRENADE_DAMAGE` at the grenade, falling evenly to nothing at the radius.
 - Each player has one grenade. The next one comes `GRENADE_COOLDOWN_TICKS` after the blast, whether or not the player died in between. A throw without a grenade is ignored, and still costs its reservation.
@@ -195,10 +195,10 @@ Every value below lives in one config file, is passed into the simulation at mat
 | `BULLET_SPEED` | 200 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 20 | Damage per hit |
 | `PLAYER_HEALTH` | 100 | Starting health |
-| `GRENADE_SPEED` | 18 m/s | Speed at which a grenade leaves the hand |
+| `GRENADE_SPEED` | 18 m/s | Highest speed at which a grenade leaves the hand; a throw is only as fast as its target needs |
 | `GRENADE_BODY_RADIUS` | 0.05 m | Radius of the ball that a grenade is, from 0.01 m to the player's radius |
-| `GRENADE_RESTITUTION` | 0.4 | Share of its speed into a surface with which a grenade bounces off it |
-| `GRENADE_FRICTION` | 0.6 | Coefficient of friction between a grenade and the level |
+| `GRENADE_RESTITUTION` | 0.2 | Share of its speed into a surface with which a grenade bounces off it |
+| `GRENADE_FRICTION` | 2 | Coefficient of friction between a grenade and the level |
 | `GRENADE_ROLL_DAMPING` | 20 | Rate per second at which a grenade loses its spin, which slows it down when it rolls |
 | `GRENADE_RADIUS` | 6 m | Distance from the grenade at which its blast ends |
 | `GRENADE_DAMAGE` | 100 | Damage at the grenade itself |
@@ -339,14 +339,15 @@ These were not asked in the interview. Each is a starting position and can be ch
 - A grenade that touches a walkable surface is at rest once it is slower than 0.3 m/s and its own surface turns slower than that. From then on it never moves. That can also happen on a ramp, where it turns round.
 - Nothing slows down a perfect ball that rolls. `GRENADE_ROLL_DAMPING` stands in for the uneven shape of a grenade.
 - When a grenade hits something, it loses up to a quarter of what is left of that tick.
-- A throw straight up or down goes there. A target right at the eye, or above it and out of reach, gets the throw straight up.
+- A target right above the eye gets a throw straight up, with `GRENADE_SPEED` if it is out of reach. At a target right below, or at the eye itself, the grenade just drops.
+- On level ground, `GRENADE_SPEED` reaches 17.7 m from the thrower, and every throw lands before its fuse runs out. From high up, the farthest ones can go off in the air.
 - A blast spreads from 0.3 m above the grenade, or from half-way up to what is above it if that is lower. Someone is shielded when the level is between that point and the centre of their body. Other players shield nobody.
 - The distance to a blast is measured to the nearest point between a player's feet and head. The damage is rounded to the nearest integer.
 - Blasts of the same tick add up. If they kill, the frag goes to the blast that took the most from the victim. Among equals it is the grenade thrown first, and between those thrown in the same slice, that of the lower player index. A bullet that kills in the same tick comes before all blasts.
 - A grenade belongs to its thrower beyond death: it still goes off, scores, and cools down.
 - A grenade that leaves the level goes off wherever it is then.
 - The ghost walk checks a throw but does not make it. The core tells its path separately.
-- Bots only count a throw as worth it if the enemy, standing still, would lose at least 40% of `GRENADE_DAMAGE` more than the bot itself. They try ten slopes straight towards the enemy and up to ten places along the way there.
+- Bots only count a throw as worth it if the enemy, standing still, would lose at least 40% of `GRENADE_DAMAGE` more than the bot itself. They try ten places on and above the straight line to the enemy, and up to ten along the way there.
 - A bot's sidesteps change direction every slice, by the slice number and its player index.
 - Bullets that leave the level are removed once no player could be there: beyond the level's bounding box plus a player's height and jump.
 - The ghost walk shows whether the zone would be live, but nobody shoots in it. The zone belongs to the plan and has to be given with every part of a ghost walk.

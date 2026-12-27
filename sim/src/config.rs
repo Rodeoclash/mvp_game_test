@@ -54,7 +54,7 @@ pub struct Config {
     pub bullet_speed: f32,
     pub bullet_damage: u32,
     pub player_health: u32,
-    /// At which a grenade leaves the thrower's eye.
+    /// The most at which a grenade leaves the thrower's eye.
     pub grenade_speed: f32,
     /// Of the ball that a grenade is.
     pub grenade_body_radius: f32,

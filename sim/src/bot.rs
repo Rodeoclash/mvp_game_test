@@ -82,9 +82,21 @@ const WALK_AHEAD: usize = 2;
 const LOOK_AHEAD: usize = 6;
 /// Share of a grenade's full damage that makes it worth a throw.
 const WORTHWHILE: f32 = 0.4;
-/// Slopes at which a sieger considers throwing towards an enemy, as the height
-/// of a point one metre away from its eye: from 11 degrees down to 76 up.
-const THROW_SLOPES: [f32; 10] = [-0.2, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.5, 4.0];
+/// Where a sieger considers throwing at an enemy: how much of the way there, in a
+/// straight line, and how high above the ground. A grenade rolls on after it lands,
+/// and the high ones go over walls.
+const THROW_AIMS: [(f32, f32); 10] = [
+    (1.2, 0.0),
+    (1.1, 0.0),
+    (1.0, 0.0),
+    (0.9, 0.0),
+    (0.8, 0.0),
+    (0.7, 0.0),
+    (0.6, 0.0),
+    (0.5, 0.0),
+    (0.5, 3.5),
+    (0.3, 3.5),
+];
 /// It also considers every second point of the way, the last ones first.
 const THROWS_ALONG_THE_WAY: usize = 10;
 
@@ -313,26 +325,23 @@ impl Bot<'_> {
         {
             return None;
         }
-        let eye = eye(&self.own, config);
         let (own_feet, enemy_feet) = (Vector::from(self.own.pos), Vector::from(enemy.pos));
-        let direction = flat(enemy_feet - own_feet);
+        let direction = enemy_feet - own_feet;
         // No throw on level ground gets farther, but for the last few bounces.
         let range = config.grenade_speed * config.grenade_speed / config.gravity;
-        if direction.length() > range + config.grenade_radius {
+        if flat(direction).length() > range + config.grenade_radius {
             return None;
         }
-        // The arc through a point this near leaves along the line to it.
-        let direction = direction.normalize_or_zero();
-        let slopes = THROW_SLOPES
+        let aims = THROW_AIMS
             .into_iter()
-            .map(|slope| eye + direction + Vector::Y * slope);
+            .map(|(share, height)| own_feet + direction * share + Vector::Y * height);
         let path = nav.path(own_feet, enemy_feet);
         let way = path.iter().rev().step_by(2).take(THROWS_ALONG_THE_WAY);
 
         let least = config.grenade_damage as f32 * WORTHWHILE;
         let mut best = None;
         let mut best_gain = 0.0;
-        for target in slopes.chain(way.copied()) {
+        for target in aims.chain(way.copied()) {
             let Some(end) = grenade::path(&self.own, target.into(), config, level).last() else {
                 continue;
             };

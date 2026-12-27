@@ -556,7 +556,7 @@ fn blocking() -> Vec<Vec<Plan>> {
 
 /// Player 0 hurts player 2 with a grenade, and player 1 throws one against the
 /// east wall. Player 0 tries again too early, and once more when it has a grenade
-/// again, which bounces off a pillar.
+/// again.
 fn grenades() -> Vec<Vec<Plan>> {
     let at_2 = [-16.0, 0.0, 6.0];
     let all_idle = || vec![idle(); 4];

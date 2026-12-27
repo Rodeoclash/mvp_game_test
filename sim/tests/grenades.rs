@@ -1,6 +1,5 @@
-//! Grenades with the fixture constants: thrown at 18 m/s from the eye, 1.6 m
-//! above the feet, under a gravity of 20 m/s². They are balls of 5 cm in radius with
-//! a restitution of 0.4 and a friction of 0.6. They go off after 90 ticks, 1.5 s,
+//! Grenades with the fixture constants: thrown from the eye, 1.6 m above the feet, at
+//! up to 18 m/s, under a gravity of 20 m/s². They are balls of 5 cm in radius. They go off after 90 ticks, 1.5 s,
 //! reach 6 m, and are back 240 ticks later.
 
 mod common;
@@ -18,6 +17,8 @@ use serde_json::Value;
 const RADIUS: f32 = 0.05;
 /// How far Rapier lets the ball sink into a surface.
 const SINKING: f32 = 0.01;
+/// What the numbers in the tests about contacts are worked out for.
+const MATERIAL: [(&str, f64); 2] = [("grenade_restitution", 0.4), ("grenade_friction", 0.6)];
 /// Of a slice that is one tick long, so that everything goes through the encoded
 /// state after every tick.
 const ONE_TICK: (&str, f64) = ("action_seconds", 1.0 / 60.0);
@@ -45,7 +46,7 @@ fn moving(pos: [f32; 3], vel: [f32; 3]) -> Grenade {
 
 /// The grenade before and after each of `ticks` ticks, everyone far away.
 fn follow(map: &str, constants: &[(&str, f64)], grenade: Grenade, ticks: usize) -> Vec<Grenade> {
-    let sim = sim_on_with(map, &[constants, &[ONE_TICK]].concat());
+    let sim = sim_on_with(map, &[&MATERIAL, constants, &[ONE_TICK]].concat());
     let mut state = match_of(&[player([19.0, 0.0, 19.0], NORTH)]);
     state.grenades = vec![Grenade {
         fuse: 1000,
@@ -211,15 +212,33 @@ fn it_slides_then_rolls_and_friction_stops_it() {
 }
 
 #[test]
-fn a_thrown_grenade_stops_in_the_open() {
-    // From 10 m in front of the thrower. It never stops in mid-air.
-    let sim = sim_with(&[("grenade_fuse_ticks", 200.0)]);
-    let path = path(&sim, player([-12.0, 0.0, 16.0], NORTH), [-12.0, 0.0, 6.0]);
-    let rest = path[199];
-    assert!((rest[1] - RADIUS).abs() < SINKING, "{rest:?}");
-    let still = path.iter().position(|pos| *pos == rest).unwrap();
-    assert!(still < 150, "{still}");
-    assert!(path[still..].iter().all(|pos| *pos == rest));
+fn a_thrown_grenade_goes_off_near_its_target_in_the_open() {
+    let thrower = player([-12.0, 0.0, 17.0], NORTH);
+    let long_fuse = sim_with(&[("grenade_fuse_ticks", 200.0)]);
+    for (aim, farther) in [(2.0, 1.5), (5.0, 2.5), (10.0, 3.0)] {
+        let target = [-12.0, 0.0, 17.0 - aim];
+        let blast = path(&sim(), thrower, target)[89];
+        let overshoot = target[2] - blast[2];
+        assert!((0.0..farther).contains(&overshoot), "{aim}: {overshoot}");
+
+        // It comes to rest on the floor, not in mid-air.
+        let path = path(&long_fuse, thrower, target);
+        let rest = path[199];
+        assert!((rest[1] - RADIUS).abs() < SINKING, "{rest:?}");
+        let still = path.iter().position(|pos| *pos == rest).unwrap();
+        assert!(still < 130 && path[still..].iter().all(|pos| *pos == rest));
+    }
+}
+
+#[test]
+fn the_farthest_throw_lands_before_it_goes_off() {
+    // From 1.6 m up, 18 m/s reach 17.7 m.
+    let thrower = player([-12.0, 0.0, 19.0], NORTH);
+    for aim in [17.7, 30.0] {
+        let path = path(&sim(), thrower, [-12.0, 0.0, 19.0 - aim]);
+        let landed = path.iter().position(|pos| pos[1] < RADIUS + 0.02).unwrap();
+        assert!((75..86).contains(&landed), "{aim}: {landed}");
+    }
 }
 
 #[test]
