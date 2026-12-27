@@ -1,0 +1,267 @@
+//! What a bot remembers from slice to slice. The caller keeps it, and never looks
+//! inside.
+//!
+//! Little-endian: `u8 version`, `u8 player_count`, `u8 seat`, the index of the player
+//! that it plays, `u32 slice_index` of the state it planned for, `frags: i32` that it
+//! had, `u8 looks`, how many slices in a row it has had to look around, `u8
+//! goal_age`, the slices since it picked its goal, `goal: 3 x f32`, the place that it
+//! walks to with nobody to go for, then per player:
+//!
+//! - `pos: 3 x f32`, `yaw: i32`, `health: u32` as it last saw that player,
+//! - `age: u8`, how many slices ago that was, or 255 if it does not know anything. The
+//!   record of its own seat is about itself and always 0 slices old.
+//!
+//! Then comes what only an adaptive bot remembers, see [`crate::adaptive`]. It is
+//! empty for the others. At the end is a `u64` checksum of everything before it. A
+//! memory that is damaged or belongs to something else counts as empty.
+
+use rapier3d::prelude::Vector;
+
+use crate::map::Spawn;
+use crate::rng::Rng;
+use crate::state::{Player, State, put_vector, state_hash};
+
+const VERSION: u8 = 3;
+const HEADER_LEN: usize = 25;
+const SIGHTING_LEN: usize = 21;
+const CHECKSUM_LEN: usize = 8;
+const UNKNOWN: u8 = u8::MAX;
+
+/// A bot that is this close to a place, in metres, has been there.
+const REACHED: f32 = 3.0;
+/// Nobody is where they were seen this many slices ago.
+const FORGOTTEN_AFTER: u8 = 6;
+/// Slices after which a bot that walks gives up on a goal.
+const PATIENCE: u8 = 10;
+/// Slices for which one that never walks watches the same way.
+const WATCH_FOR: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sighting {
+    pos: [f32; 3],
+    yaw: i32,
+    health: u32,
+    age: u8,
+}
+
+const NOTHING: Sighting = Sighting {
+    pos: [0.0; 3],
+    yaw: 0,
+    health: 0,
+    age: UNKNOWN,
+};
+
+impl Sighting {
+    fn of(player: &Player) -> Sighting {
+        Sighting {
+            pos: player.pos,
+            yaw: player.yaw,
+            health: player.health,
+            age: 0,
+        }
+    }
+
+    /// The player as it was then, standing still.
+    pub fn player(&self, frags: i32) -> Player {
+        Player {
+            pos: self.pos,
+            vel_y: 0.0,
+            yaw: self.yaw,
+            pitch: 0,
+            grounded: true,
+            health: self.health,
+            frags,
+            cooldown: 0,
+            banked: 0,
+        }
+    }
+
+    fn decode(bytes: &[u8; SIGHTING_LEN]) -> Option<Sighting> {
+        let (words, age) = bytes.as_chunks::<4>();
+        let sighting = Sighting {
+            pos: [0, 1, 2].map(|axis| f32::from_le_bytes(words[axis])),
+            yaw: i32::from_le_bytes(words[3]),
+            health: u32::from_le_bytes(words[4]),
+            age: age[0],
+        };
+        let is_finite = sighting.pos.iter().all(|value| value.is_finite());
+        is_finite.then_some(sighting)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Memory {
+    pub seat: usize,
+    pub slice_index: u32,
+    pub frags: i32,
+    /// How many slices in a row it has had to look around, counting this one. Not 0
+    /// if somebody it does not see has just hurt it, or got past it.
+    pub looks: u8,
+    goal_age: u8,
+    /// Where it walks, or which way it watches, with nobody to go for.
+    pub goal: [f32; 3],
+    /// By player index.
+    sightings: Vec<Sighting>,
+}
+
+impl Memory {
+    /// Of a bot that has seen nothing before `seen`, which is what it sees now.
+    pub fn new(seen: &State, seat: usize) -> Memory {
+        let mut sightings = vec![NOTHING; seen.players.len()];
+        sightings[seat] = Sighting::of(&seen.players[seat]);
+        Memory {
+            seat,
+            slice_index: seen.slice_index,
+            frags: seen.players[seat].frags,
+            looks: 0,
+            goal_age: u8::MAX,
+            goal: [0.0; 3],
+            sightings,
+        }
+    }
+
+    /// Itself in the state that its last plan was for.
+    pub fn own(&self) -> Player {
+        self.sightings[self.seat].player(self.frags)
+    }
+
+    /// The player at `index`, if it was in view in that state.
+    pub fn in_view(&self, index: usize) -> Option<Player> {
+        let sighting = &self.sightings[index];
+        (sighting.age == 0).then(|| sighting.player(0))
+    }
+
+    /// Whether the player at `index` was in view now or a slice ago.
+    pub fn is_fresh(&self, index: usize) -> bool {
+        self.sightings[index].age <= 1
+    }
+
+    /// The enemy it saw last, and the nearest to `pos` of several.
+    pub fn last_seen(&self, pos: [f32; 3]) -> Option<(usize, Sighting)> {
+        let away = |sighting: &Sighting| distance(sighting.pos, pos);
+        let sightings = self.sightings.iter().copied().enumerate();
+        sightings
+            .filter(|(index, sighting)| *index != self.seat && sighting.age != UNKNOWN)
+            .min_by(|(_, a), (_, b)| a.age.cmp(&b.age).then(away(a).total_cmp(&away(b))))
+    }
+
+    /// Takes in what the bot sees at the beginning of a slice. The same state again
+    /// changes nothing.
+    pub fn update(&mut self, seen: &State, spawns: &[Spawn], walks: bool) {
+        let elapsed = seen.slice_index.wrapping_sub(self.slice_index);
+        let elapsed = u8::try_from(elapsed).unwrap_or(u8::MAX);
+        let own = seen.players[self.seat];
+        let is_hurt = own.health < self.sightings[self.seat].health;
+        let has_scored = own.frags > self.frags;
+        let mut is_passed = false;
+        for (index, (sighting, player)) in self.sightings.iter_mut().zip(&seen.players).enumerate()
+        {
+            if index == self.seat || player.is_alive() {
+                *sighting = Sighting::of(player);
+                continue;
+            }
+            if sighting.age == UNKNOWN {
+                continue;
+            }
+            let was_in_view = sighting.age == 0;
+            sighting.age = sighting.age.saturating_add(elapsed);
+            let is_near = distance(sighting.pos, own.pos) < REACHED;
+            // Whoever it has just killed is somewhere else.
+            let is_killed = was_in_view && has_scored;
+            is_passed |= was_in_view && is_near && !is_killed;
+            if is_near || is_killed || sighting.age > FORGOTTEN_AFTER {
+                *sighting = NOTHING;
+            }
+        }
+        if elapsed > 0 {
+            let others = || (0..self.sightings.len()).filter(|index| *index != self.seat);
+            let has_lead = others().any(|index| self.is_fresh(index));
+            self.looks = if (is_hurt || is_passed) && !has_lead {
+                self.looks.saturating_add(1)
+            } else {
+                0
+            };
+            self.goal_age = self.goal_age.saturating_add(elapsed);
+        }
+        self.slice_index = seen.slice_index;
+        self.frags = own.frags;
+
+        let most = if walks { PATIENCE } else { WATCH_FOR };
+        if self.goal_age >= most || distance(self.goal, own.pos) < REACHED {
+            self.pick_goal(own.pos, spawns);
+        }
+    }
+
+    /// Picks one of the spawn points, which are all over a map, but not where it is.
+    fn pick_goal(&mut self, own_pos: [f32; 3], spawns: &[Spawn]) {
+        let elsewhere = || {
+            let goals = spawns.iter().map(|spawn| spawn.pos);
+            goals.filter(|pos| distance(*pos, own_pos) >= REACHED)
+        };
+        let [a, b, c, d] = self.slice_index.to_le_bytes();
+        let mut random = Rng(state_hash(&[a, b, c, d, self.seat as u8]));
+        let count = elsewhere().count();
+        let pick = (random.unit() * count as f32) as usize;
+        self.goal = elsewhere().nth(pick).unwrap_or(own_pos);
+        self.goal_age = 0;
+    }
+
+    /// With what else there is to remember at the end.
+    pub fn encode(&self, more: &[u8]) -> Vec<u8> {
+        let len = HEADER_LEN + SIGHTING_LEN * self.sightings.len() + more.len() + CHECKSUM_LEN;
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend([VERSION, self.sightings.len() as u8, self.seat as u8]);
+        bytes.extend(self.slice_index.to_le_bytes());
+        bytes.extend(self.frags.to_le_bytes());
+        bytes.extend([self.looks, self.goal_age]);
+        put_vector(&mut bytes, self.goal);
+        for sighting in &self.sightings {
+            put_vector(&mut bytes, sighting.pos);
+            bytes.extend(sighting.yaw.to_le_bytes());
+            bytes.extend(sighting.health.to_le_bytes());
+            bytes.push(sighting.age);
+        }
+        bytes.extend(more);
+        bytes.extend(state_hash(&bytes).to_le_bytes());
+        bytes
+    }
+
+    /// The memory of the bot at `seat` among `player_count`, and what else it held.
+    pub fn decode(bytes: &[u8], seat: usize, player_count: usize) -> Option<(Memory, &[u8])> {
+        let (bytes, checksum) = bytes.split_last_chunk::<CHECKSUM_LEN>()?;
+        if state_hash(bytes) != u64::from_le_bytes(*checksum) {
+            return None;
+        }
+        let (header, bytes) = bytes.split_first_chunk::<HEADER_LEN>()?;
+        let ([version, count, own, slice0, slice1, slice2, slice3], rest) =
+            header.split_first_chunk()?;
+        let (frags, rest) = rest.split_first_chunk()?;
+        let ([looks, goal_age], goal) = rest.split_first_chunk()?;
+        if *version != VERSION || usize::from(*count) != player_count || usize::from(*own) != seat {
+            return None;
+        }
+        let (sightings, more) = bytes.split_at_checked(SIGHTING_LEN * player_count)?;
+        let (goal, _) = goal.as_chunks::<4>();
+        let goal = [0, 1, 2].map(|axis| f32::from_le_bytes(goal[axis]));
+        let (sightings, _) = sightings.as_chunks();
+        let memory = Memory {
+            seat,
+            slice_index: u32::from_le_bytes([*slice0, *slice1, *slice2, *slice3]),
+            frags: i32::from_le_bytes(*frags),
+            looks: *looks,
+            goal_age: *goal_age,
+            goal,
+            sightings: sightings
+                .iter()
+                .map(Sighting::decode)
+                .collect::<Option<_>>()?,
+        };
+        goal.iter()
+            .all(|value| value.is_finite())
+            .then_some((memory, more))
+    }
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    Vector::from(a).distance(b.into())
+}

@@ -84,11 +84,7 @@ fn flight(mut grenade: Grenade, config: &Config, level: &Level) -> impl Iterator
 
 /// Where a grenade that `thrower` throws along its view is after each tick up to its
 /// blast.
-pub fn path(
-    thrower: &Player,
-    config: &Config,
-    level: &Level,
-) -> impl Iterator<Item = [f32; 3]> {
+pub fn path(thrower: &Player, config: &Config, level: &Level) -> impl Iterator<Item = [f32; 3]> {
     // Whose it is does not change where it goes.
     flight(thrown(0, thrower, config), config, level)
 }

@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    ARENA, CAMPUS, EAST, FORWARD, IDLE, MAPS, NORTH, OFFICE, Plan, Tick, WEST, bot_plan, distance,
-    idle, match_of, play, player, remembering_plan, sim_on, sim_on_with,
+    ARENA, CAMPUS, EAST, FORWARD, IDLE, MAPS, NORTH, OFFICE, Plan, SOUTH, Tick, WEST, bot_plan,
+    distance, idle, match_of, play, player, remembering_plan, sim_on, sim_on_with,
 };
 use fps_sim::bot::Style;
 use fps_sim::plan::Frame;
@@ -214,22 +214,91 @@ fn a_bot_deals_with_an_enemy_as_soon_as_it_is_within_45_degrees_of_its_view() {
 }
 
 #[test]
-fn a_grenade_is_thrown_and_fled_from_floor_to_floor() {
-    let sim = sim_on(CAMPUS);
-    // From the lobby to the far side of the gallery, out of sight from below.
-    let state = match_of(&[
-        player([0.0, 0.0, 2.0], NORTH),
-        player([-1.0, 3.5, 10.5], NORTH),
-    ]);
-    let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(throws(&plan) && plan.zone.is_some(), "{plan:?}");
-    let (next, _) = play(&sim, &state, &[plan, idle()]);
-    assert!(next.grenades[0].pos[1] > 3.5, "{:?}", next.grenades);
-    let escape = bot_plan(&sim, &next.encode(), 1, Style::Peeker);
-    let lost = |plan| 100 - play(&sim, &next, &[idle(), plan]).0.players[1].health;
-    let (standing, fleeing) = (lost(idle()), lost(escape));
-    assert!(standing >= 40, "{standing}");
-    assert!(fleeing < standing / 2, "{fleeing} of {standing}");
+fn a_bot_goes_to_where_it_last_saw_an_enemy() {
+    let sim = sim_on(OFFICE);
+    let before = corridor(EAST, IN_THE_EAST);
+    for style in [Style::Rusher, Style::Strafer, Style::Peeker] {
+        // Wherever the enemy is now, out of sight.
+        let plans = [BEHIND_THE_WALL, [-16.0, 0.0, 0.0]]
+            .map(|enemy| next_plan(&sim, style, &before, &corridor(EAST, enemy)));
+        assert_eq!(plans[0], plans[1]);
+        // It walks there, and watches the place on the way.
+        let (end, _) = play(
+            &sim,
+            &corridor(EAST, BEHIND_THE_WALL),
+            &[plans[0].clone(), idle()],
+        );
+        let (from, to) = (before.players[0].pos, end.players[0].pos);
+        let closer = distance(from, IN_THE_EAST) - distance(to, IN_THE_EAST);
+        assert!(closer > 2.0, "{style:?} {to:?}");
+    }
+    // Also when it has turned away since, which a bot without a memory would not.
+    let away = corridor(WEST, BEHIND_THE_WALL);
+    let plan = next_plan(&sim, Style::Camper, &before, &away);
+    let (end, _) = play(&sim, &away, &[plan, idle()]);
+    let off = (end.players[0].yaw - EAST).abs();
+    assert!(off < 1000, "{off}");
+}
+
+#[test]
+fn a_bot_that_is_hurt_by_somebody_it_does_not_see_turns_around() {
+    let sim = sim_on(OFFICE);
+    let before = corridor(WEST, IN_THE_EAST);
+    let mut hurt = before.clone();
+    hurt.players[0].health = 75;
+    for style in Style::ALL {
+        let plan = next_plan(&sim, style, &before, &hurt);
+        let (end, ticks) = play(&sim, &hurt, &[plan, idle()]);
+        assert_eq!(end.players[0].yaw, EAST, "{style:?}");
+        // The zone that it has time for reaches the one who shot at it.
+        assert!(
+            count(&ticks, |kind| matches!(
+                kind,
+                EventKind::Hit { victim: 1, .. }
+            )) > 0,
+            "{style:?}"
+        );
+        // Not if it is well, nor if it knows whom to deal with.
+        let plan = next_plan(&sim, style, &before, &before);
+        assert_ne!(plan, next_plan(&sim, style, &before, &hurt), "{style:?}");
+    }
+    let facing = corridor(EAST, IN_THE_EAST);
+    let mut hurt = facing.clone();
+    hurt.players[0].health = 75;
+    for style in &Style::ALL[..5] {
+        assert!(watches(
+            &next_plan(&sim, *style, &facing, &hurt),
+            IN_THE_EAST
+        ));
+    }
+}
+
+#[test]
+fn a_bot_that_sees_nobody_patrols_the_whole_map() {
+    for map in MAPS {
+        // Faster than usual, so that it does not take as long.
+        let sim = sim_on_with(map, &[("move_speed", 14.0)]);
+        let spawns = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
+        for style in [Style::Rusher, Style::Adaptive] {
+            let mut state = match_of(&spawns.players[..1]);
+            let mut bots = Bots(vec![vec![]]);
+            let mut unseen: Vec<_> = spawns.players.iter().map(|player| player.pos).collect();
+            for _ in 0..400 {
+                let plans = bots.plan(&sim, &state, |_| style);
+                let (next, ticks) = play(&sim, &state, &plans);
+                unseen.retain(|spawn| {
+                    let mut points = ticks.iter().map(|tick| tick.players[0].pos);
+                    !points.any(|pos| distance(pos, *spawn) < 3.5)
+                });
+                state = next;
+                if unseen.is_empty() {
+                    break;
+                }
+            }
+            // On both floors, if there are two.
+            assert!(unseen.is_empty(), "{map} {style:?}: never at {unseen:?}");
+        }
+    }
 }
 
 #[test]
@@ -238,19 +307,11 @@ fn a_camper_shoots_who_walks_through_the_doorway_it_faces() {
     // z = -1.5..0.5. The enemy was in the gap, and now stands behind the wall north of
     // it.
     let sim = sim_on(OFFICE);
-    let mut state = match_of(&[
-        player([-18.0, 0.0, -4.0], EAST),
-        player([-10.0, 0.0, -2.5], WEST),
-    ]);
-    let camp = |state: &State| {
-        let plan = bot_plan(&sim, &state.encode(), 0, Style::Camper);
-        let walks = |frame: &Frame| (frame.forward, frame.strafe) != (0, 0);
-        assert!(!plan.frames.iter().any(walks));
-        plan
-    };
-    let (next, ticks) = play(&sim, &state, &[camp(&state), idle()]);
-    assert_eq!(count(&ticks, |_| true), 0);
-    state = next;
+    let at = |enemy| match_of(&[player([-18.0, 0.0, -4.0], 25000), player(enemy, WEST)]);
+    let hidden = at([-10.0, 0.0, -2.5]);
+    let plan = next_plan(&sim, Style::Camper, &at([-11.0, 0.0, -0.5]), &hidden);
+    let walks = |frame: &Frame| (frame.forward, frame.strafe) != (0, 0);
+    assert!(!plan.frames.iter().any(walks));
 
     // The camper does not know yet that the enemy is going to come.
     let sidestep = Frame { strafe: -1, ..IDLE };

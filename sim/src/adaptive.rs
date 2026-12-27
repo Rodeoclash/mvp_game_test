@@ -574,14 +574,19 @@ impl<'a> Forecast<'a> {
             }
         };
         let plans: Vec<Plan> = (0..state.players.len()).map(bystander).collect();
-        let cases = guesses(bot, target, memory.records[target.index].habits)
-            .into_iter()
-            .map(|(chance, plan)| {
-                let mut plans = plans.clone();
-                plans[target.index] = plan;
-                (chance, plans)
-            })
-            .collect();
+        let cases = guesses(
+            bot,
+            &state,
+            target.index,
+            lessons.records[target.index].habits,
+        )
+        .into_iter()
+        .map(|(chance, plan)| {
+            let mut plans = plans.clone();
+            plans[target.index] = plan;
+            (chance, plans)
+        })
+        .collect();
 
         let others = state.players.iter().enumerate();
         let best = others

@@ -308,6 +308,67 @@ test("a zone is removed, used again and turned away from", async ({ page }) => {
   await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
 });
 
+test("the view is on the target while firing, and back after", async ({
+  page,
+}, testInfo) => {
+  // Slow enough to see a bullet, which is there for two or three ticks.
+  await retune(page, {
+    sim: { action_seconds: 0.5 },
+    presentation: { playback_speed: 0.025 },
+  });
+  await zoneDummy(page);
+  // Off to the side, with the dummy still in view.
+  await look(page, 30, 0);
+  const planned = await viewOf(page);
+  expect(viewsApart(planned, [-30, -DEGREES_DOWN_TO_DUMMY])).toBeLessThan(0.1);
+
+  /** Waits for the playback to get to `moment`, and returns the view then. */
+  const viewAt = async (moment: "hurt" | "shot" | "dead") => {
+    const view = await page.waitForFunction(
+      ([moment, dummy]) => {
+        const part = (selector: string) =>
+          document.querySelector(selector) as HTMLElement;
+        const { firing, view } = part("canvas").dataset;
+        const health = Number(part(dummy).dataset.health);
+        const phase = part('[data-testid="phase"]').textContent;
+        if (phase !== "ACTION" || health === 100) return null;
+        if (moment === "dead") {
+          // The view has had a tick to turn back.
+          const playhead = part('[data-testid="playhead"]').style.left;
+          return health === 0 && Number.parseFloat(playhead) > 75 && view;
+        }
+        const bullets = part('[data-testid="bullet-count"]').textContent;
+        const isShot = firing === "true" && bullets !== "0";
+        // With frames that are too slow to have the flash in one, any will do.
+        return (moment === "hurt" || isShot || health === 0) && view;
+      },
+      [moment, WATCHED] as const,
+      { timeout: PHASE_TIMEOUT_MS },
+    );
+    return String(await view.jsonValue())
+      .split(" ")
+      .map(Number);
+  };
+
+  // The dummy is only hurt after the first shot, when the plan already looks away.
+  const hurt = viewAt("hurt");
+  const shot = viewAt("shot");
+  const dead = viewAt("dead");
+  await page.keyboard.press("Enter");
+  expect(viewsApart(await hurt, [0, -DEGREES_DOWN_TO_DUMMY])).toBeLessThan(0.5);
+  await shot;
+  await page.screenshot({
+    path: `test-results/sandbox-on-target-${testInfo.project.name}.png`,
+  });
+  // Three hits kill, and then there is nothing left to look at.
+  expect(viewsApart(await dead, planned)).toBeLessThan(0.1);
+  await expect(page.getByTestId("slice-index")).toHaveText("1", {
+    timeout: PHASE_TIMEOUT_MS,
+  });
+  await expectPhase(page, "PLANNING");
+  expect(viewsApart(await viewOf(page), planned)).toBeLessThan(0.1);
+});
+
 test("combat screenshots", async ({ page }, testInfo) => {
   const shoot = (name: string) =>
     page.screenshot({

@@ -183,7 +183,7 @@ test("looking past the pitch limit costs no time", () => {
 });
 
 test.each([1, -1])("the simulation has the same pitch limit, %i", (sign) => {
-  const plan = encodePlan([{ ...IDLE_FRAME, pitch: sign * 9600 }]);
+  const plan = encodePlan(Array(16).fill({ ...IDLE_FRAME, pitch: sign * 600 }));
   const { state } = sim.preview(sim.initialState(1, 0n), 0, plan);
   expect(decodeState(state).players[0].pose.pitch).toBe(sign * MAX_PITCH);
 });

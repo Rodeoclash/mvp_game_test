@@ -5,8 +5,8 @@
 mod common;
 
 use common::{
-    BACK, BURST_TURN_CAP, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, TICKS, TURN_CAP, Tick,
-    decode_trace, forward, idle, match_of, play, player, run, sim, sim_with, turn,
+    BACK, BURST_TURN_CAP, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, THROW, TICKS, TURN_CAP,
+    Tick, decode_trace, forward, idle, match_of, play, player, run, sim, sim_with, turn,
 };
 use fps_sim::plan::Frame;
 use fps_sim::state::{Grenade, Player, State};

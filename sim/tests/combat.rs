@@ -667,3 +667,88 @@ fn the_golden_combat_scenario_kills_and_respawns() {
         "{kills} kills by {killers:?}, {carried_over} bullets carried over"
     );
 }
+
+/// Yaw and pitch from the eye of someone at `from` to the point `to`, in centidegrees.
+fn angles(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+    let [x, y, z] = [to[0] - from[0], to[1] - from[1] - 1.6, to[2] - from[2]];
+    let yaw = (-x).atan2(-z).to_degrees() * 100.0;
+    let pitch = y.atan2(x.hypot(z)).to_degrees() * 100.0;
+    (yaw.rem_euclid(36000.0), pitch)
+}
+
+#[track_caller]
+fn assert_aims((yaw, pitch): (i32, i32), expected: (f32, f32)) {
+    let off = (yaw as f32 - expected.0).hypot(pitch as f32 - expected.1);
+    assert!(off < 3.0, "{yaw} {pitch} is not {expected:?}");
+}
+
+#[test]
+fn the_aim_is_on_the_target_while_there_is_one_and_the_view_otherwise() {
+    // The shooter looks 30 degrees past the target and turns away from it, until the
+    // anchor is out of view. The target dies on the way, or not.
+    for (health, last_shown) in [(1000, None), (25, Some(20))] {
+        let mut state = duel();
+        state.players[0].yaw = 3000;
+        state.players[0].pitch = 500;
+        state.players[1].health = health;
+        let turning = idle().hold(IDLE, 40).turn(6000, 0);
+        let plans = [turning.watch(AT_TARGET, 1.0), idle()];
+        let (_, ticks) = play(&exact_sim_of_the_tough(), &state, &plans);
+        let expected = angles(SHOOTER, AT_TARGET);
+        let mut aimed = 0;
+        for tick in &ticks {
+            let [shooter, target] = tick.players[..] else {
+                panic!("{tick:?}");
+            };
+            // The one that is shot has no zone.
+            assert_eq!(target.aim, (target.yaw, target.pitch));
+            if shooter.aim != (shooter.yaw, shooter.pitch) {
+                assert!(shooter.zone_live);
+                // Also between two shots.
+                assert_aims(shooter.aim, expected);
+                aimed += 1;
+            }
+        }
+        // The view turns as planned, whatever the aim does.
+        let views = |tick: usize| (ticks[tick].players[0].yaw, ticks[tick].players[0].pitch);
+        assert_eq!([views(39), views(59)], [(3000, 500), (9000, 500)]);
+        let live = ticks.iter().filter(|tick| tick.players[0].zone_live);
+        match last_shown {
+            // 15 degrees in 3 ticks at most.
+            None => assert_eq!(aimed, live.count()),
+            Some(most) => assert!((5..most).contains(&aimed), "{aimed}"),
+        }
+        assert!(!ticks[59].players[0].zone_live);
+    }
+}
+
+#[test]
+fn the_aim_leads_a_target_that_moves_and_ignores_the_spread() {
+    let sim = sim_with(&[("spread_base_deg", 20.0), ("player_health", 1000.0)]);
+    let mut state = duel();
+    state.players[1].yaw = EAST;
+    state.players[1].health = 1000;
+    let plans = [idle().watch(AT_TARGET, 4.0), forward(20)];
+    let (_, ticks) = play(&sim, &state, &plans);
+    let mut directions = 0;
+    for tick in &ticks[1..15] {
+        let pos = tick.players[1].pos;
+        let center = [pos[0], pos[1] + 0.9, pos[2]];
+        // At 7 m/s for as long as a bullet of 60 m/s takes to get there.
+        let away = [0, 1, 2].map(|axis| center[axis] - [-16.0, 1.6, 16.0][axis]);
+        let lead = 7.0 * length(away) / 60.0;
+        let aim = tick.players[0].aim;
+        assert_aims(
+            aim,
+            angles(SHOOTER, [center[0] + lead, center[1], center[2]]),
+        );
+        for event in &tick.events {
+            if let EventKind::Shot { direction, .. } = event.kind {
+                let [x, _, z] = direction;
+                let shot = (-x).atan2(-z).to_degrees() * 100.0;
+                directions += usize::from((shot.rem_euclid(36000.0) - aim.0 as f32).abs() > 50.0);
+            }
+        }
+    }
+    assert!(directions > 0);
+}

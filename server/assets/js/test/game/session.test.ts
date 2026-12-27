@@ -276,7 +276,11 @@ test("a click makes the throw at this point of the plan", () => {
   expect(session.zone).toBeNull();
   expect(session.armedThrow).toBeNull();
   expect(session.slice.grenade).toEqual(armed);
-  expect(session.slice.kinds).toHaveLength(10);
+  expect(session.slice.kinds).toEqual([
+    ...Array(10).fill("moving"),
+    "throwing",
+  ]);
+  expect(session.slice.burst.banks).toBe(49);
 
   // Whatever comes after it changes nothing about it.
   session.turn(4500, -1500);

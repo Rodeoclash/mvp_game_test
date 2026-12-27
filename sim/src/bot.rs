@@ -701,21 +701,26 @@ impl<'a> Bot<'a> {
     fn throws_at(&self, target: Vector) -> [Option<(i32, i32)>; 2] {
         let config = &self.sim.config;
         let offset = target - eye(&self.own, config);
-        // The square of the least speed is the gravity times this.
-        let climb = (offset.length() + offset.y).max(0.0);
-        let share = libm::sqrtf(config.gravity * climb) / config.grenade_speed;
-        let (yaw, elevation) = facing(offset);
-        let pitch = if share > 1.0 {
-            4500
-        } else {
-            (9000 + elevation) / 2
-        };
-        let thrower = Player {
-            yaw: yaw.rem_euclid(36000),
-            pitch: pitch.clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end()),
-            ..self.own
-        };
-        (thrower, libm::roundf(share * 100.0).clamp(1.0, 100.0) as u8)
+        let (across, gravity) = (flat(offset).length(), config.gravity);
+        if across < TOO_CLOSE_TO_TURN {
+            return [None; 2];
+        }
+        let yaw = facing(offset).0;
+        // The slopes of the two parabolas through the target solve
+        // gravity * across * slope = square -+ sqrt(root).
+        let square = config.grenade_speed * config.grenade_speed;
+        let root =
+            square * square - gravity * (gravity * across * across + 2.0 * offset.y * square);
+        if root < 0.0 {
+            return [Some((yaw, 4500)), None];
+        }
+        let time = self.fuse() as f32 * config.dt;
+        [-1.0, 1.0].map(|sign| {
+            let slope = (square + sign * libm::sqrtf(root)) / (gravity * across);
+            let level = config.grenade_speed / libm::sqrtf(1.0 + slope * slope);
+            let (_, pitch) = facing(Vector::new(0.0, slope, -1.0));
+            (across < level * time).then_some((yaw, pitch))
+        })
     }
 
     /// With nobody in sight: walks along `path` and watches the last place that it sees

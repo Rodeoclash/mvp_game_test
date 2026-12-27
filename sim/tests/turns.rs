@@ -18,11 +18,25 @@ fn alone(banked: u16) -> State {
     }])
 }
 
-/// The yaw after each tick, and that in the state after the slice.
-fn yaws(plan: Plan) -> (Vec<i32>, i32) {
-    let (end, ticks) = play(&sim(), &alone(0), &[plan]);
-    let yaws = ticks.iter().map(|tick| tick.players[0].yaw).collect();
-    (yaws, end.players[0].yaw)
+#[test]
+fn a_frame_that_only_turns_takes_a_tick() {
+    let plan = forward(3)
+        .hold(turn(TURN_CAP, 0), 2)
+        .hold(IDLE, 2)
+        .hold(turn(-100, 50), 1)
+        .hold(FORWARD, 1);
+    let (_, ticks) = play(&sim(), &alone(0), &[plan]);
+    let points: Vec<_> = ticks[..9].iter().map(|tick| tick.players[0]).collect();
+    let views: Vec<_> = points
+        .iter()
+        .map(|point| (point.yaw, point.pitch))
+        .collect();
+    let expected = [0, 0, 0, 600, 1200, 1200, 1200].map(|yaw| (yaw, 0));
+    assert_eq!(views[..7], expected);
+    assert_eq!(views[7..], [(1100, 50); 2]);
+    // It stands while it turns, and only then goes on.
+    assert!(distance(points[2].pos, points[7].pos) < 1e-3);
+    assert!(distance(points[7].pos, points[8].pos) > 0.1);
 }
 
 #[test]
@@ -43,13 +57,18 @@ fn turning_leaves_less_time_to_walk() {
 #[test]
 fn a_frame_that_only_throws_takes_a_tick() {
     let sim = sim();
-    let state = alone(0).encode();
-    let check = |plan: Plan| sim.validate_plan(&state, 0, &plan.encode());
-    let zone = [0.0, 0.9, -5.0];
-    assert_eq!(check(forward(TICKS - 1).turn(9000, 0)), Ok(()));
-    assert_eq!(check(forward(12).turn(9000, 0).watch(zone, 4.0)), Ok(()));
-    let full = forward(TICKS).turn(9000, 0);
-    assert_eq!(check(full.clone()), Err(SimError::PlanTooLong));
+    let state = alone(0);
+    let (end, ticks) = play(&sim, &state, &[forward(2).throw().hold(FORWARD, 1)]);
+    let z: Vec<_> = ticks[..4]
+        .iter()
+        .map(|tick| tick.players[0].pos[2])
+        .collect();
+    assert!(z[0] - z[1] > 0.1 && (z[1] - z[2]).abs() < 1e-3 && z[2] - z[3] > 0.1);
+    let flying: Vec<_> = ticks[..4].iter().map(|tick| tick.grenades.len()).collect();
+    assert_eq!(flying, [0, 0, 1, 1]);
+    // It is not idle either, so it is not banked.
+    assert_eq!(end.players[0].banked, 56);
+    let full = forward(TICKS).throw().encode();
     assert_eq!(
         sim.validate_plan(&state.encode(), 0, &full),
         Err(SimError::PlanTooLong)

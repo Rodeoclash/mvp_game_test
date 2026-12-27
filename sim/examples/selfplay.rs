@@ -350,7 +350,11 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
         let resolved = sim
             .resolve(&state, &plans)
             .expect("the plans of bots are valid");
-        scorer.slice(&players, &game.styles, &decode_trace(&resolved.trace));
+        scorer.slice(
+            &before.players,
+            &game.styles,
+            &decode_trace(&resolved.trace),
+        );
         state = resolved.state;
         before = State::decode(&state).expect("made by the core");
     }
