@@ -46,6 +46,10 @@ sim-test: sim-build
 sim-bless:
     docker compose run --rm -e BLESS=1 sim cargo test --locked --test golden
 
+# Play bots against each other with the game's constants: map=<name> matches=<n> slices=<n> <constant>=<value>
+selfplay *args:
+    {{ sim }} cargo run --release --locked --example selfplay -- {{ args }}
+
 # Server tests with coverage
 server-test: sim-build
     {{ server }} mix test --cover --warnings-as-errors

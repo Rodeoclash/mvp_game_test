@@ -6,7 +6,7 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::prelude::{Capsule, Pose, QueryPipeline, Vector};
 
 use crate::config::{Config, SKIN};
-use crate::plan::Frame;
+use crate::plan::{Frame, Input};
 use crate::state::Player;
 
 /// Free depth a step must have to be climbed.
@@ -25,7 +25,8 @@ pub struct Mover {
     /// From the feet to the centre of the capsule.
     feet_to_center: Vector,
     dt: f32,
-    move_speed: f32,
+    /// Horizontal, outside and in a burst frame.
+    strides: [f32; 2],
     jump_velocity: f32,
     gravity: f32,
     step_height: f32,
@@ -56,7 +57,7 @@ impl Mover {
             ),
             feet_to_center: Vector::new(0.0, half_height, 0.0),
             dt: config.dt,
-            move_speed: config.move_speed,
+            strides: [false, true].map(|is_burst| config.stride(is_burst)),
             jump_velocity: config.jump_velocity,
             gravity: config.gravity,
             step_height: config.step_height,
@@ -67,11 +68,12 @@ impl Mover {
     /// next tick, whatever the input.
     pub fn reach(&self, player: &Player) -> f32 {
         let vertical = player.vel_y.abs().max(self.jump_velocity) + self.gravity * self.dt;
-        (self.move_speed + vertical) * self.dt + self.step_height + LOOKAHEAD
+        self.strides[1] + vertical * self.dt + self.step_height + LOOKAHEAD
     }
 
     /// Advances `player` by one tick of input. Returns how far it moved.
-    pub fn step(&self, obstacles: &QueryPipeline, player: &mut Player, frame: Frame) -> Vector {
+    pub fn step(&self, obstacles: &QueryPipeline, player: &mut Player, input: Input) -> Vector {
+        let Input { frame, is_burst } = input;
         player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
 
         if player.grounded {
@@ -79,9 +81,8 @@ impl Mover {
         }
         player.vel_y -= self.gravity * self.dt;
 
-        let velocity = wish_direction(player.yaw, frame) * self.move_speed
-            + Vector::new(0.0, player.vel_y, 0.0);
-        let desired = velocity * self.dt;
+        let desired = wish_direction(player.yaw, frame) * self.strides[usize::from(is_burst)]
+            + Vector::new(0.0, player.vel_y * self.dt, 0.0);
         let feet = Vector::from(player.pos);
         let movement = self.controller.move_shape(
             self.dt,

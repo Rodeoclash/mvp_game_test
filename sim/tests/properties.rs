@@ -325,11 +325,13 @@ proptest! {
         before in valid_plan(),
         plan in valid_plan_with_zone(),
         split in any::<prop::sample::Index>(),
+        banked in 0u16..=60,
     ) {
         let sim = sim();
         // With someone in the way right in front of the spawn.
         let mut start = State::decode(&sim.initial_state(2, 0).unwrap()).unwrap();
         start.players[1].pos = [-16.0, 0.0, 14.0];
+        start.players[0].banked = banked;
         let start = sim.preview(&start.encode(), 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
@@ -357,8 +359,8 @@ proptest! {
         plan.frames.truncate(TICKS - 1);
         plan.frames.insert(position.index(plan.frames.len() + 1), frame);
         let plan = plan.encode();
-        prop_assert_eq!(sim.validate_plan(&plan), Err(SimError::PlanTurnRate));
         let state = sim.initial_state(1, 0).unwrap();
+        prop_assert_eq!(sim.validate_plan(&state, 0, &plan), Err(SimError::PlanTurnRate));
         prop_assert_eq!(sim.resolve(&state, &plan), Err(SimError::PlanTurnRate));
     }
 }

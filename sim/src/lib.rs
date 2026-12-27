@@ -2,6 +2,7 @@
 //! WASM module.
 
 pub mod abi;
+mod adaptive;
 pub mod angle;
 mod blocking;
 pub mod bot;
@@ -35,6 +36,26 @@ pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::state::{Player, State};
 
+/// What a plan so far makes of a player's banked time. See [`Sim::burst`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Burst {
+    /// Banked ticks that the plan has not spent.
+    pub left: u32,
+    /// Largest view delta of the plan's next frame, in centidegrees.
+    pub turn_cap: u32,
+    /// Ticks that the plan would bank for the next slice if nothing were added.
+    pub banks: u32,
+}
+
+/// A bot's answer to a state. See [`Sim::bot_plan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotPlan {
+    /// Encoded, and always valid for that state.
+    pub plan: Vec<u8>,
+    /// To be passed in with the next state.
+    pub memory: Vec<u8>,
+}
+
 /// A match's constants and level, ready to simulate slices.
 pub struct Sim {
     config: Config,
@@ -63,10 +84,28 @@ impl Sim {
         self.config.ticks_per_slice.into()
     }
 
-    /// Largest view delta per tick, in centidegrees. Saturates at `i32::MAX`,
-    /// far above any delta a plan can encode.
+    /// Largest view delta of a frame that is no burst frame, in centidegrees. See
+    /// [`Sim::burst`] for the cap of a certain frame.
     pub fn turn_cap(&self) -> u32 {
-        self.config.turn_cap.min(i32::MAX.into()) as u32
+        saturated(self.config.turn_cap)
+    }
+
+    /// What the encoded `plan` so far makes of the time that the player at index
+    /// `player` has banked in `state`.
+    pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
+        let mut left = State::decode(state)?.player_mut(player)?.banked;
+        let (action, frames) = plan::decode(plan, left, &self.config)?;
+        let mut spent = 0;
+        for frame in frames {
+            let frame = frame?;
+            frame.spend(&mut left);
+            spent += u16::from(!frame.is_idle());
+        }
+        Ok(Burst {
+            left: left.into(),
+            turn_cap: saturated(self.config.next_turn_cap(left)),
+            banks: action.banks(spent, &self.config)?.into(),
+        })
     }
 
     /// Ticks that a zone of `radius` takes from the frames of its plan.
@@ -99,10 +138,25 @@ impl Sim {
     /// The encoded plan of a bot that plays the player at index `player` in this
     /// `style`. Always valid, and always the same for the same arguments. A dead
     /// player and one without living enemies get the empty plan.
-    pub fn bot_plan(&self, state: &[u8], player: u32, style: Style) -> Result<Vec<u8>, SimError> {
+    ///
+    /// `memory` is what the bot's last plan came with, or empty for a bot that has
+    /// played nothing yet. One that is damaged, or from another version, player or
+    /// match size, counts as empty. Only [`Style::Adaptive`] remembers anything; the
+    /// others ignore it and return an empty one.
+    pub fn bot_plan(
+        &self,
+        state: &[u8],
+        player: u32,
+        style: Style,
+        memory: &[u8],
+    ) -> Result<BotPlan, SimError> {
         let mut state = State::decode(state)?;
         state.player_mut(player)?;
-        Ok(bot::plan(self, &state, player as usize, style).encode())
+        let (plan, memory) = bot::plan(self, &state, player as usize, style, memory);
+        Ok(BotPlan {
+            plan: plan.encode(),
+            memory,
+        })
     }
 
     /// The point of the level under the crosshair of the player at index
@@ -145,9 +199,11 @@ impl Sim {
         .encode())
     }
 
-    /// Checks one player's encoded plan.
-    pub fn validate_plan(&self, plan: &[u8]) -> Result<(), SimError> {
-        plan::validate(plan, &self.config)
+    /// Checks an encoded plan of the player at index `player` for the slice that
+    /// begins with `state`.
+    pub fn validate_plan(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<(), SimError> {
+        let banked = State::decode(state)?.player_mut(player)?.banked;
+        plan::validate(plan, banked, &self.config)
     }
 
     /// Plays one slice from an encoded `state`. `plans` holds every player's
@@ -160,12 +216,18 @@ impl Sim {
     /// encoded `plan`, without ending the slice. Previewing two plans in turn
     /// equals previewing their concatenation, if both name the same zone: a zone
     /// belongs to its plan and is not remembered in the state. Each plan has to
-    /// respect the budget by itself; the caller limits the total. The others
+    /// respect the budget by itself; the caller limits the total. The state that
+    /// comes back holds what is left of the banked time. The others
     /// block the way from where they are in `state`. A throw is only checked; see
     /// [`Sim::grenade_path`].
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)
     }
+}
+
+/// Saturates at `i32::MAX`, far above any delta that a plan can encode.
+fn saturated(turn_cap: i64) -> u32 {
+    turn_cap.min(i32::MAX.into()) as u32
 }
 
 #[cfg(test)]
@@ -194,6 +256,7 @@ mod tests {
                 health: 100,
                 frags: 0,
                 cooldown: 0,
+                banked: 0,
             }
         );
     }

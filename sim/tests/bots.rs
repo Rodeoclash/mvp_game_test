@@ -3,14 +3,14 @@
 mod common;
 
 use common::{
-    ARENA, EAST, FORWARD, IDLE, NORTH, OFFICE, Tick, WEST, bot_plan, distance, idle, match_of,
-    play, player, sim_on, sim_on_with,
+    ARENA, CAMPUS, EAST, FORWARD, IDLE, MAPS, NORTH, OFFICE, Plan, Tick, WEST, bot_plan, distance,
+    idle, match_of, play, player, remembering_plan, sim_on, sim_on_with,
 };
-use fps_sim::SimError;
 use fps_sim::bot::Style;
 use fps_sim::plan::{Action, Frame};
-use fps_sim::state::{Grenade, State};
+use fps_sim::state::{Grenade, Player, State, state_hash};
 use fps_sim::trace::EventKind;
+use fps_sim::{Sim, SimError};
 
 fn count(ticks: &[Tick], is_wanted: impl Fn(&EventKind) -> bool) -> usize {
     let events = ticks.iter().flat_map(|tick| &tick.events);
@@ -29,28 +29,38 @@ fn grenade(owner: u8, pos: [f32; 3]) -> Grenade {
     }
 }
 
+/// Every bot of a match, with its memory.
+struct Bots(Vec<Vec<u8>>);
+
+impl Bots {
+    /// The plans for a slice. Player `index` plays `style_of(index)`.
+    fn plan(&mut self, sim: &Sim, state: &State, style_of: impl Fn(usize) -> Style) -> Vec<Plan> {
+        let bytes = state.encode();
+        let plan = |(index, memory): (usize, &mut Vec<u8>)| {
+            let style = style_of(index);
+            let (plan, new_memory) = remembering_plan(sim, &bytes, index as u32, style, memory);
+            assert_eq!(new_memory.is_empty(), style != Style::Adaptive);
+            *memory = new_memory;
+            plan
+        };
+        self.0.iter_mut().enumerate().map(plan).collect()
+    }
+}
+
 #[test]
 fn bots_of_every_style_play_valid_matches_on_every_map() {
-    for map in [OFFICE, ARENA] {
+    for map in MAPS {
         let sim = sim_on(map);
         let mut state = State::decode(&sim.initial_state(6, 3).unwrap()).unwrap();
+        let (mut bots, mut again) = (Bots(vec![vec![]; 6]), Bots(vec![vec![]; 6]));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
-        let mut throws = 0;
-        for _ in 0..60 {
-            let bytes = state.encode();
-            let plans: Vec<_> = (0..6)
-                .map(|player| {
-                    // Every slice another one, so that each gets into every
-                    // situation.
-                    let style = Style::ALL[(player + state.slice_index as usize / 10) % 5];
-                    let plan = bot_plan(&sim, &bytes, player as u32, style);
-                    assert_eq!(
-                        plan.encode(),
-                        sim.bot_plan(&bytes, player as u32, style).unwrap()
-                    );
-                    plan
-                })
-                .collect();
+        let (mut throws, mut bursts, mut heights) = (0, 0, [0; 2]);
+        for slice in 0..60 {
+            // Every ten slices another one, so that each gets into every situation.
+            let style_of = |player| Style::ALL[(player + slice / 10) % Style::ALL.len()];
+            let plans = bots.plan(&sim, &state, style_of);
+            assert_eq!(plans, again.plan(&sim, &state, style_of));
+            assert_eq!(bots.0, again.0);
             throws += plans
                 .iter()
                 .filter(|plan| matches!(plan.action, Action::Throw(_)))
@@ -61,10 +71,23 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
                 matches!(kind, EventKind::Hit { killed: true, .. })
             });
             blast_hits += count(&ticks, |kind| matches!(kind, EventKind::BlastHit { .. }));
+            let points = ticks.iter().flat_map(|tick| &tick.players);
+            for point in points {
+                bursts += usize::from(point.burst);
+                heights[usize::from(point.pos[1] > 2.5)] += 1;
+            }
             state = next;
         }
-        assert!(shots > 100 && kills > 10, "{map}");
-        assert!(map == ARENA || (throws > 2 && blast_hits > 0));
+        assert!(
+            shots > 100 && kills > 10 && bursts > 100,
+            "{map}: {shots} shots, {kills} kills, {bursts} bursts"
+        );
+        assert!(
+            // Nobody who knows about a grenade stays near it, if there is anywhere to go.
+            map == ARENA || (throws > 2 && (map == CAMPUS || blast_hits > 0)),
+            "{map}: {throws} throws, {blast_hits} hits"
+        );
+        assert!(map == OFFICE || heights.iter().all(|ticks| *ticks > 1000));
     }
 }
 
@@ -74,6 +97,8 @@ fn plans_are_valid_whatever_the_constants() {
         // No turning at all, then as fast as a plan can say.
         &[("turn_rate_deg_per_s", 0.5)][..],
         &[("turn_rate_deg_per_s", 1e9)],
+        &[("burst_factor", 1.0)],
+        &[("burst_factor", 50.0)],
         &[("zone_min_radius", 3.0), ("zone_max_radius", 3.5)],
         &[("zone_max_radius", 0.7)],
         &[
@@ -84,18 +109,15 @@ fn plans_are_valid_whatever_the_constants() {
         &[("arena_scale", 0.05)],
         &[("action_seconds", 0.02)],
     ] {
-        let sim = sim_on_with(OFFICE, constants);
-        let mut state = sim.initial_state(5, 0).unwrap();
-        for _ in 0..8 {
-            let plans: Vec<u8> = (0..5)
-                .zip(Style::ALL)
-                .flat_map(|(player, style)| {
-                    let plan = sim.bot_plan(&state, player, style).unwrap();
-                    assert_eq!(sim.validate_plan(&plan), Ok(()), "{constants:?} {style:?}");
-                    plan
-                })
-                .collect();
-            state = sim.resolve(&state, &plans).unwrap().state;
+        for map in [OFFICE, CAMPUS] {
+            let sim = sim_on_with(map, constants);
+            let bytes = sim.initial_state(6, 0).unwrap();
+            let mut state = State::decode(&bytes).unwrap();
+            let mut bots = Bots(vec![vec![]; 6]);
+            for _ in 0..8 {
+                let plans = bots.plan(&sim, &state, |player| Style::ALL[player]);
+                state = play(&sim, &state, &plans).0;
+            }
         }
     }
 }
@@ -107,19 +129,62 @@ fn nobody_to_fight_means_the_empty_plan() {
     state.players[1].health = 0;
     for style in Style::ALL {
         for index in [0, 1] {
-            let plan = sim.bot_plan(&state.encode(), index, style).unwrap();
-            assert_eq!(plan, idle().encode());
+            let answer = sim.bot_plan(&state.encode(), index, style, &[]).unwrap();
+            assert_eq!(answer.plan, idle().encode());
         }
     }
     let bytes = state.encode();
     assert_eq!(
-        sim.bot_plan(&bytes, 2, Style::Camper),
+        sim.bot_plan(&bytes, 2, Style::Camper, &[]),
         Err(SimError::BadPlayerIndex)
     );
     assert_eq!(
-        sim.bot_plan(&bytes[1..], 0, Style::Camper),
+        sim.bot_plan(&bytes[1..], 0, Style::Camper, &[]),
         Err(SimError::BadState)
     );
+}
+
+#[test]
+fn bots_find_their_way_to_an_enemy_on_another_floor() {
+    // From each spawn to the first one on the other floor.
+    for map in [ARENA, CAMPUS] {
+        let sim = sim_on(map);
+        let start = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
+        for from in &start.players {
+            let is_elsewhere = |to: &&Player| (from.pos[1] - to.pos[1]).abs() > 1.0;
+            let to = start.players.iter().find(is_elsewhere).unwrap();
+            let mut state = match_of(&[*from, *to]);
+            let arrival = (0..20).find(|_| {
+                // Neither shoots, so that nobody respawns elsewhere.
+                let mut plan = bot_plan(&sim, &state.encode(), 0, Style::Rusher);
+                plan.action = Action::None;
+                state = play(&sim, &state, &[plan, idle()]).0;
+                let own = state.players[0];
+                println!("{:?}", own.pos);
+                own.grounded && (own.pos[1] - to.pos[1]).abs() < 0.1
+            });
+            assert!(arrival.is_some(), "{map}: {:?} to {:?}", from.pos, to.pos);
+        }
+    }
+}
+
+#[test]
+fn a_grenade_is_thrown_and_fled_from_floor_to_floor() {
+    let sim = sim_on(CAMPUS);
+    // From the lobby to the far side of the gallery, out of sight from below.
+    let state = match_of(&[
+        player([0.0, 0.0, 2.0], NORTH),
+        player([-1.0, 3.5, 10.5], NORTH),
+    ]);
+    let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
+    assert!(matches!(plan.action, Action::Throw(_)), "{plan:?}");
+    let (next, _) = play(&sim, &state, &[plan, idle()]);
+    assert!(next.grenades[0].pos[1] > 3.5, "{:?}", next.grenades);
+    let escape = bot_plan(&sim, &next.encode(), 1, Style::Peeker);
+    let lost = |plan| 100 - play(&sim, &next, &[idle(), plan]).0.players[1].health;
+    let (standing, fleeing) = (lost(idle()), lost(escape));
+    assert!(standing >= 40, "{standing}");
+    assert!(fleeing < standing / 2, "{fleeing} of {standing}");
 }
 
 #[test]
@@ -205,28 +270,185 @@ fn every_bot_runs_from_a_grenade_that_would_reach_it() {
     }
 }
 
+/// A memory after some slices of a match, and the state that it goes with.
+fn experienced(sim: &Sim) -> (State, Vec<u8>) {
+    let mut state = State::decode(&sim.initial_state(3, 1).unwrap()).unwrap();
+    let mut bots = Bots(vec![vec![]; 3]);
+    let style_of = |player| [Style::Adaptive, Style::Peeker, Style::Rusher][player];
+    for _ in 0..25 {
+        let plans = bots.plan(sim, &state, style_of);
+        state = play(sim, &state, &plans).0;
+    }
+    (state, bots.0.swap_remove(0))
+}
+
 #[test]
-fn nobody_spawns_in_sight_of_another_spawn_in_the_office() {
+fn a_memory_is_kept_while_nothing_new_happens() {
+    let sim = sim_on(CAMPUS);
+    let (state, memory) = experienced(&sim);
+    let ask = |memory: &[u8]| remembering_plan(&sim, &state.encode(), 0, Style::Adaptive, memory);
+    let (plan, updated) = ask(&memory);
+    assert_eq!(updated.len(), memory.len());
+    // Once it has learned from a state, that state teaches it nothing more.
+    assert_eq!(ask(&updated), (plan, updated.clone()));
+    // And it is worth something.
+    assert_ne!(ask(&[]).1, updated);
+}
+
+#[test]
+fn a_memory_that_makes_no_sense_counts_as_empty() {
     let sim = sim_on(OFFICE);
-    let bytes = sim.initial_state(8, 0).unwrap();
-    let state = State::decode(&bytes).unwrap();
-    for (index, viewer) in state.players.iter().enumerate() {
-        let eye = [viewer.pos[0], viewer.pos[1] + 1.6, viewer.pos[2]];
-        for (other, target) in state.players.iter().enumerate() {
-            if other == index {
-                continue;
+    let (state, memory) = experienced(&sim);
+    let ask = |player, memory: &[u8]| {
+        remembering_plan(&sim, &state.encode(), player, Style::Adaptive, memory)
+    };
+    let fresh = ask(0, &[]);
+    assert_ne!(ask(0, &memory).1, fresh.1);
+    for index in 0..memory.len() {
+        let mut damaged = memory.clone();
+        damaged[index] ^= 0x10;
+        assert_eq!(ask(0, &damaged), fresh, "byte {index}");
+    }
+    for len in [1, 7, 8, 9, 19, memory.len() - 1] {
+        assert_eq!(ask(0, &memory[..len]), fresh, "{len} bytes");
+    }
+    assert_eq!(ask(0, &[&memory[..], &[0]].concat()), fresh);
+
+    // Whole, but with values that cannot be: another version, a seat, an arm and a
+    // target that do not exist.
+    for (index, value) in [(0, 2), (2, 9), (7, 9), (8, 3)] {
+        let mut forged = memory[..memory.len() - 8].to_vec();
+        forged[index] = value;
+        forged.extend(state_hash(&forged).to_le_bytes());
+        assert_eq!(ask(0, &forged), fresh, "{value} at {index}");
+    }
+    // Somebody else's, and that of a match with more players.
+    assert_eq!(ask(1, &memory), ask(1, &[]));
+    let mut smaller = state.clone();
+    smaller.players.pop();
+    smaller.bullets.clear();
+    smaller.grenades.clear();
+    let ask = |memory: &[u8]| remembering_plan(&sim, &smaller.encode(), 0, Style::Adaptive, memory);
+    assert_eq!(ask(&memory), ask(&[]));
+}
+
+/// Whether someone who stands at `from` sees the body of one who stands at `to`.
+fn sees(sim: &Sim, from: [f32; 3], to: [f32; 3]) -> bool {
+    let eye = [from[0], from[1] + 1.6, from[2]];
+    let center = [to[0], to[1] + 0.9, to[2]];
+    let offset = [0, 1, 2].map(|axis| center[axis] - eye[axis]);
+    let yaw = (-offset[0]).atan2(-offset[2]).to_degrees() * 100.0;
+    let pitch = offset[1].atan2(offset[0].hypot(offset[2])).to_degrees() * 100.0;
+    let state = match_of(&[player(from, NORTH)]).encode();
+    let wall = sim.aim(&state, 0, yaw as i32, pitch as i32).unwrap();
+    wall.is_none_or(|wall| distance(eye, wall) > distance(eye, center) - 0.5)
+}
+
+#[test]
+fn nobody_spawns_in_sight_of_another_spawn() {
+    for map in [OFFICE, CAMPUS] {
+        let sim = sim_on(map);
+        let state = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
+        for (index, viewer) in state.players.iter().enumerate() {
+            for (other, target) in state.players.iter().enumerate() {
+                assert!(
+                    index == other || !sees(&sim, viewer.pos, target.pos),
+                    "{map}: spawn {index} sees spawn {other}"
+                );
             }
-            let center = [target.pos[0], target.pos[1] + 0.9, target.pos[2]];
-            let offset = [0, 1, 2].map(|axis| center[axis] - eye[axis]);
-            let yaw = (-offset[0]).atan2(-offset[2]).to_degrees() * 100.0;
-            let pitch = offset[1].atan2(offset[0].hypot(offset[2])).to_degrees() * 100.0;
-            let turn = (yaw as i32 - viewer.yaw, pitch as i32 - viewer.pitch);
-            let wall = sim.aim(&bytes, index as u32, turn.0, turn.1).unwrap();
-            let wall = wall.unwrap_or_else(|| panic!("spawn {index} looks out of the level"));
-            assert!(
-                distance(eye, wall) < distance(eye, center) - 0.5,
-                "spawn {index} sees spawn {other}"
-            );
         }
     }
+}
+
+/// Whether a shot by someone who stands at `from` hits one who stands at `to`.
+fn hits(sim: &Sim, from: [f32; 3], to: [f32; 3]) -> bool {
+    let (x, z) = (to[0] - from[0], to[2] - from[2]);
+    let yaw = ((-x).atan2(-z).to_degrees() * 100.0) as i32;
+    let state = match_of(&[player(from, yaw.rem_euclid(36000)), player(to, NORTH)]);
+    let watch = idle().watch([to[0], to[1] + 0.9, to[2]], 1.0);
+    let (_, ticks) = play(sim, &state, &[watch, idle()]);
+    let is_hit = |kind: &EventKind| matches!(kind, EventKind::Hit { victim: 1, .. });
+    count(&ticks, is_hit) >= 4
+}
+
+#[test]
+fn the_floors_of_the_campus_are_in_each_others_line_of_fire() {
+    let sim = sim_on(CAMPUS);
+    for (above, below) in [
+        // From the gallery into the lobby.
+        ([-5.7, 3.5, 2.0], [3.5, 0.0, 6.5]),
+        ([-3.0, 3.5, -8.7], [2.0, 0.0, 6.5]),
+        // From the balcony over the forecourt to the parked cars.
+        ([3.0, 3.5, 14.3], [8.0, 0.0, 26.0]),
+        // Through the windows of the upper floor, on two sides.
+        ([-16.5, 3.5, 11.3], [-20.0, 0.0, 26.0]),
+        ([-19.3, 3.5, 1.5], [-33.0, 0.0, 3.0]),
+    ] {
+        for (from, to) in [(above, below), (below, above)] {
+            assert!(sees(&sim, from, to), "{from:?} does not see {to:?}");
+            assert!(hits(&sim, from, to), "{from:?} does not hit {to:?}");
+        }
+    }
+}
+
+#[test]
+fn the_campus_has_sightlines_of_every_length() {
+    let sim = sim_on(CAMPUS);
+    for (from, to, metres) in [
+        // Along the forecourt, along the side of the building, and in a room.
+        ([-27.0, 0.0, 14.8], [27.0, 0.0, 14.8], 50.0),
+        ([-21.0, 0.0, -17.0], [-21.0, 0.0, 16.0], 30.0),
+        ([-19.0, 0.0, 7.0], [-15.0, 0.0, 3.0], 5.0),
+    ] {
+        assert!(distance(from, to) > metres);
+        assert!(sees(&sim, from, to), "{from:?} does not see {to:?}");
+    }
+}
+
+#[test]
+fn a_perch_over_the_lobby_is_used_by_an_adaptive_bot() {
+    // Whoever has seen the match so far, the bot on the gallery fights the one below
+    // it: it shoots, and does not run down.
+    let sim = sim_on(CAMPUS);
+    let state = match_of(&[
+        player([-6.0, 3.5, 2.0], EAST),
+        player([3.5, 0.0, 6.5], WEST),
+    ]);
+    let plan = bot_plan(&sim, &state.encode(), 0, Style::Adaptive);
+    let (end, ticks) = play(&sim, &state, &[plan, idle()]);
+    assert!(
+        count(&ticks, |kind| matches!(
+            kind,
+            EventKind::Hit { victim: 1, .. }
+        )) > 0
+    );
+    assert!(end.players[0].pos[1] > 3.4);
+}
+
+#[test]
+fn an_adaptive_bot_beats_the_plain_styles() {
+    // Both sides of a short match against each. Any one of them is too short to say
+    // much, but all of them together are not.
+    let sim = sim_on(OFFICE);
+    let mut frags = [0; 2];
+    for plain in &Style::ALL[..5] {
+        for adaptive in [0, 1] {
+            let mut state = State::decode(&sim.initial_state(2, 4).unwrap()).unwrap();
+            let mut bots = Bots(vec![vec![]; 2]);
+            for _ in 0..30 {
+                let style_of = |player| {
+                    if player == adaptive {
+                        Style::Adaptive
+                    } else {
+                        *plain
+                    }
+                };
+                let plans = bots.plan(&sim, &state, style_of);
+                state = play(&sim, &state, &plans).0;
+            }
+            frags[0] += state.players[adaptive].frags;
+            frags[1] += state.players[1 - adaptive].frags;
+        }
+    }
+    assert!(frags[0] > 2 * frags[1], "{frags:?}");
 }

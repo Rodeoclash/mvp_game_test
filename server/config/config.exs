@@ -41,7 +41,10 @@ config :fps_game, FpsGame.Sim,
     action_seconds: 1.0,
     tick_rate: 60,
     turn_rate_deg_per_s: 360.0,
-    move_speed: 7.0,
+    move_speed: 10.5,
+    # Walking speed and turn rate are multiplied by this while a player spends the time
+    # that it left unused in the slice before
+    burst_factor: 1.5,
     jump_velocity: 6.0,
     gravity: 20.0,
     arena_scale: 1.0,

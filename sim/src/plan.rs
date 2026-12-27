@@ -12,6 +12,11 @@
 //! seen from above, positive pitch looks up. Frames missing up to the end of the
 //! slice mean "stand still". A zone and a throw reserve ticks at the end of the
 //! slice, which leaves room for fewer frames.
+//!
+//! A frame of zeros is idle. The state says how many ticks a player has banked by
+//! being idle in the slice before, and that many frames of its plan, the first ones
+//! that are not idle, are burst frames: they walk faster and may turn farther. So
+//! whether a plan is valid depends on the state it is for.
 
 use crate::config::Config;
 use crate::error::SimError;
@@ -35,6 +40,28 @@ pub struct Frame {
     pub jump: bool,
     pub yaw_delta: i16,
     pub pitch_delta: i16,
+}
+
+impl Frame {
+    /// Whether nothing is asked for, neither walking nor jumping nor turning.
+    pub fn is_idle(&self) -> bool {
+        *self == Frame::default()
+    }
+
+    /// Whether this is a burst frame for a player with `banked` ticks left. If so,
+    /// it takes one of them.
+    pub fn spend(&self, banked: &mut u16) -> bool {
+        let is_burst = *banked > 0 && !self.is_idle();
+        *banked -= u16::from(is_burst);
+        is_burst
+    }
+}
+
+/// A frame as it is played.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Input {
+    pub frame: Frame,
+    pub is_burst: bool,
 }
 
 /// A circle in the world to watch from wherever the player stands.
@@ -84,6 +111,12 @@ impl Action {
             }
             _ => None,
         }
+    }
+
+    /// The ticks that a valid plan with this action banks for the next slice, if
+    /// `spent` of its frames are not idle.
+    pub fn banks(&self, spent: u16, config: &Config) -> Result<u16, SimError> {
+        Ok(config.ticks_per_slice - self.reserved_ticks(config)? - spent)
     }
 
     /// Checks the action. Returns the ticks it reserves.
@@ -182,10 +215,12 @@ impl<'a> Encoded<'a> {
     }
 
     /// Checks the action and the budget. The frames are checked as they are read.
-    fn frames(
+    fn frames<'b>(
         &self,
-        config: &Config,
-    ) -> Result<impl ExactSizeIterator<Item = Result<Frame, SimError>> + use<'a>, SimError> {
+        mut banked: u16,
+        config: &'b Config,
+    ) -> Result<impl ExactSizeIterator<Item = Result<Frame, SimError>> + use<'a, 'b>, SimError>
+    {
         let ticks = config.ticks_per_slice;
         if self.frames.len() > usize::from(ticks) {
             return Err(SimError::PlanTooLong);
@@ -194,17 +229,19 @@ impl<'a> Encoded<'a> {
         if self.frames.len() > usize::from(ticks - reserved) {
             return Err(SimError::PlanOverBudget);
         }
-        let turn_cap = config.turn_cap;
-        Ok(self
-            .frames
-            .iter()
-            .map(move |frame| Frame::decode(frame, turn_cap)))
+        Ok(self.frames.iter().map(move |frame| {
+            let frame = Frame::decode(frame, config.next_turn_cap(banked))?;
+            frame.spend(&mut banked);
+            Ok(frame)
+        }))
     }
 }
 
-/// Decodes and validates `bytes` as exactly one plan.
+/// Decodes and validates `bytes` as exactly one plan of a player with `banked`
+/// ticks.
 pub fn decode(
     bytes: &[u8],
+    banked: u16,
     config: &Config,
 ) -> Result<
     (
@@ -217,17 +254,22 @@ pub fn decode(
     if !rest.is_empty() {
         return Err(SimError::BadPlanEncoding);
     }
-    Ok((plan.action, plan.frames(config)?))
+    Ok((plan.action, plan.frames(banked, config)?))
 }
 
-/// Decodes and validates exactly `count` plans stored back to back.
-pub fn decode_all(mut bytes: &[u8], count: usize, config: &Config) -> Result<Vec<Plan>, SimError> {
-    let mut plans = Vec::with_capacity(count);
-    for _ in 0..count {
+/// Decodes and validates one plan for each player, stored back to back, given the
+/// ticks that each has banked.
+pub fn decode_all(
+    mut bytes: &[u8],
+    banked: impl ExactSizeIterator<Item = u16>,
+    config: &Config,
+) -> Result<Vec<Plan>, SimError> {
+    let mut plans = Vec::with_capacity(banked.len());
+    for banked in banked {
         let (plan, rest) = Encoded::split_first(bytes)?;
         plans.push(Plan {
             action: plan.action,
-            frames: plan.frames(config)?.collect::<Result<_, _>>()?,
+            frames: plan.frames(banked, config)?.collect::<Result<_, _>>()?,
         });
         bytes = rest;
     }
@@ -238,9 +280,9 @@ pub fn decode_all(mut bytes: &[u8], count: usize, config: &Config) -> Result<Vec
     }
 }
 
-/// Checks that `bytes` is exactly one valid plan.
-pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
-    let (_action, mut frames) = decode(bytes, config)?;
+/// Checks that `bytes` is exactly one valid plan of a player with `banked` ticks.
+pub fn validate(bytes: &[u8], banked: u16, config: &Config) -> Result<(), SimError> {
+    let (_action, mut frames) = decode(bytes, banked, config)?;
     frames.try_for_each(|frame| frame.map(drop))
 }
 
@@ -287,7 +329,11 @@ mod tests {
     }
 
     fn check(bytes: &[u8]) -> Result<(), SimError> {
-        validate(bytes, &Config::parse(CONFIG).unwrap())
+        check_with(0, bytes)
+    }
+
+    fn check_with(banked: u16, bytes: &[u8]) -> Result<(), SimError> {
+        validate(bytes, banked, &Config::parse(CONFIG).unwrap())
     }
 
     #[test]
@@ -392,11 +438,14 @@ mod tests {
                 frames: vec![frame],
             },
         ];
-        assert_eq!(decode_all(&bytes, 4, &config).unwrap(), expected);
+        assert_eq!(
+            decode_all(&bytes, [0; 4].into_iter(), &config).unwrap(),
+            expected
+        );
         assert_eq!(expected.map(|plan| plan.encode()).concat(), bytes);
         for count in [3, 5] {
             assert_eq!(
-                decode_all(&bytes, count, &config),
+                decode_all(&bytes, vec![0; count].into_iter(), &config),
                 Err(SimError::BadPlanEncoding)
             );
         }
@@ -495,10 +544,58 @@ mod tests {
     }
 
     #[test]
+    fn banked_ticks_raise_the_turn_cap_of_the_first_busy_frames() {
+        let fast = turn(720, 540);
+        let walk = [1, 0, 0, 0, 0, 0, 0];
+        for (banked, frames, expected) in [
+            (0, &[fast][..], Err(SimError::PlanTurnRate)),
+            (1, &[fast], Ok(())),
+            (1, &[turn(901, 0)], Err(SimError::PlanTurnRate)),
+            // Idle frames take none, whatever else a frame does takes one.
+            (1, &[IDLE, IDLE, fast], Ok(())),
+            (1, &[fast, fast], Err(SimError::PlanTurnRate)),
+            (2, &[fast, IDLE, fast, turn(600, 0)], Ok(())),
+            (1, &[walk, fast], Err(SimError::PlanTurnRate)),
+            (
+                1,
+                &[[0, 0, 1, 0, 0, 0, 0], fast],
+                Err(SimError::PlanTurnRate),
+            ),
+            (2, &[walk, fast], Ok(())),
+        ] {
+            assert_eq!(
+                check_with(banked, &plan(frames)),
+                expected,
+                "{banked} {frames:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plans_bank_what_they_neither_reserve_nor_spend() {
+        let config = Config::parse(CONFIG).unwrap();
+        let zone = |radius| {
+            Action::Watch(Zone {
+                anchor: [0.0; 3],
+                radius,
+            })
+        };
+        for (action, spent, expected) in [
+            (Action::None, 0, 60),
+            (Action::None, 60, 0),
+            (zone(2.25), 10, 26),
+            (zone(4.0), 12, 0),
+            (Action::Throw([0.0; 3]), 4, 20),
+        ] {
+            assert_eq!(action.banks(spent, &config), Ok(expected), "{action:?}");
+        }
+    }
+
+    #[test]
     fn huge_turn_rate_allows_any_delta() {
         let config = Config::parse(&config_with("turn_rate_deg_per_s", json!(1e38))).unwrap();
         assert_eq!(
-            validate(&plan(&[turn(i16::MIN, i16::MIN)]), &config),
+            validate(&plan(&[turn(i16::MIN, i16::MIN)]), 0, &config),
             Ok(())
         );
     }

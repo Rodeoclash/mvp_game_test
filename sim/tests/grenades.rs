@@ -620,7 +620,8 @@ fn a_throw_without_a_grenade_is_ignored_but_costs_its_reservation() {
     let (end, _) = play(&sim, &state, &[forward(24).throw(target)]);
     assert_eq!(end.grenades, []);
     assert!(end.players[0].pos[2] < 14.0);
-    let plan = |plan: Plan| sim.validate_plan(&plan.encode());
+    let state = state.encode();
+    let plan = |plan: Plan| sim.validate_plan(&state, 0, &plan.encode());
     assert_eq!(sim.grenade_reserved_ticks(), 36);
     assert_eq!(plan(forward(24).throw(target)), Ok(()));
     assert_eq!(

@@ -22,3 +22,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# The physics engine is most of the work in the tests.
+[profile.dev.package."*"]
+opt-level = 3

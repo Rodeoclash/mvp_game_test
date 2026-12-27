@@ -42,7 +42,14 @@ fn preview_equals_resolve_for_a_lone_player() {
                 let resolved = sim.resolve(&alone, &plan).unwrap();
                 let preview = sim.preview(&alone, 0, &plan).unwrap();
                 assert_eq!(preview.state[..HEADER_LEN], alone[..HEADER_LEN]);
-                assert_eq!(preview.state[HEADER_LEN..], resolved.state[HEADER_LEN..]);
+                // The ghost keeps what it has not spent, as its slice is not over.
+                let ghost = State::decode(&preview.state).unwrap().players[0];
+                let mut end = State::decode(&resolved.state).unwrap().players[0];
+                let burst = sim.burst(&alone, 0, &plan).unwrap();
+                assert_eq!(u32::from(ghost.banked), burst.left);
+                assert_eq!(u32::from(end.banked), burst.banks);
+                end.banked = ghost.banked;
+                assert_eq!(ghost, end);
                 assert_eq!(preview.trace, resolved.trace, "{}", scenario.name);
             }
             state = sim.resolve(&state, &encode_plans(plans)).unwrap().state;

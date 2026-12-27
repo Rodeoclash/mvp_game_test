@@ -2,13 +2,12 @@
 //! the golden scenarios.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
-use fps_sim::Sim;
 use fps_sim::bot::Style;
-use fps_sim::config::Config;
-use fps_sim::plan::{self, Action, Frame, Zone};
+use fps_sim::plan::{Action, Frame, Zone};
 use fps_sim::rng::Rng;
 use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
-use fps_sim::trace::{self, Event, EventKind, ZONE_LIVE};
+use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE};
+use fps_sim::{BotPlan, Sim};
 use serde_json::Value;
 
 const CONFIG: &[u8] = include_bytes!("../../../server/priv/sim_fixtures/config.json");
@@ -16,11 +15,15 @@ const CONFIG: &[u8] = include_bytes!("../../../server/priv/sim_fixtures/config.j
 /// The map that most tests play on.
 pub const ARENA: &str = "arena01";
 pub const OFFICE: &str = "office01";
+pub const CAMPUS: &str = "campus01";
+pub const MAPS: [&str; 3] = [OFFICE, ARENA, CAMPUS];
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
 /// Largest view delta per tick under the fixture config, in centidegrees.
 pub const TURN_CAP: i16 = 600;
+/// The same in a burst frame.
+pub const BURST_TURN_CAP: i16 = 900;
 
 pub const IDLE: Frame = Frame {
     forward: 0,
@@ -48,6 +51,7 @@ pub fn map(name: &str) -> &'static [u8] {
     match name {
         ARENA => include_bytes!("../../../server/priv/static/maps/arena01.json"),
         OFFICE => include_bytes!("../../../server/priv/static/maps/office01.json"),
+        CAMPUS => include_bytes!("../../../server/priv/static/maps/campus01.json"),
         other => panic!("unknown map {other}"),
     }
 }
@@ -80,7 +84,7 @@ pub fn sim_on_with(name: &str, constants: &[(&str, f64)]) -> Sim {
 }
 
 /// One player's input for a slice, built frame by frame.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub frames: Vec<Frame>,
     pub action: Action,
@@ -163,6 +167,7 @@ pub struct TracePoint {
     pub health: u32,
     pub alive: bool,
     pub zone_live: bool,
+    pub burst: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,7 +221,7 @@ impl Reader<'_> {
     fn player(&mut self) -> TracePoint {
         let (pos, yaw, pitch, health) = (self.vector(), self.i32(), self.i32(), self.u32());
         let flags = self.u8();
-        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE), 0);
+        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST), 0);
         TracePoint {
             pos,
             yaw,
@@ -225,6 +230,7 @@ impl Reader<'_> {
             health,
             alive: flags & ALIVE != 0,
             zone_live: flags & ZONE_LIVE != 0,
+            burst: flags & BURST != 0,
         }
     }
 
@@ -360,6 +366,7 @@ pub fn player(pos: [f32; 3], yaw: i32) -> Player {
         health: 100,
         frags: 0,
         cooldown: 0,
+        banked: 0,
     }
 }
 
@@ -404,7 +411,7 @@ pub struct Scenario {
     pub slices: Vec<Vec<Plan>>,
 }
 
-pub fn scenarios() -> [Scenario; 7] {
+pub fn scenarios() -> [Scenario; 9] {
     [
         Scenario {
             name: "solo_walk_turn_jump",
@@ -448,6 +455,18 @@ pub fn scenarios() -> [Scenario; 7] {
             map: OFFICE,
             seed: 7,
             slices: bots(7),
+        },
+        Scenario {
+            name: "burst",
+            map: ARENA,
+            seed: 11,
+            slices: burst(),
+        },
+        Scenario {
+            name: "adaptive",
+            map: CAMPUS,
+            seed: 5,
+            slices: adaptive(5),
         },
     ]
 }
@@ -569,15 +588,65 @@ fn grenades() -> Vec<Vec<Plan>> {
     slices
 }
 
-/// One bot of each style. The plans are recorded like anyone's.
-fn bots(seed: u64) -> Vec<Vec<Plan>> {
-    let sim = sim_on(OFFICE);
-    let mut state = sim.initial_state(5, seed).unwrap();
-    (0..10)
+/// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
+/// than it otherwise could. Player 1 banks what a zone leaves and spends it on
+/// jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
+fn burst() -> Vec<Vec<Plan>> {
+    let turn = |yaw_delta| Frame { yaw_delta, ..IDLE };
+    let north = [16.0, 0.9, 2.0];
+    vec![
+        vec![
+            idle(),
+            idle().watch(north, 2.25),
+            idle(),
+            idle().throw([10.0, 0.0, 16.0]),
+        ],
+        vec![
+            idle()
+                .hold(IDLE, 5)
+                .hold(FORWARD, 30)
+                .hold(turn(BURST_TURN_CAP), 20)
+                .hold(turn(-TURN_CAP), 5),
+            idle()
+                .hold(JUMP, 1)
+                .hold(turn(-BURST_TURN_CAP), 10)
+                .hold(turn(BURST_TURN_CAP), 10)
+                .hold(RIGHT, 20),
+            idle().hold(BACK, 30),
+            idle().hold(BACK, 24).hold(FORWARD, 30),
+        ],
+        vec![
+            forward(60),
+            forward(20).watch(north, 1.0),
+            turn_left(30).watch([-16.0, 0.9, 16.0], 0.5),
+            forward(40),
+        ],
+        vec![idle().hold(BACK, 60), forward(60), forward(60), idle()],
+    ]
+}
+
+/// Two adaptive bots, a camper and a rusher outside, inside and upstairs, each with the memory of
+/// its last plan.
+fn adaptive(seed: u64) -> Vec<Vec<Plan>> {
+    let styles = [
+        Style::Adaptive,
+        Style::Camper,
+        Style::Rusher,
+        Style::Adaptive,
+    ];
+    let sim = sim_on(CAMPUS);
+    let mut state = sim.initial_state(4, seed).unwrap();
+    let mut memories = vec![vec![]; styles.len()];
+    (0..16)
         .map(|_| {
             let plans: Vec<Plan> = (0..)
-                .zip(Style::ALL)
-                .map(|(player, style)| bot_plan(&sim, &state, player, style))
+                .zip(styles)
+                .zip(&mut memories)
+                .map(|((player, style), memory)| {
+                    let (plan, new_memory) = remembering_plan(&sim, &state, player, style, memory);
+                    *memory = new_memory;
+                    plan
+                })
                 .collect();
             state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
             plans
@@ -585,13 +654,66 @@ fn bots(seed: u64) -> Vec<Vec<Plan>> {
         .collect()
 }
 
-/// A bot's plan, which has to be valid.
+/// One bot of each style without a memory. The plans are recorded like anyone's.
+fn bots(seed: u64) -> Vec<Vec<Plan>> {
+    let sim = sim_on(OFFICE);
+    let mut state = sim.initial_state(5, seed).unwrap();
+    (0..10)
+        .map(|_| {
+            let plans: Vec<Plan> = (0..)
+                .zip(&Style::ALL[..5])
+                .map(|(player, style)| bot_plan(&sim, &state, player, *style))
+                .collect();
+            state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
+            plans
+        })
+        .collect()
+}
+
+/// The plan of a bot without a memory, which has to be valid.
 pub fn bot_plan(sim: &Sim, state: &[u8], player: u32, style: Style) -> Plan {
-    let bytes = sim.bot_plan(state, player, style).unwrap();
-    assert_eq!(sim.validate_plan(&bytes), Ok(()), "{player} {style:?}");
-    let config = Config::parse(CONFIG).unwrap();
-    let mut plans = plan::decode_all(&bytes, 1, &config).unwrap();
-    let plan::Plan { action, frames } = plans.remove(0);
+    remembering_plan(sim, state, player, style, &[]).0
+}
+
+/// A bot's plan, which has to be valid, and its new memory.
+pub fn remembering_plan(
+    sim: &Sim,
+    state: &[u8],
+    player: u32,
+    style: Style,
+    memory: &[u8],
+) -> (Plan, Vec<u8>) {
+    let BotPlan { plan, memory } = sim.bot_plan(state, player, style, memory).unwrap();
+    let is_valid = sim.validate_plan(state, player, &plan);
+    assert_eq!(is_valid, Ok(()), "{player} {style:?}");
+    (decode_plan(&plan), memory)
+}
+
+pub fn decode_plan(bytes: &[u8]) -> Plan {
+    let (&[count0, count1, action], rest) = bytes.split_first_chunk().unwrap();
+    let mut reader = Reader(rest);
+    let action = match action {
+        0 => Action::None,
+        1 => Action::Watch(Zone {
+            anchor: reader.vector(),
+            radius: f32::from_le_bytes(reader.bytes()),
+        }),
+        2 => Action::Throw(reader.vector()),
+        other => panic!("unknown action {other}"),
+    };
+    let frames = (0..u16::from_le_bytes([count0, count1]))
+        .map(|_| {
+            let [forward, strafe, jump, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
+            Frame {
+                forward: forward as i8,
+                strafe: strafe as i8,
+                jump: jump != 0,
+                yaw_delta: i16::from_le_bytes([yaw0, yaw1]),
+                pitch_delta: i16::from_le_bytes([pitch0, pitch1]),
+            }
+        })
+        .collect();
+    assert!(reader.0.is_empty());
     Plan { frames, action }
 }
 

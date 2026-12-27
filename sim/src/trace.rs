@@ -4,7 +4,8 @@
 //!
 //! - per player in index order `pos: 3 x f32` (feet), `yaw: i32`, `pitch: i32`,
 //!   `health: u32`, `flags: u8` (bit 0 = grounded, bit 1 = alive, bit 2 = the
-//!   player's zone was live),
+//!   player's zone was live, bit 3 = the player spent a banked tick on this one,
+//!   so that it was a burst frame),
 //! - `u32 bullet_count`, then per bullet in flight `id: u32`, `owner: u8`,
 //!   `pos: 3 x f32`,
 //! - `u8 grenade_count`, then per grenade that is still to go off `owner: u8`,
@@ -40,6 +41,7 @@ pub const BULLET_LEN: usize = 17;
 pub const GRENADE_COUNT_LEN: usize = 1;
 
 pub const ZONE_LIVE: u8 = 4;
+pub const BURST: u8 = 8;
 
 pub const SHOT: u8 = 1;
 pub const HIT: u8 = 2;
@@ -77,6 +79,14 @@ pub enum EventKind {
     },
 }
 
+/// What a trace shows of a player in one tick.
+#[derive(Clone, Copy)]
+pub struct Shown<'a> {
+    pub player: &'a Player,
+    pub zone_live: bool,
+    pub is_burst: bool,
+}
+
 /// An encoded trace being written.
 pub struct Trace(Vec<u8>);
 
@@ -91,17 +101,21 @@ impl Trace {
         Trace(bytes)
     }
 
-    /// Appends one tick. Each player comes with whether its zone was live. Of
-    /// the grenades, those that have gone off are left out.
+    /// Appends one tick. Of the grenades, those that have gone off are left out.
     pub fn push<'a>(
         &mut self,
-        players: impl IntoIterator<Item = (&'a Player, bool)>,
+        players: impl IntoIterator<Item = Shown<'a>>,
         bullets: &[Bullet],
         grenades: &[Grenade],
         events: &[Event],
     ) {
         let bytes = &mut self.0;
-        for (player, zone_live) in players {
+        for shown in players {
+            let Shown {
+                player,
+                zone_live,
+                is_burst,
+            } = shown;
             put_vector(bytes, player.pos);
             bytes.extend(player.yaw.to_le_bytes());
             bytes.extend(player.pitch.to_le_bytes());
@@ -110,7 +124,8 @@ impl Trace {
             bytes.push(
                 flag(player.grounded, GROUNDED)
                     | flag(player.is_alive(), ALIVE)
-                    | flag(zone_live, ZONE_LIVE),
+                    | flag(zone_live, ZONE_LIVE)
+                    | flag(is_burst, BURST),
             );
         }
         bytes.extend((bullets.len() as u32).to_le_bytes());
@@ -185,6 +200,7 @@ mod tests {
             health: 75,
             frags: 3,
             cooldown: 2,
+            banked: 1,
         };
         let bullet = Bullet {
             id: 0x0102_0304,
@@ -226,7 +242,12 @@ mod tests {
         let mut trace = Trace::new(1, 1);
         // The first and the last grenade have gone off.
         let grenades = [grenade(2, 0), grenade(3, 258), grenade(4, -7)];
-        trace.push([(&player, true)], &[bullet], &grenades, &events);
+        let shown = Shown {
+            player: &player,
+            zone_live: true,
+            is_burst: true,
+        };
+        trace.push([shown], &[bullet], &grenades, &events);
 
         let floats = |values: [f32; 3]| values.map(f32::to_le_bytes).concat();
         let head = |kind| [vec![kind, 1], floats([0.5, 0.25, 0.125])].concat();
@@ -235,7 +256,7 @@ mod tests {
             floats([1.5, 0.0, -2.0]),
             35999i32.to_le_bytes().to_vec(),
             (-8900i32).to_le_bytes().to_vec(),
-            vec![75, 0, 0, 0, 0b111],
+            vec![75, 0, 0, 0, 0b1111],
             vec![1, 0, 0, 0],
             vec![4, 3, 2, 1, 7],
             floats([4.0, 5.0, 6.0]),

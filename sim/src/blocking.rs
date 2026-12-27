@@ -11,7 +11,7 @@ use rapier3d::prelude::{ColliderBuilder, ColliderHandle, QueryFilter, QueryPipel
 use crate::config::Config;
 use crate::level::Level;
 use crate::movement::Mover;
-use crate::plan::Frame;
+use crate::plan::{Frame, Input};
 use crate::state::Player;
 
 /// Overlap in metres that counts as touching. Players come to rest within about
@@ -23,21 +23,22 @@ const MAX_CONCESSIONS: u8 = 3;
 
 /// What is left of an input after giving way. First the walk goes and then the
 /// jump, so that two players who meet in mid-air still fall. `None` is to stay.
-fn concede(frame: Frame, concessions: u8) -> Option<Frame> {
+fn concede(input: Input, concessions: u8) -> Option<Input> {
     let standing = Frame {
         forward: 0,
         strafe: 0,
-        ..frame
+        ..input.frame
     };
-    match concessions {
-        0 => Some(frame),
-        1 => Some(standing),
-        2 => Some(Frame {
+    let frame = match concessions {
+        0 => input.frame,
+        1 => standing,
+        2 => Frame {
             jump: false,
             ..standing
-        }),
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some(Input { frame, ..input })
 }
 
 /// Distance between the bodies of two players, negative if they overlap.
@@ -116,11 +117,12 @@ pub fn is_crowded(
         .any(|(_, other)| separation(player, other, config) <= mover.reach(player))
 }
 
-/// Moves all living players by one tick and writes their velocities.
+/// Moves all living players by one tick, each by its input, and writes their
+/// velocities.
 pub fn move_players(
     players: &mut [Player],
     velocities: &mut [Vector],
-    frame_of: impl Fn(usize) -> Frame,
+    inputs: &[Input],
     mover: &Mover,
     level: &Level,
     config: &Config,
@@ -135,7 +137,7 @@ pub fn move_players(
     if !anyone_close {
         for (index, (player, velocity)) in players.iter_mut().zip(velocities).enumerate() {
             *velocity = if player.is_alive() {
-                mover.step(&level.queries(), player, frame_of(index)) / config.dt
+                mover.step(&level.queries(), player, inputs[index]) / config.dt
             } else {
                 Vector::ZERO
             };
@@ -150,17 +152,17 @@ pub fn move_players(
         if !player.is_alive() {
             return (player, Vector::ZERO);
         }
-        let frame = frame_of(index);
-        if let Some(frame) = concede(frame, concessions) {
+        let input = inputs[index];
+        if let Some(input) = concede(input, concessions) {
             let obstacles = if is_crowded(mover, &player, index, &before, config) {
                 crowd.around(index)
             } else {
                 level.queries()
             };
-            let movement = mover.step(&obstacles, &mut player, frame);
+            let movement = mover.step(&obstacles, &mut player, input);
             (player, movement / config.dt)
         } else {
-            player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
+            player.turn(input.frame.yaw_delta.into(), input.frame.pitch_delta.into());
             // Keeping the speed would repeat the collision in every tick to come
             // and hold both in the air.
             player.vel_y = 0.0;

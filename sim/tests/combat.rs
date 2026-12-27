@@ -602,16 +602,16 @@ fn bullets_that_leave_the_level_disappear() {
 #[test]
 fn reservation_leaves_the_frames_it_says() {
     let sim = sim();
+    let state = sim.initial_state(1, 0).unwrap();
     for (radius, reserved) in [(0.5, 0), (2.25, 24), (4.0, 48)] {
         assert_eq!(sim.zone_reserved_ticks(radius), Ok(reserved));
         let plan = |ticks| forward(ticks).watch(AT_TARGET, radius).encode();
         let room = TICKS - reserved as usize;
-        assert_eq!(sim.validate_plan(&plan(room)), Ok(()));
-        assert!(sim.validate_plan(&plan(room + 1)).is_err());
+        assert_eq!(sim.validate_plan(&state, 0, &plan(room)), Ok(()));
+        assert!(sim.validate_plan(&state, 0, &plan(room + 1)).is_err());
     }
     assert_eq!(sim.zone_reserved_ticks(4.1), Err(SimError::PlanBadZone));
 
-    let state = sim.initial_state(1, 0).unwrap();
     let over_budget = forward(13).watch(AT_TARGET, 4.0).encode();
     assert_eq!(
         sim.resolve(&state, &over_budget),

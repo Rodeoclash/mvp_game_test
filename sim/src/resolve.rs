@@ -10,9 +10,9 @@ use crate::blocking::{self, Crowd};
 use crate::combat;
 use crate::error::SimError;
 use crate::grenade;
-use crate::plan::{self, Action, Frame};
+use crate::plan::{self, Action, Frame, Input, Plan};
 use crate::state::{Player, State, state_hash};
-use crate::trace::Trace;
+use crate::trace::{Event, Shown, Trace};
 use crate::zone::Cone;
 
 /// The outcome of one slice.
@@ -29,7 +29,8 @@ pub struct Resolved {
 /// The outcome of moving one player ahead of the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
-    /// Encoded state with only that player moved, still in the same slice.
+    /// Encoded state with only that player moved, still in the same slice. What it
+    /// has banked is what the plan left of it.
     pub state: Vec<u8>,
     /// That player after each tick, as a one-player trace without bullets and
     /// grenades.
@@ -39,40 +40,94 @@ pub struct Preview {
     pub zone_live: bool,
 }
 
+/// Resolves the slice that begins with an encoded state.
+pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimError> {
+    let config = &sim.config;
+    let mut state = State::decode(state)?;
+    let banked = state.players.iter().map(|player| player.banked);
+    let plans = plan::decode_all(plans, banked, config)?;
+
+    let mut trace = Trace::new(state.players.len() as u8, config.ticks_per_slice);
+    play(sim, &mut state, &plans, |tick| {
+        let players = tick.state.players.iter().enumerate();
+        let shown = players.map(|(index, player)| Shown {
+            player,
+            zone_live: tick.zones_live[index],
+            is_burst: tick.inputs[index].is_burst,
+        });
+        trace.push(
+            shown,
+            &tick.state.bullets,
+            &tick.state.grenades,
+            tick.events,
+        );
+    });
+    for (player, plan) in state.players.iter_mut().zip(&plans) {
+        let spent = plan.frames.iter().filter(|frame| !frame.is_idle()).count();
+        player.banked = plan.action.banks(spent as u16, config)?;
+    }
+    // Whoever respawns has nothing banked.
+    combat::respawn_dead(&mut state.players, &sim.spawns, config);
+    state.slice_index = state.slice_index.wrapping_add(1);
+
+    let state = state.encode();
+    Ok(Resolved {
+        hash: state_hash(&state),
+        state,
+        trace: trace.into_bytes(),
+    })
+}
+
+/// The world at the end of a tick, and what happened in it.
+pub struct Tick<'a> {
+    pub state: &'a State,
+    pub inputs: &'a [Input],
+    pub zones_live: &'a [bool],
+    pub events: &'a [Event],
+}
+
+/// Plays all ticks of a slice by valid plans, one per player, and shows each to
+/// `watch`. What comes between two slices is left out: the dead stay dead, and
+/// nothing is banked.
+///
 /// Before the first tick, grenades are thrown. Each tick has five steps, and
 /// every player is through one before the next begins: all living players move,
 /// then their zones are checked and shots fired, then the bullets that were
 /// already in flight move, then their hits take effect, then the grenades move
 /// and go off.
-pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimError> {
+pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(Tick)) {
     let Sim {
         config,
         level,
         mover,
-        spawns,
+        spawns: _,
         nav: _,
     } = sim;
-    let mut state = State::decode(state)?;
     let player_count = state.players.len();
-    let plans = plan::decode_all(plans, player_count, config)?;
     let bounds = combat::bullet_bounds(level, config);
-
-    let mut trace = Trace::new(player_count as u8, config.ticks_per_slice);
+    let mut inputs = vec![Input::default(); player_count];
     let mut velocities = vec![Vector::ZERO; player_count];
     let mut zones_live = vec![false; player_count];
     let mut events = Vec::new();
 
     for (index, plan) in plans.iter().enumerate() {
         if let Action::Throw(target) = plan.action {
-            grenade::throw(index, target, &mut state, config);
+            grenade::throw(index, target, state, config);
         }
     }
 
     for tick in 0..usize::from(config.ticks_per_slice) {
+        for ((input, player), plan) in inputs.iter_mut().zip(&mut state.players).zip(plans) {
+            // The dead spend nothing.
+            let frame = plan.frames.get(tick).filter(|_| player.is_alive());
+            let frame = frame.copied().unwrap_or_default();
+            let is_burst = frame.spend(&mut player.banked);
+            *input = Input { frame, is_burst };
+        }
         blocking::move_players(
             &mut state.players,
             &mut velocities,
-            |index| plans[index].frames.get(tick).copied().unwrap_or_default(),
+            &inputs,
             mover,
             level,
             config,
@@ -92,28 +147,23 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
                 index,
                 cone.as_ref(),
                 &velocities,
-                &mut state,
+                state,
                 &mut events,
                 config,
                 level,
             );
         }
-        combat::move_bullets(in_flight, &bounds, &mut state, &mut events, config, level);
-        grenade::advance(&mut state, &mut events, config, level);
+        combat::move_bullets(in_flight, &bounds, state, &mut events, config, level);
+        grenade::advance(state, &mut events, config, level);
 
-        let players = state.players.iter().zip(zones_live.iter().copied());
-        trace.push(players, &state.bullets, &state.grenades, &events);
+        watch(Tick {
+            state,
+            inputs: &inputs,
+            zones_live: &zones_live,
+            events: &events,
+        });
         events.clear();
     }
-    combat::respawn_dead(&mut state.players, spawns, config);
-    state.slice_index = state.slice_index.wrapping_add(1);
-
-    let state = state.encode();
-    Ok(Resolved {
-        hash: state_hash(&state),
-        state,
-        trace: trace.into_bytes(),
-    })
 }
 
 /// One player walking ahead while the others stand where they are.
@@ -138,8 +188,9 @@ impl<'a> Ghost<'a> {
         }
     }
 
-    /// Moves by one tick. The dead stay where they are.
-    pub fn step(&mut self, frame: Frame) {
+    /// Moves by one tick. The dead stay where they are. Returns whether that was a
+    /// burst frame.
+    pub fn step(&mut self, frame: Frame) -> bool {
         let Sim {
             config,
             level,
@@ -147,8 +198,9 @@ impl<'a> Ghost<'a> {
             ..
         } = self.sim;
         if !self.player.is_alive() {
-            return;
+            return false;
         }
+        let is_burst = frame.spend(&mut self.player.banked);
         let is_crowded =
             blocking::is_crowded(mover, &self.player, self.index, self.players, config);
         let obstacles = if is_crowded {
@@ -158,7 +210,8 @@ impl<'a> Ghost<'a> {
         } else {
             level.queries()
         };
-        mover.step(&obstacles, &mut self.player, frame);
+        mover.step(&obstacles, &mut self.player, Input { frame, is_burst });
+        is_burst
     }
 }
 
@@ -168,9 +221,9 @@ impl<'a> Ghost<'a> {
 pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
     let Sim { config, level, .. } = sim;
     let mut state = State::decode(state)?;
-    state.player_mut(player)?;
+    let banked = state.player_mut(player)?.banked;
     let index = player as usize;
-    let (action, frames) = plan::decode(plan, config)?;
+    let (action, frames) = plan::decode(plan, banked, config)?;
     let zone = action.zone();
     let is_live =
         |player: &_| zone.is_some_and(|zone| Cone::live(player, &zone, config, level).is_some());
@@ -179,8 +232,13 @@ pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Prev
     // A valid plan has at most `ticks_per_slice` frames, which is a `u16`.
     let mut trace = Trace::new(1, frames.len() as u16);
     for frame in frames {
-        ghost.step(frame?);
-        trace.push([(&ghost.player, is_live(&ghost.player))], &[], &[], &[]);
+        let is_burst = ghost.step(frame?);
+        let shown = Shown {
+            player: &ghost.player,
+            zone_live: is_live(&ghost.player),
+            is_burst,
+        };
+        trace.push([shown], &[], &[], &[]);
     }
     let player = ghost.player;
     state.players[index] = player;

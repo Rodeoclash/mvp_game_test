@@ -12,9 +12,9 @@ use std::{ptr, slice};
 
 use crate::error::SimError;
 use crate::state::{State, put_vector};
-use crate::{Preview, Resolved, Sim};
+use crate::{BotPlan, Burst, Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 6;
+const ABI_VERSION: u32 = 7;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -80,8 +80,9 @@ pub extern "C" fn sim_ticks_per_slice() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::ticks_per_slice))
 }
 
-/// Largest view delta per tick in centidegrees, or 0 before a successful
-/// [`sim_init`].
+/// Largest view delta in centidegrees of a frame that is no burst frame, or 0
+/// before a successful [`sim_init`]. [`sim_burst`] tells the cap of a certain
+/// frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn sim_turn_cap() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
@@ -168,35 +169,102 @@ pub unsafe extern "C" fn sim_grenade_path(
     )
 }
 
-/// Outputs the encoded plan of a bot that plays the player at index `player`.
-/// `style` is 0 for a camper, 1 for a rusher, 2 for a strafer, 3 for a peeker and
-/// 4 for a sieger. The plan is always valid.
+/// Outputs, as `3 x u32`, little-endian, what a plan so far makes of the time that
+/// the player has banked: the banked ticks that it has not spent, the largest view
+/// delta of its next frame in centidegrees, and the ticks that it would bank for
+/// the next slice if nothing were added. A plan without frames asks about the state
+/// itself, which may also come from [`sim_preview`].
 ///
 /// # Safety
 ///
-/// `state_ptr` must be valid for reads of `state_len` bytes.
+/// Each pointer must be valid for reads of its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_burst(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    plan_ptr: *const u8,
+    plan_len: usize,
+) -> u32 {
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, plan) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(plan_ptr, plan_len),
+        )
+    };
+    status(with_sim(|sim| sim.burst(state, player, plan)).map(|burst| {
+        let Burst {
+            left,
+            turn_cap,
+            banks,
+        } = burst;
+        OUTPUT.set([left, turn_cap, banks].map(u32::to_le_bytes).concat());
+    }))
+}
+
+/// Outputs what a bot that plays the player at index `player` does: `u32
+/// plan_len`, little-endian, its encoded plan, then its new memory, which goes on
+/// to the end. `style` is 0 for a camper, 1 for a rusher, 2 for a strafer, 3 for a
+/// peeker, 4 for a sieger and 5 for an adaptive one. The plan is always valid.
+///
+/// The memory is opaque. The caller keeps it for the bot and passes it in with the
+/// next state, and none (`memory_len` 0) at first. One that makes no sense counts
+/// as none. Only an adaptive bot has a memory; that of the others is always empty.
+///
+/// # Safety
+///
+/// Each pointer must be valid for reads of its length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_bot_plan(
     state_ptr: *const u8,
     state_len: usize,
     player: u32,
     style: u32,
+    memory_ptr: *const u8,
+    memory_len: usize,
 ) -> u32 {
-    // SAFETY: the caller guarantees the range is readable.
-    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, memory) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(memory_ptr, memory_len),
+        )
+    };
     status(
-        with_sim(|sim| sim.bot_plan(state, player, style.try_into()?)).map(|plan| OUTPUT.set(plan)),
+        with_sim(|sim| sim.bot_plan(state, player, style.try_into()?, memory)).map(|answer| {
+            let BotPlan { plan, memory } = answer;
+            let mut output = Vec::with_capacity(4 + plan.len() + memory.len());
+            output.extend((plan.len() as u32).to_le_bytes());
+            output.extend(plan);
+            output.extend(memory);
+            OUTPUT.set(output);
+        }),
     )
 }
 
+/// Checks a plan of the player at index `player` for the slice that begins with
+/// the given state. The state matters, because banked time allows faster turns.
+///
 /// # Safety
 ///
-/// `plan_ptr` must be valid for reads of `plan_len` bytes.
+/// Each pointer must be valid for reads of its length.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_validate_plan(plan_ptr: *const u8, plan_len: usize) -> u32 {
-    // SAFETY: the caller guarantees the range is readable.
-    let plan = unsafe { slice::from_raw_parts(plan_ptr, plan_len) };
-    status(with_sim(|sim| sim.validate_plan(plan)))
+pub unsafe extern "C" fn sim_validate_plan(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    plan_ptr: *const u8,
+    plan_len: usize,
+) -> u32 {
+    // SAFETY: the caller guarantees both ranges are readable.
+    let (state, plan) = unsafe {
+        (
+            slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(plan_ptr, plan_len),
+        )
+    };
+    status(with_sim(|sim| sim.validate_plan(state, player, plan)))
 }
 
 /// Plays one slice. Outputs, little-endian: `u64 hash`, `u32 state_len`, the
@@ -231,7 +299,8 @@ pub unsafe extern "C" fn sim_resolve(
 }
 
 /// Advances one player by exactly the frames in its plan. Outputs,
-/// little-endian: `u32 state_len`, the encoded state, `u8` 0 or 1 for whether the
+/// little-endian: `u32 state_len`, the encoded state, in which the player has
+/// banked what the plan left of it, `u8` 0 or 1 for whether the
 /// plan's zone is live in that state, then that player's trace.
 ///
 /// # Safety
@@ -295,6 +364,7 @@ pub extern "C" fn sim_out_len() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bot::Style;
     use crate::fixtures::{CONFIG, MAP};
 
     #[test]
@@ -323,9 +393,19 @@ mod tests {
         unsafe { sim_init(config.as_ptr(), config.len(), map.as_ptr(), map.len()) }
     }
 
-    fn validate_plan(plan: &[u8]) -> u32 {
-        // SAFETY: the slice is readable.
-        unsafe { sim_validate_plan(plan.as_ptr(), plan.len()) }
+    fn validate_plan(state: &[u8], player: u32, plan: &[u8]) -> u32 {
+        let (state_ptr, plan_ptr) = (state.as_ptr(), plan.as_ptr());
+        // SAFETY: both slices are readable.
+        unsafe { sim_validate_plan(state_ptr, state.len(), player, plan_ptr, plan.len()) }
+    }
+
+    /// The state at match start, with ticks banked by the first player.
+    fn state_with_banked(player_count: u32, banked: u16) -> Vec<u8> {
+        let sim = Sim::new(CONFIG, MAP).unwrap();
+        let state = sim.initial_state(player_count, 0).unwrap();
+        let mut state = State::decode(&state).unwrap();
+        state.players[0].banked = banked;
+        state.encode()
     }
 
     fn output() -> Vec<u8> {
@@ -342,7 +422,7 @@ mod tests {
             assert_eq!(sim_zone_reserved_ticks(1.0), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_aim(ptr, len, 0, 0, 0) }, 1);
-            assert_eq!(validate_plan(&bytes), 1);
+            assert_eq!(validate_plan(&bytes, 0, &bytes), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_resolve(ptr, len, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
@@ -350,7 +430,9 @@ mod tests {
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_grenade_path(ptr, len, 0, 0.0, 0.0, 0.0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
-            assert_eq!(unsafe { sim_bot_plan(ptr, len, 0, 0) }, 1);
+            assert_eq!(unsafe { sim_bot_plan(ptr, len, 0, 0, ptr, len) }, 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_burst(ptr, len, 0, ptr, len) }, 1);
             assert_eq!(sim_grenade_reserved_ticks(), 0);
             assert_eq!(sim_ticks_per_slice(), 0);
             assert_eq!(sim_turn_cap(), 0);
@@ -380,7 +462,7 @@ mod tests {
 
             assert_eq!(sim_initial_state(9, 0), 6);
             assert_eq!(sim_initial_state(1, 0), 0);
-            assert_eq!(sim_out_len(), 24 + 35);
+            assert_eq!(sim_out_len(), 24 + 37);
         });
     }
 
@@ -400,9 +482,9 @@ mod tests {
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 24 + 35 * 2;
+            let state_end = 12 + 24 + 37 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (24 + 35 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (24 + 37 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
             assert_eq!(expected.trace.len(), 3 + (25 * 2 + 9) * 60);
@@ -436,8 +518,8 @@ mod tests {
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 24 + 35 * 2;
-            assert_eq!(output[..4], (24 + 35 * 2u32).to_le_bytes());
+            let state_end = 4 + 24 + 37 * 2;
+            assert_eq!(output[..4], (24 + 37 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
             assert_eq!(output[state_end], 0);
             assert_eq!(output[state_end + 1..], expected.trace);
@@ -499,22 +581,42 @@ mod tests {
     #[test]
     fn bot_plan_is_output_for_every_style() {
         with_fresh_instance(|| {
-            let bot_plan = |state: &[u8], player, style| {
-                // SAFETY: the slice is readable.
-                unsafe { sim_bot_plan(state.as_ptr(), state.len(), player, style) }
+            let bot_plan = |state: &[u8], player, style, memory: &[u8]| {
+                let (state_ptr, memory_ptr) = (state.as_ptr(), memory.as_ptr());
+                // SAFETY: both slices are readable.
+                unsafe {
+                    sim_bot_plan(
+                        state_ptr,
+                        state.len(),
+                        player,
+                        style,
+                        memory_ptr,
+                        memory.len(),
+                    )
+                }
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
-            for (number, style) in (0..5).zip(crate::bot::Style::ALL) {
-                assert_eq!(bot_plan(&state, 0, number), 0);
-                let plan = output();
-                assert_eq!(plan, sim.bot_plan(&state, 0, style).unwrap());
-                assert_eq!(validate_plan(&plan), 0);
+            for (number, style) in (0..6).zip(Style::ALL) {
+                let mut memory = vec![];
+                // The second time with the memory of the first.
+                for _ in 0..2 {
+                    assert_eq!(bot_plan(&state, 0, number, &memory), 0);
+                    let output = output();
+                    let (len, rest) = output.split_first_chunk().unwrap();
+                    let (plan, new_memory) = rest.split_at(u32::from_le_bytes(*len) as usize);
+                    let expected = sim.bot_plan(&state, 0, style, &memory).unwrap();
+                    assert_eq!(plan, expected.plan);
+                    assert_eq!(new_memory, expected.memory);
+                    assert_eq!(new_memory.is_empty(), style != Style::Adaptive);
+                    assert_eq!(validate_plan(&state, 0, plan), 0);
+                    memory = new_memory.to_vec();
+                }
             }
-            assert_eq!(bot_plan(&state, 0, 5), 15);
-            assert_eq!(bot_plan(&state, 2, 0), 11);
-            assert_eq!(bot_plan(&state[1..], 0, 0), 4);
+            assert_eq!(bot_plan(&state, 0, 6, &[]), 15);
+            assert_eq!(bot_plan(&state, 2, 0, &[]), 11);
+            assert_eq!(bot_plan(&state[1..], 0, 0, &[]), 4);
         });
     }
 
@@ -560,14 +662,54 @@ mod tests {
             let mut over_budget = vec![13, 0, 1];
             over_budget.resize(3 + 16 + 7 * 13, 0);
             over_budget[15..19].copy_from_slice(&4f32.to_le_bytes());
-            assert_eq!(validate_plan(&[0, 0, 0]), 0);
-            assert_eq!(validate_plan(&[1, 0, 0]), 5);
-            assert_eq!(validate_plan(&too_long), 7);
-            assert_eq!(validate_plan(&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0]), 8);
-            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 2, 0, 0, 0, 0]), 9);
-            assert_eq!(validate_plan(&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0]), 10);
-            assert_eq!(validate_plan(&bad_zone), 12);
-            assert_eq!(validate_plan(&over_budget), 13);
+            // 900 centidegrees to the left.
+            let fast = [1, 0, 0, 0, 0, 0, 0x84, 0x03, 0, 0];
+            let state = state_with_banked(2, 1);
+            for (plan, code) in [
+                (&[0, 0, 0][..], 0),
+                (&[1, 0, 0], 5),
+                (&too_long, 7),
+                (&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0], 8),
+                (&[1, 0, 0, 0, 0, 2, 0, 0, 0, 0], 9),
+                (&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
+                (&bad_zone, 12),
+                (&over_budget, 13),
+                (&fast, 0),
+            ] {
+                assert_eq!(validate_plan(&state, 0, plan), code, "{plan:?}");
+            }
+            // The other player has nothing banked.
+            assert_eq!(validate_plan(&state, 1, &fast), 10);
+            assert_eq!(validate_plan(&state, 2, &fast), 11);
+            assert_eq!(validate_plan(&state[1..], 0, &fast), 4);
+        });
+    }
+
+    #[test]
+    fn burst_outputs_what_is_left_the_cap_and_what_is_banked() {
+        with_fresh_instance(|| {
+            let burst = |state: &[u8], player, plan: &[u8]| {
+                let (state_ptr, plan_ptr) = (state.as_ptr(), plan.as_ptr());
+                // SAFETY: both slices are readable.
+                unsafe { sim_burst(state_ptr, state.len(), player, plan_ptr, plan.len()) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let state = state_with_banked(2, 2);
+            let walk = [1, 0, 0, 0, 0, 0, 0];
+            let plan =
+                |frames: &[[u8; 7]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
+            for (player, frames, expected) in [
+                (0, &[][..], [2u32, 900, 60]),
+                (0, &[walk, [0; 7]], [1, 900, 59]),
+                (0, &[walk; 3], [0, 600, 57]),
+                (1, &[walk], [0, 600, 59]),
+            ] {
+                assert_eq!(burst(&state, player, &plan(frames)), 0);
+                assert_eq!(output(), expected.map(u32::to_le_bytes).concat());
+            }
+            assert_eq!(burst(&state, 0, &[1, 0, 0]), 5);
+            assert_eq!(burst(&state, 2, &plan(&[])), 11);
+            assert_eq!(burst(&state[1..], 0, &plan(&[])), 4);
         });
     }
 }

@@ -24,6 +24,8 @@ pub struct Config {
     pub tick_rate: u32,
     pub turn_rate_deg_per_s: f32,
     pub move_speed: f32,
+    /// What `move_speed` and the turn rate are multiplied by in a burst frame.
+    pub burst_factor: f32,
     pub jump_velocity: f32,
     pub gravity: f32,
     pub arena_scale: f32,
@@ -85,6 +87,9 @@ pub struct Config {
     /// Derived: longest view delta allowed in one tick, in centidegrees.
     #[serde(skip)]
     pub turn_cap: i64,
+    /// Derived: the same in a burst frame.
+    #[serde(skip)]
+    pub burst_turn_cap: i64,
 }
 
 impl Config {
@@ -125,6 +130,8 @@ impl Config {
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
             || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
             || !TICK_RATES.contains(&config.tick_rate)
+            || !(config.move_speed * config.burst_factor).is_finite()
+            || config.burst_factor < 1.0
             || config.player_radius <= SKIN
             // Shrinking takes `SKIN` off the radius and off both ends, so the
             // capsule's segment is as long as that of the full-size player.
@@ -155,9 +162,26 @@ impl Config {
         }
         config.ticks_per_slice = ticks as u16;
         config.dt = 1.0 / config.tick_rate as f32;
-        config.turn_cap =
-            (f64::from(config.turn_rate_deg_per_s) * 100.0 / tick_rate).floor() as i64;
+        let turn_rate = f64::from(config.turn_rate_deg_per_s) * 100.0;
+        let burst_turn_rate = turn_rate * f64::from(config.burst_factor);
+        config.turn_cap = (turn_rate / tick_rate).floor() as i64;
+        config.burst_turn_cap = (burst_turn_rate / tick_rate).floor() as i64;
         Ok(config)
+    }
+
+    /// Longest view delta of the next frame of a player with `banked` ticks left.
+    pub fn next_turn_cap(&self, banked: u16) -> i64 {
+        if banked > 0 {
+            self.burst_turn_cap
+        } else {
+            self.turn_cap
+        }
+    }
+
+    /// Metres that a player walks in one tick.
+    pub fn stride(&self, is_burst: bool) -> f32 {
+        let factor = if is_burst { self.burst_factor } else { 1.0 };
+        self.move_speed * factor * self.dt
     }
 
     /// Angle from the centre of the view to its edge, in radians.
@@ -208,6 +232,27 @@ mod tests {
         assert_eq!(config.ticks_per_slice, 60);
         assert_eq!(config.dt, 1.0 / 60.0);
         assert_eq!(config.turn_cap, 600);
+        assert_eq!(config.burst_turn_cap, 900);
+    }
+
+    #[test]
+    fn a_burst_is_never_slower_and_stays_finite() {
+        let config = parse_with("burst_factor", json!(1.0)).unwrap();
+        assert_eq!(config.burst_turn_cap, config.turn_cap);
+        assert_eq!(config.stride(true), config.stride(false));
+        for factor in [0.99, 0.0, -1.5, 3e38, 1e39] {
+            assert_eq!(
+                parse_with("burst_factor", json!(factor)),
+                Err(SimError::BadConfig),
+                "{factor}"
+            );
+        }
+        // A third of 166.67 centidegrees more, rounded down on its own.
+        let mut slow: Value = serde_json::from_slice(CONFIG).unwrap();
+        slow["turn_rate_deg_per_s"] = json!(100.0);
+        slow["burst_factor"] = json!(1.33);
+        let config = Config::parse(slow.to_string().as_bytes()).unwrap();
+        assert_eq!((config.turn_cap, config.burst_turn_cap), (166, 221));
     }
 
     #[test]
