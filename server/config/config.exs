@@ -17,7 +17,8 @@ config :esbuild,
     env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
   ]
 
-# Rooms, see SPEC.md section 8. Seconds are wall-clock time.
+# Rooms, see SPEC.md section 8. None of these reach the simulation core. Seconds are
+# wall-clock time.
 config :fps_game, FpsGame.Rooms,
   # Upper bound on the planning phase
   planning_seconds: 10,
@@ -33,6 +34,8 @@ config :fps_game, FpsGame.Rooms,
   map: "office01"
 
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
+# Tests of the core have values of their own in priv/sim_fixtures/config.json, which needs
+# the same keys.
 config :fps_game, FpsGame.Sim,
   constants: [
     action_seconds: 1.0,

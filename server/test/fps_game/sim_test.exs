@@ -243,7 +243,7 @@ defmodule FpsGame.SimTest do
     test "a watching player shoots the enemy in its zone", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 3, 1)
 
-      # Player 2 stands 14 m in front of player 0 and dies of the fourth hit.
+      # Player 2 stands 14 m in front of player 0 and dies of the fifth hit.
       plans = [plan([], zone(1.0)), plan([]), plan([])]
       assert {:ok, resolved} = Sim.resolve(sim, state, plans)
       full_health = %{frags: 0, health: 100, alive: true}

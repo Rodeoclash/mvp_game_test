@@ -21,13 +21,27 @@ just test-all    # every test suite
 2. Enter a name, then send the link of the page to the others.
 3. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
-Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and you fire at every player who is inside it during the slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. Or throw a grenade instead. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
 
 - Nobody can join while a match is running.
 - If you reload the page or lose the connection, open the link again in the same browser to get your place back. Until then your character stands still.
 - If your tab is in the background, the match goes on without you, with the plan you had made. When you come back, you are in the slice that everyone else is in.
-- A browser is one player: a second tab with the same room takes over from the first. To try a room alone, use a private window or another browser for the second player.
+- A browser is one player: a second tab with the same room takes over from the first. To be two players on one computer, use a private window or another browser for the second.
 - A room closes 5 minutes after the last player has left.
+
+### Bots and playing alone
+
+Anyone in the lobby can add bots: choose a style and press "Add bot". "Remove" next to a bot takes it out again. Bots count towards the 2 to 6 players and are always ready, so you can play a match alone against one to five of them. A match needs at least one person.
+
+| Style | How it plays |
+| --- | --- |
+| Camper | Stands still and watches a large zone |
+| Rusher | Runs at you with a small zone |
+| Strafer | Walks sideways while it faces you |
+| Peeker | Walks for a moment, then stands and shoots |
+| Sieger | Throws grenades over walls at players it cannot see, and otherwise plays like a peeker |
+
+Out of sight of everyone, all but the camper come looking for the nearest player. Every bot runs from a grenade. Bots know where everyone is.
 
 ### On the local network
 
@@ -49,9 +63,10 @@ The page is served without encryption, so only do this on a network that you tru
 | F (hold) | Wait |
 | Left click | Place the zone on the point under the crosshair, or move it there |
 | Mouse wheel | Resize the zone; a larger one leaves less time to move |
-| Right click | Remove the zone |
-| E | Use the last slice's zone again, if its anchor is in view |
-| R | Rewind to the start of the slice and clear the plan, zone included |
+| Right click | Remove the zone or the throw |
+| G | Throw a grenade instead of placing a zone; press it again to cancel the throw |
+| E | Use the last slice's zone again, if its anchor is in view and there is time left for its size |
+| R | Rewind to the start of the slice and clear the plan, with its zone or throw |
 | Enter | Ready; press it again to change the plan while there is time. In the sandbox: play the slice |
 | V | Watch the last slice again |
 | Tab (hold) | Scoreboard, in a match only |
@@ -59,13 +74,23 @@ The page is served without encryption, so only do this on a network that you tru
 
 Time in the slice passes only while you give input or while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
-The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players and bullets are frozen, and an arrow on a player shows where it was heading and how fast.
+The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
+
+A grenade leaves your hand as the slice begins, from where you stand then, however far you have walked in your plan. The game shows its whole path. It goes off half a second into the next slice, and hurts everyone near it who is not behind something, you included. A throw takes more than half of the time you have to move. The next grenade comes four seconds of game time after the blast.
 
 ## Sandbox
 
 Open `http://localhost:4000/sandbox` to plan slices alone, without a clock, and watch them play against scripted dummies. Everything runs in your browser.
 
-The tuning panel edits every constant for your browser only and restarts from the first slice. To keep good values, press "Copy as JSON" and put them in `server/config/config.exs`. `sim` holds the game constants, `presentation` the display settings, and `dummies` what each dummy does (`still`, `strafe`, `square`, or `jump`), in spawn order.
+The tuning panel edits every constant for your browser only and restarts from the first slice. To keep good values, press "Copy as JSON" and copy them by hand into `server/config/config.exs`, which is written in Elixir (`move_speed: 7.0`, not `"move_speed": 7`):
+
+| In the JSON | In `config.exs` |
+| --- | --- |
+| `sim`, the game constants | `constants` of `FpsGame.Sim`. Keep the decimal point where there is one |
+| `presentation`, the display settings | `FpsGameWeb.Presentation`, except `playback_speed`, which belongs to `FpsGame.Rooms` |
+| `dummies`, what each dummy does (`still`, `strafe`, `square`, or `jump`), in spawn order | `dummies` of `FpsGameWeb.SandboxController` |
+
+The values then count for rooms as well, after a restart of the server. Leave `server/priv/sim_fixtures/config.json` alone: it holds the constants of the tests and is separate from the game's.
 
 ## Deploy
 
@@ -115,6 +140,15 @@ Environment variables:
 Run the Rollback workflow from the Actions tab with the full SHA of an earlier commit on `main` that the CD workflow has built. It puts that commit's image live without a build. The next deploy puts the newest commit live again, so revert the bad one first.
 
 If a new container does not become healthy, Coolify keeps the old one running and the workflow fails. The application still has the new tag then, so roll back before you restart it in Coolify.
+
+### Server upkeep
+
+The live game is https://mvp-fps.richardson.co.nz. It runs on the server `personal` of the Coolify team "Samuel Richardson". What keeps that server up to date is set up on the server and in Coolify, not in this repository:
+
+- Coolify installs security updates every day at 14:00 UTC.
+- A systemd timer, `reboot-if-required.timer`, reboots the server at 03:00 Australia/Melbourne, but only when an update asks for it. A reboot ends all matches, like every restart.
+
+If you rebuild the server, install the timer again.
 
 ### Good to know
 

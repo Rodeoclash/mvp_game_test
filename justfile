@@ -42,7 +42,7 @@ sim-build:
 sim-test: sim-build
     {{ sim }} cargo llvm-cov --locked --fail-under-lines 90
 
-# Rewrite the golden demo hashes
+# Rewrite the golden demos: maps, seeds, plans, and state hashes
 sim-bless:
     docker compose run --rm -e BLESS=1 sim cargo test --locked --test golden
 
