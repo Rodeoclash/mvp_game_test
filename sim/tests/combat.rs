@@ -14,9 +14,19 @@ use fps_sim::state::{Bullet, Player, State};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
 
-/// Every shot goes exactly where it is aimed.
+/// Constants under which every shot goes exactly where it is aimed.
+const EXACT: [(&str, f64); 2] = [
+    ("spread_self_speed_deg", 0.0),
+    ("spread_off_centre_deg", 0.0),
+];
+
 fn exact_sim() -> Sim {
-    sim_with(&[("spread_base_deg", 0.0)])
+    sim_with(&EXACT)
+}
+
+/// Exact shots at players who survive them.
+fn exact_sim_of_the_tough() -> Sim {
+    sim_with(&[EXACT[0], EXACT[1], ("player_health", 1000.0)])
 }
 
 fn events(ticks: &[Tick]) -> impl Iterator<Item = (usize, Event)> {
@@ -227,7 +237,7 @@ fn both_die_when_both_watch_each_other() {
 
 #[test]
 fn moving_target_is_led() {
-    let sim = sim_with(&[("spread_base_deg", 0.0), ("player_health", 1000.0)]);
+    let sim = exact_sim_of_the_tough();
     let mut state = duel();
     state.players[1].health = 1000;
     state.players[1].yaw = NORTH;
@@ -255,7 +265,7 @@ fn moving_target_is_led() {
 
 #[test]
 fn bullets_and_cooldown_carry_over_to_the_next_slice() {
-    let sim = sim_with(&[("spread_base_deg", 0.0), ("player_health", 1000.0)]);
+    let sim = exact_sim_of_the_tough();
     let mut state = duel();
     state.players[1].health = 1000;
     let watching = [idle().watch(AT_TARGET, 1.0), idle()];
@@ -353,13 +363,13 @@ fn same_seed_same_shots() {
     assert_eq!(first, directions(1));
     assert_ne!(first, directions(2));
 
-    // The axis is atan(0.7 / 14) = 2.86 degrees off the centre of the view:
-    // 1 * (1 + 2.86 / 45) = 1.064 degrees of spread, besides the 1e-4 m wobble
-    // of a player standing still.
+    // The target is atan(0.7 / 14) = 2.86 degrees below the centre of the view:
+    // 3 * 2.86 / 45 = 0.191 degrees of spread, besides the 1e-4 m wobble of a
+    // player standing still.
     let aim = [0.0, -0.7 / 14f32.hypot(0.7), -14.0 / 14f32.hypot(0.7)];
     for direction in &first {
         let off = length([0, 1, 2].map(|axis| direction[axis] - aim[axis])).to_degrees();
-        assert!(0.0 < off && off < 1.07, "{off}");
+        assert!(0.0 < off && off < 0.195, "{off}");
     }
     assert!(first.windows(2).all(|pair| pair[0] != pair[1]));
 }
@@ -611,11 +621,10 @@ fn reservation_leaves_the_frames_it_says() {
 
 #[test]
 fn spread_grows_with_the_shooters_own_speed() {
-    // Without the other inputs, running makes 1 + 9 * 7 / 7 = 10 degrees of 1.
+    // Without the other inputs, running makes 9 * 7 / 7 = 9 degrees of none.
     let sim = sim_with(&[
-        ("spread_target_speed_weight", 0.0),
-        ("spread_off_centre_weight", 0.0),
-        ("spread_self_speed_weight", 9.0),
+        ("spread_off_centre_deg", 0.0),
+        ("spread_self_speed_deg", 9.0),
         ("player_health", 1000.0),
     ]);
     let widest = |plan: Plan| {
@@ -627,9 +636,9 @@ fn spread_grows_with_the_shooters_own_speed() {
             .map(|shot| shot.2[0].abs().asin().to_degrees())
             .fold(0.0, f32::max)
     };
-    assert!(widest(idle()) <= 1.0);
+    assert!(widest(idle()) <= 0.01);
     let running = widest(idle().hold(BACK, 20).hold(FORWARD, 20));
-    assert!(1.0 < running && running <= 10.0, "{running}");
+    assert!(1.0 < running && running <= 9.0, "{running}");
 }
 
 #[test]

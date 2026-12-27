@@ -103,14 +103,13 @@ Movement is sacrificed for shooting. The zone radius is paid for with budget:
 
 ### 4.3 Accuracy
 
-Each shot gets an accuracy value computed from:
+A shooter who stands still with the target in the centre of the view hits where they aim: the spread cone has no width. It widens with:
 
-- the target's speed,
 - the shooter's own speed at the moment of firing,
-- the angle between the centre of the shooter's view and the zone axis (watching something out of the corner of your eye is less accurate),
-- optionally, the zone radius (larger is less accurate). This is off to start (`ZONE_RADIUS_ACCURACY_WEIGHT = 0`) and exists to be tried.
+- the angle between the centre of the shooter's view and the target (shooting at something in the corner of your eye is less accurate),
+- optionally, the target's speed and the zone radius (larger is less accurate). Both are off to start (`SPREAD_TARGET_SPEED_DEG = 0`, `SPREAD_ZONE_RADIUS_DEG = 0`) and exist to be tried.
 
-Accuracy sets the width of a spread cone. A seeded random roll picks the shot's deviation inside that cone. All randomness comes from one generator seeded per match on the server.
+A seeded random roll picks the shot's deviation inside that cone. All randomness comes from one generator seeded per match on the server. The spread constants describe the one weapon there is; other weapons would bring their own.
 
 ## 5. Bullets and damage
 
@@ -156,9 +155,11 @@ Every value below lives in one config file, is passed into the simulation at mat
 | `ZONE_MODE` | `world_anchored` | Zone variant (section 4.1) |
 | `ZONE_MIN_RADIUS`, `ZONE_MAX_RADIUS` | 0.5 m, 4 m | Zone size range at the anchor |
 | `ZONE_MAX_RESERVE_FRACTION` | 0.8 | Share of the slice the largest zone reserves |
-| `ZONE_RADIUS_ACCURACY_WEIGHT` | 0 | How much a larger zone reduces accuracy |
-| `SPREAD_BASE_DEG` | 1 | Spread with everything in the shooter's favour |
-| `SPREAD_TARGET_SPEED_WEIGHT`, `SPREAD_SELF_SPEED_WEIGHT`, `SPREAD_OFF_CENTRE_WEIGHT` | 1 each, to be tuned | Accuracy inputs (formula in section 13) |
+| `SPREAD_BASE_DEG` | 0 | Spread when standing still with the target in the centre of the view |
+| `SPREAD_SELF_SPEED_DEG` | 3 | Spread added for a shooter running at `MOVE_SPEED` |
+| `SPREAD_OFF_CENTRE_DEG` | 3 | Spread added for a target at the edge of the view |
+| `SPREAD_TARGET_SPEED_DEG` | 0 | Spread added for a target running at `MOVE_SPEED` |
+| `SPREAD_ZONE_RADIUS_DEG` | 0 | Spread added for the largest zone |
 | `FIRE_INTERVAL_TICKS` | 6 | Ticks between shots (10 shots per second) |
 | `BULLET_SPEED` | 60 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 25 | Damage per hit |
@@ -282,7 +283,7 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Geometry within 1 cm in front of the anchor does not hide it, because anchors sit on surfaces. Other players never hide an anchor or a target.
 - The zone's cone has its tip at the eye and passes through the circle around the anchor. It ends one radius past the anchor. An enemy is inside when the centre of its body is, and in line of sight when nothing but air lies between the eye and that centre.
 - Of several enemies in the zone, the nearest is shot at. Among equally near ones, it is the one with the lowest player index.
-- Half-angle of the spread cone: `SPREAD_BASE_DEG * (1 + SPREAD_TARGET_SPEED_WEIGHT * target speed / MOVE_SPEED + SPREAD_SELF_SPEED_WEIGHT * own speed / MOVE_SPEED + SPREAD_OFF_CENTRE_WEIGHT * angle between view and zone axis / (FOV_DEG / 2) + ZONE_RADIUS_ACCURACY_WEIGHT * (r - min) / (max - min))`, at most 180 degrees. Speeds include falling and jumping. Shots are spread evenly over the cone's disc.
+- Half-angle of the spread cone, in degrees: `SPREAD_BASE_DEG + SPREAD_SELF_SPEED_DEG * own speed / MOVE_SPEED + SPREAD_OFF_CENTRE_DEG * angle between the centre of the view and the centre of the target's body / (FOV_DEG / 2) + SPREAD_TARGET_SPEED_DEG * target speed / MOVE_SPEED + SPREAD_ZONE_RADIUS_DEG * (r - min) / (max - min)`, at most 180. Speeds include falling and jumping. Shots are spread evenly over the cone's disc.
 - Lead is a single step: the target's velocity times the bullet's flight time to where the target is now.
 - Within a tick, first all living players move, then zones are checked and shots fired, then the bullets already in flight move, then their hits take effect. A bullet moves for the first time in the tick after its shot. Player order within a tick only decides which shot gets which random numbers.
 - Bullets start at the eye, never hit the player who fired them, and hit the configured player size, without the skin. When a wall and a player are equally far, the wall stops the bullet.

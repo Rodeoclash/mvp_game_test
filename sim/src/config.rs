@@ -36,12 +36,17 @@ pub struct Config {
     pub zone_max_radius: f32,
     /// Share of the slice that the largest zone reserves.
     pub zone_max_reserve_fraction: f32,
-    pub zone_radius_accuracy_weight: f32,
     /// Half-angle of the spread cone with everything in the shooter's favour.
+    /// The four below add to it, in degrees.
     pub spread_base_deg: f32,
-    pub spread_target_speed_weight: f32,
-    pub spread_self_speed_weight: f32,
-    pub spread_off_centre_weight: f32,
+    /// For a target that moves at `move_speed`.
+    pub spread_target_speed_deg: f32,
+    /// For a shooter who moves at `move_speed`.
+    pub spread_self_speed_deg: f32,
+    /// For a target at the edge of the view.
+    pub spread_off_centre_deg: f32,
+    /// For the largest zone.
+    pub spread_zone_radius_deg: f32,
     pub fire_interval_ticks: u16,
     pub bullet_speed: f32,
     pub bullet_damage: u32,
@@ -80,11 +85,11 @@ impl Config {
         ];
         let not_negative = [
             config.zone_max_reserve_fraction,
-            config.zone_radius_accuracy_weight,
             config.spread_base_deg,
-            config.spread_target_speed_weight,
-            config.spread_self_speed_weight,
-            config.spread_off_centre_weight,
+            config.spread_target_speed_deg,
+            config.spread_self_speed_deg,
+            config.spread_off_centre_deg,
+            config.spread_zone_radius_deg,
         ];
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
             || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
@@ -233,11 +238,11 @@ mod tests {
     fn weights_may_be_zero_but_not_negative() {
         for key in [
             "zone_max_reserve_fraction",
-            "zone_radius_accuracy_weight",
             "spread_base_deg",
-            "spread_target_speed_weight",
-            "spread_self_speed_weight",
-            "spread_off_centre_weight",
+            "spread_target_speed_deg",
+            "spread_self_speed_deg",
+            "spread_off_centre_deg",
+            "spread_zone_radius_deg",
         ] {
             assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
             for value in [-0.1, 1e39] {

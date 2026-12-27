@@ -53,11 +53,17 @@ config :fps_game, FpsGame.Sim,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
     zone_max_reserve_fraction: 0.8,
-    zone_radius_accuracy_weight: 0.0,
-    spread_base_deg: 1.0,
-    spread_target_speed_weight: 1.0,
-    spread_self_speed_weight: 1.0,
-    spread_off_centre_weight: 1.0,
+    # Half-angle of the spread cone when the shooter stands still with the
+    # target in the centre of the view. The four below add to it.
+    spread_base_deg: 0.0,
+    # Added for a target that runs at move_speed
+    spread_target_speed_deg: 0.0,
+    # Added for a shooter who runs at move_speed
+    spread_self_speed_deg: 3.0,
+    # Added for a target at the edge of the view
+    spread_off_centre_deg: 3.0,
+    # Added for the largest zone
+    spread_zone_radius_deg: 0.0,
     fire_interval_ticks: 6,
     bullet_speed: 60.0,
     bullet_damage: 25,

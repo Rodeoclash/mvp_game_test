@@ -49,15 +49,18 @@ fn find_target(
     nearest
 }
 
-/// Half-angle of the spread cone, in radians. Speeds are lengths of the whole
-/// velocity, falling included.
-fn spread(config: &Config, cone: &Cone, target_speed: f32, own_speed: f32) -> f32 {
-    let factor = 1.0
-        + config.spread_target_speed_weight * target_speed / config.move_speed
-        + config.spread_self_speed_weight * own_speed / config.move_speed
-        + config.spread_off_centre_weight * cone.off_centre / config.half_fov()
-        + config.zone_radius_accuracy_weight * config.zone_size(cone.radius) as f32;
-    (config.spread_base_deg * factor).min(180.0) * (PI / 180.0)
+/// Half-angle of the spread cone for a shot at the body centred on `target`,
+/// in radians. Speeds are lengths of the whole velocity, falling included.
+fn spread(config: &Config, cone: &Cone, target: Vector, target_speed: f32, own_speed: f32) -> f32 {
+    let offset = target - cone.eye;
+    // Unlike the arc cosine, this is precise for small angles.
+    let off_centre = libm::atan2f(cone.view.cross(offset).length(), cone.view.dot(offset));
+    let degrees = config.spread_base_deg
+        + config.spread_target_speed_deg * target_speed / config.move_speed
+        + config.spread_self_speed_deg * own_speed / config.move_speed
+        + config.spread_off_centre_deg * off_centre / config.half_fov()
+        + config.spread_zone_radius_deg * config.zone_size(cone.radius) as f32;
+    degrees.min(180.0) * (PI / 180.0)
 }
 
 /// Turns the unit vector `direction` by a random angle of at most `half_angle`,
@@ -99,6 +102,7 @@ pub fn shoot(
     let half_angle = spread(
         config,
         cone,
+        center,
         velocity.length(),
         velocities[shooter].length(),
     );
@@ -262,13 +266,14 @@ mod tests {
     use super::*;
     use crate::fixtures::{CONFIG, config_with};
 
+    /// Looks along x, at an anchor 22.5 degrees to the side: half of the half
+    /// field of view of 45 degrees.
     const CONE: Cone = Cone {
         eye: Vector::ZERO,
-        axis: Vector::X,
+        axis: Vector::new(0.923_879_5, 0.0, 0.382_683_43),
         length: 10.0,
         radius: 2.25,
-        // Half of the half field of view of 45 degrees.
-        off_centre: PI / 8.0,
+        view: Vector::X,
     };
 
     #[track_caller]
@@ -277,23 +282,35 @@ mod tests {
     }
 
     #[test]
-    fn spread_adds_up_its_weighted_inputs() {
+    fn spread_adds_up_its_inputs() {
+        let ahead = Vector::X * 20.0;
+        let aside = CONE.axis * 20.0;
+        let degrees = |config: &Config, target, target_speed, own_speed| {
+            spread(config, &CONE, target, target_speed, own_speed) * 180.0 / PI
+        };
         let config = Config::parse(CONFIG).unwrap();
-        let degrees =
-            |config: &Config, target, own| spread(config, &CONE, target, own) * 180.0 / PI;
-        // 1 degree * (1 + 1 * 3.5 / 7 + 1 * 7 / 7 + 1 * 0.5)
-        assert_near(degrees(&config, 3.5, 7.0), 3.0);
-        assert_near(degrees(&config, 0.0, 0.0), 1.5);
+        // Standing still with the target in the centre of the view.
+        assert_near(degrees(&config, ahead, 0.0, 0.0), 0.0);
+        assert_near(degrees(&config, ahead, 7.0, 0.0), 0.0);
+        // 3 degrees * 3.5 / 7 for the own speed, 3 degrees * 0.5 for the target
+        // off the centre, wherever the zone's anchor is.
+        assert_near(degrees(&config, ahead, 0.0, 3.5), 1.5);
+        assert_near(degrees(&config, aside, 0.0, 0.0), 1.5);
+        assert_near(degrees(&config, aside, 0.0, 7.0), 4.5);
+
+        let with = |key, value: f32| Config::parse(&config_with(key, value.into())).unwrap();
+        assert_near(degrees(&with("spread_base_deg", 0.5), ahead, 0.0, 0.0), 0.5);
+        let by_target = with("spread_target_speed_deg", 4.0);
+        assert_near(degrees(&by_target, ahead, 3.5, 0.0), 2.0);
         // 2.25 is half-way between the smallest and the largest radius.
-        let by_radius = config_with("zone_radius_accuracy_weight", 4.0.into());
-        let by_radius = Config::parse(&by_radius).unwrap();
-        assert_near(degrees(&by_radius, 0.0, 0.0), 3.5);
+        let by_radius = with("spread_zone_radius_deg", 4.0);
+        assert_near(degrees(&by_radius, ahead, 0.0, 0.0), 2.0);
     }
 
     #[test]
     fn spread_never_exceeds_a_half_turn() {
-        let config = Config::parse(&config_with("spread_base_deg", 170.0.into())).unwrap();
-        assert_near(spread(&config, &CONE, 7.0, 7.0), PI);
+        let config = Config::parse(&config_with("spread_self_speed_deg", 500.0.into())).unwrap();
+        assert_near(spread(&config, &CONE, Vector::X, 0.0, 7.0), PI);
     }
 
     #[test]
