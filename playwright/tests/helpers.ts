@@ -4,7 +4,10 @@ import { expect, type Page } from "@playwright/test";
 export const PHASE_TIMEOUT_MS = 30_000;
 
 /** Ticks in a slice with the game's constants. */
-export const SLICE_TICKS = 120;
+export const SLICE_TICKS = 60;
+
+/** Ticks from a throw to its blast, which is what an arc shows. */
+export const FUSE_TICKS = 90;
 
 // Firefox reports it as an error when a page with a WebSocket is left.
 const LEFT_THE_PAGE = /was interrupted while the page was loading/;

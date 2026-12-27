@@ -25,6 +25,7 @@ import {
   tickKind,
 } from "./planning";
 import {
+  acquiringTicks,
   type Bodies,
   bodiesAt,
   easeAims,
@@ -109,6 +110,8 @@ interface Slice {
 interface PlayedSlice extends Slice {
   /** The poses of the user in `snapshots`. Those in `path` look as planned. */
   views: readonly Pose[];
+  /** For each tick, whether the user aims at a target without having fired. */
+  acquiring: readonly boolean[];
   snapshots: readonly Snapshot[];
   ticks: readonly Tick[];
 }
@@ -123,6 +126,8 @@ interface SliceStart {
 /** A zone to draw. `live` is what the simulation says about it. */
 export interface ShownZone extends Zone {
   live: boolean;
+  /** Whether it has a target that the user has not fired at yet. */
+  isAcquiring: boolean;
 }
 
 /**
@@ -205,7 +210,8 @@ export class Session {
     this.#played = {
       ...this.#planned,
       path: [start, ...traced].map(poseOf),
-      views: [start, ...ticks].map(poseOf),
+      views: snapshots.map(poseOf),
+      acquiring: acquiringTicks(traced, this.player),
       snapshots,
       ticks,
     };
@@ -347,10 +353,12 @@ export class Session {
     const { zone } = this.slice;
     if (!zone) return null;
     const watched = this.#watched;
-    const live = watched
-      ? watched.ticks[Math.floor(this.#clock)].players[this.player].zoneLive
-      : this.#isPlannedZoneLive;
-    return { ...zone, live };
+    if (!watched) {
+      return { ...zone, live: this.#isPlannedZoneLive, isAcquiring: false };
+    }
+    const tick = Math.floor(this.#clock);
+    const live = watched.ticks[tick].players[this.player].zoneLive;
+    return { ...zone, live, isAcquiring: watched.acquiring[tick] };
   }
 
   /**

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  acquiringTicks,
   bodiesAt,
   easeAims,
   eventsUntil,
@@ -250,9 +251,10 @@ describe("easeAims", () => {
     return eased.map(({ players }) => players[0].pose.yaw);
   }
 
-  test("turns evenly onto a target before the first shot, and back", () => {
-    expect(views(1000, { 8: 1400, 9: 1400 })).toEqual([
-      ...Array(5).fill(1000),
+  test("turns evenly onto a target, and back", () => {
+    const aims = Object.fromEntries([8, 9, 10, 11, 12].map((t) => [t, 1400]));
+    expect(views(1000, aims)).toEqual([
+      ...Array(8).fill(1000),
       1100,
       1200,
       1300,
@@ -261,7 +263,7 @@ describe("easeAims", () => {
       1300,
       1200,
       1100,
-      ...Array(7).fill(1000),
+      ...Array(4).fill(1000),
     ]);
   });
 
@@ -285,4 +287,37 @@ describe("easeAims", () => {
       last = yaw;
     }
   });
+});
+
+test("a target is being acquired until the first shot at it", () => {
+  const shot = (owner: number): TraceEvent => ({
+    kind: "shot",
+    bullet: 1,
+    owner,
+    point: at(0),
+    direction: at(1),
+  });
+  const aiming = (yaw: number, events: TraceEvent[] = []): Tick => {
+    const base = tick([], events);
+    const player = { ...base.players[0], aim: { yaw, pitch: 0 } };
+    return { ...base, players: [player] };
+  };
+  const ticks = [
+    aiming(0),
+    aiming(300),
+    aiming(300, [shot(1)]),
+    aiming(300, [shot(0)]),
+    aiming(300),
+    aiming(0),
+    aiming(400),
+  ];
+  expect(acquiringTicks(ticks, 0)).toEqual([
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+  ]);
 });

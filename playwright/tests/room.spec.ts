@@ -4,6 +4,7 @@ import {
   between,
   drawnArc,
   expectNoOverlaps,
+  FUSE_TICKS,
   holdUntil,
   look,
   PHASE,
@@ -171,10 +172,10 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [, bob, cid] = pages;
   await faceEachOther(bob, cid);
-  // Each walks 16.8 m in what is left of the first slice, which would leave 0.4 m
-  // between their centres. The next one is spent pushing. Nobody ever stands
-  // still, so there is no burst.
-  for (let slice = 0; slice < 2; slice++) {
+  // Each walks 6.3 m in what is left of the first slice and 10.5 m in the next,
+  // which would leave 0.4 m between their centres. The last slice is spent
+  // pushing. Nobody ever stands still, so there is no burst.
+  for (let slice = 0; slice < 3; slice++) {
     await Promise.all([bob, cid].map((page) => walk(page, SLICE_TICKS)));
     await playSlice(pages, slice);
   }
@@ -193,16 +194,16 @@ test("others see who moves in a burst", async ({ matchOf }, testInfo) => {
   await faceEachOther(bob, cid);
   await playSlice(pages, 0);
   await playSlice(pages, 1);
-  await expect(bob.getByTestId("burst-left")).toHaveText("2.00");
-  // From x = 17 to -14.5, and Cid is at -17.
+  await expect(bob.getByTestId("burst-left")).toHaveText("1.00");
+  // From x = 17 to 1.25, and Cid is at -17.
   const planned = await walk(bob, SLICE_TICKS);
-  expect(await distanceTo(bob, [-14.5, 0, 13.3])).toBeLessThan(0.05);
+  expect(await distanceTo(bob, [1.25, 0, 13.3])).toBeLessThan(0.05);
 
   const bobsRow = '[data-testid="player"][data-player="1"]';
   const row = cid.locator(bobsRow);
   await expect(row).not.toContainText("burst");
   for (const page of pages.slice(0, -1)) await pressReady(page);
-  // It lasts for the four seconds of the playback.
+  // It lasts for the two seconds of the playback.
   const burst = seeFrame(cid, { [bobsRow]: "burst" });
   await cid.keyboard.press("Enter");
   await burst;
@@ -353,9 +354,6 @@ test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
   // Out of the room by its south door, and through the next one to the gallery.
   await tapFor(bob, "KeyS", 24);
   await tapFor(bob, "KeyD", 36);
-  // Two full turns take the rest of the slice, so that none of it is banked.
-  await look(bob, 720, 0);
-  await expect(bob.getByTestId("ticks-used")).toHaveText(String(SLICE_TICKS));
   await playSlice(pages, 0);
   expect(await distanceTo(bob, [-10.7, 3.5, 10])).toBeLessThan(0.05);
   await tapFor(bob, "KeyD", 8);
@@ -377,11 +375,11 @@ test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
   // She looks east from (-16, -14).
   await armThrow(ann, 0);
   const level = await drawnArc(ann);
-  expect(level.points).toBe(120);
+  expect(level.points).toBe(FUSE_TICKS);
   expect(between(level.end, [-0.4, 0.05, -14])).toBeLessThan(0.3);
   await look(ann, 0, -30);
   const up = await drawnArc(ann);
-  expect(between(up.end, [10.03, 0.05, -14])).toBeLessThan(0.3);
+  expect(between(up.end, [10.92, 0.16, -14])).toBeLessThan(0.3);
   // 12 degrees a tick, and the rest comes with the throw.
   await expect(ann.getByTestId("ticks-used")).toHaveText("2");
 });
@@ -470,7 +468,7 @@ test.describe("when the clocks run out", () => {
     const pages = await matchOf("Ann", "Bob");
     for (const page of pages) {
       await expect(page.getByTestId("room-result")).toBeVisible({
-        // The match takes a minute, and its last slice up to 19 seconds more.
+        // The match takes a minute, and its last slice up to 17 seconds more.
         timeout: 5 * PHASE_TIMEOUT_MS,
       });
       const result = page.getByTestId("room-result");

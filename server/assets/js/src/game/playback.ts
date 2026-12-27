@@ -169,10 +169,9 @@ export function grenadesAt(
 }
 
 /**
- * The same ticks with everyone looking where they aim. A view turns onto a target
- * in the `easeTicks` before the first tick that has it, so that every bullet leaves
- * along the barrel, and turns back in as many after the last. It starts and ends on
- * the planned view, where the slices before and after look.
+ * The same ticks with everyone looking where they aim. A view takes `easeTicks` to
+ * turn onto a target or back, which is less than a zone takes to fire. It ends on
+ * the planned view, from which the next slice starts.
  */
 export function easeAims(ticks: readonly Tick[], easeTicks: number): Tick[] {
   const span = Math.max(1, Math.round(easeTicks));
@@ -204,20 +203,36 @@ function aimTurn({ pose, aim }: TracePlayer): Turn {
 }
 
 function easedTurns(turns: readonly Turn[], span: number): Turn[] {
-  const isTurn = ({ yaw, pitch }: Turn) => yaw !== 0 || pitch !== 0;
-  const wanted = turns.map((_, index) =>
-    index >= turns.length - span
-      ? undefined
-      : turns.slice(index, index + span).find(isTurn),
-  );
+  const wanted = turns.slice(0, -span);
   // The mean of the latest ticks turns a jump into an even turn.
   return turns.map((_, index) => {
     const mean = { yaw: 0, pitch: 0 };
-    for (const turn of wanted.slice(Math.max(0, index - span + 1), index + 1)) {
-      mean.yaw += (turn?.yaw ?? 0) / span;
-      mean.pitch += (turn?.pitch ?? 0) / span;
+    const latest = wanted.slice(Math.max(0, index - span + 1), index + 1);
+    for (const { yaw, pitch } of latest) {
+      mean.yaw += yaw / span;
+      mean.pitch += pitch / span;
     }
     return mean;
+  });
+}
+
+/**
+ * For each tick, whether `player` turns onto a target that it has not fired at
+ * yet. One right in the middle of the view cannot be told from none.
+ */
+export function acquiringTicks(
+  ticks: readonly Tick[],
+  player: number,
+): boolean[] {
+  let hasFired = false;
+  return ticks.map(({ players, events }) => {
+    const { yaw, pitch } = aimTurn(players[player]);
+    const hasTarget = yaw !== 0 || pitch !== 0;
+    hasFired =
+      hasTarget &&
+      (hasFired ||
+        events.some(({ kind, owner }) => kind === "shot" && owner === player));
+    return hasTarget && !hasFired;
   });
 }
 

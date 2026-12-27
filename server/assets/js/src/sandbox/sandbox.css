@@ -9,6 +9,7 @@
   --burst: #25e6ff;
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
+  --zone-aiming: #ffd23f;
 
   position: fixed;
   inset: 0;
@@ -119,6 +120,10 @@
 
 .sandbox-zone[data-zone="live"] {
   color: var(--zone-live);
+}
+
+.sandbox-zone[data-zone="aiming"] {
+  color: var(--zone-aiming);
 }
 
 .sandbox-zone[data-zone="not live"] {

@@ -384,12 +384,12 @@ test("a zoned dummy is shot, dies and respawns", () => {
   session.commit();
   expect(session.bodies[2]?.health).toBe(100);
   expect(session.zone?.live).toBe(true);
-  // 20 ticks in: one hit, and the later bullets still on their way.
-  session.update(40 / TICK_RATE, () => IDLE);
+  // 35 ticks in: 15 to react, one hit, and later bullets still on their way.
+  session.update(70 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
   expect(session.tracers.length).toBeGreaterThan(0);
   expect(session.slice.start.players[0].frags).toBe(0);
-  session.update(60 / TICK_RATE, () => IDLE);
+  session.update(40 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 0, alive: false });
 
   finishPlayback();
@@ -421,14 +421,17 @@ test("in playback the view turns onto the target and back", () => {
     return session.pose;
   };
   expect(viewAt(0)).toEqual(path[0]);
-  // It dies of the fourth shot, and until then the barrel is on it.
+  // The barrel is on it before the first shot, on tick 15.
   const onTarget = viewAt(12);
+  expect(session.zone).toMatchObject({ live: true, isAcquiring: true });
   expect(Math.abs(onTarget.yaw)).toBeLessThan(10);
   expect(onTarget.pitch).toBeCloseTo(DOWN_TO_BODY, -1);
   expect(session.bodies[0]?.pose).toEqual(onTarget);
   // Where the user stands and what was planned is not touched.
   expect(onTarget).toMatchObject({ x: planned.x, z: planned.z });
   expect(session.slice.path[12].yaw).toBe(2000);
+  expect(viewAt(17).yaw).toBeCloseTo(onTarget.yaw);
+  expect(session.zone).toMatchObject({ live: true, isAcquiring: false });
   expect(viewAt(55)).toMatchObject({ yaw: 2000, pitch: DOWN_TO_BODY });
 
   finishPlayback();

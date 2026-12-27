@@ -62,7 +62,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(9);
+  expect(sim.abiVersion()).toBe(10);
 });
 
 test("reports the derived config", () => {
@@ -174,11 +174,15 @@ test("a watching player kills the enemy in its zone", () => {
 
   const shots = ticks.flatMap(events).filter(({ kind }) => kind === "shot");
   expect(shots).toHaveLength(6);
-  expect(ticks[0].events).toMatchObject([
+  // Not before it has been in the zone for 15 ticks, but it is aimed at from the
+  // first one on.
+  expect(ticks.findIndex(({ events }) => events.length > 0)).toBe(15);
+  expect(ticks[0].players[0].aim.pitch).toBeCloseTo(-286, -1);
+  expect(ticks[15].events).toMatchObject([
     { kind: "shot", owner: 0, bullet: 0, point: { x: -16, z: 16 } },
   ]);
-  expect(ticks[0].bullets).toMatchObject([{ id: 0, owner: 0 }]);
-  expect(ticks[1].bullets[0].pos.z).toBeCloseTo(15, 1);
+  expect(ticks[15].bullets).toMatchObject([{ id: 0, owner: 0 }]);
+  expect(ticks[16].bullets[0].pos.z).toBeCloseTo(15, 1);
 
   // 13.6 m to the body at 1 m per tick.
   const hits = ticks.flatMap((tick, index) =>
@@ -187,19 +191,19 @@ test("a watching player kills the enemy in its zone", () => {
       .map(({ victim, killed }) => [index, victim, killed]),
   );
   expect(hits).toEqual([
-    [14, 2, false],
-    [20, 2, false],
-    [26, 2, false],
-    [32, 2, true],
+    [29, 2, false],
+    [35, 2, false],
+    [41, 2, false],
+    [47, 2, true],
   ]);
-  expect(ticks[31].players[2]).toMatchObject({ health: 25, alive: true });
-  expect(ticks[32].players[2]).toMatchObject({ health: 0, alive: false });
+  expect(ticks[46].players[2]).toMatchObject({ health: 25, alive: true });
+  expect(ticks[47].players[2]).toMatchObject({ health: 0, alive: false });
   expect(ticks[59].players[0]).toMatchObject({ health: 100, zoneLive: true });
-  expect(ticks.flatMap(events).at(-1)?.kind).toBe("impact");
 
   const end = decodeState(state);
   expect(end.sliceIndex).toBe(1);
-  expect(end.bullets).toEqual([]);
+  // The last two were fired before it died, and nothing has stopped them yet.
+  expect(end.bullets.map(({ id }) => id)).toEqual([4, 5]);
   expect(end.players.map(({ frags }) => frags)).toEqual([1, 0, 0]);
   const victim = decodeState(start).players[2];
   expect(end.players[2]).toMatchObject({ health: 100, alive: true });
@@ -213,14 +217,14 @@ test("bullets in flight are frozen between slices", () => {
   const plans = [encodePlan([], zone(1)), plan(), plan()];
   const { state, trace } = sim.resolve(sim.initialState(3, 1n), plans);
   const { bullets, players } = decodeState(state);
-  expect(bullets.map(({ id }) => id)).toEqual([8, 9]);
+  expect(bullets.map(({ id }) => id)).toEqual([6, 7]);
   expect(bullets).toMatchObject(decodeTrace(trace)[59].bullets);
   for (const { owner, vel } of bullets) {
     expect(owner).toBe(0);
     expect(Math.hypot(vel.x, vel.y, vel.z)).toBeCloseTo(60, 3);
   }
-  // The last shot was on tick 54, and 5 of the 6 ticks after it have passed.
-  expect(players[0].cooldown).toBe(1);
+  // The last shot was on tick 57, and 2 of the 6 ticks after it have passed.
+  expect(players[0].cooldown).toBe(4);
 });
 
 test("turns and throws take a tick each, and are not idle", () => {

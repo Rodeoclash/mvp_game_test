@@ -8,7 +8,7 @@ const JUMP_FLAG = 1;
 const THROW_FLAG = 2;
 
 const STATE_HEADER_BYTES = 24;
-const STATE_PLAYER_BYTES = 37;
+const STATE_PLAYER_BYTES = 40;
 const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
@@ -205,7 +205,8 @@ export function decodeState(state: Uint8Array): State {
     sliceIndex: view.getUint32(3, true),
     players: Array.from({ length: playerCount }, (_, i) => {
       const offset = STATE_HEADER_BYTES + STATE_PLAYER_BYTES * i;
-      const flags = view.getUint8(offset + 36);
+      // What the player's zone was on in the last tick sits before it.
+      const flags = view.getUint8(offset + 39);
       return {
         // The vertical velocity sits between the position and the view.
         pose: readPose(view, offset, offset + 16, flags),

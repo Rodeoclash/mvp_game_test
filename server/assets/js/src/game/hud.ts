@@ -2,7 +2,7 @@ import type { Vec3 } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { Refusal, Session } from "./session";
+import type { Refusal, Session, ShownZone } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
 
@@ -151,7 +151,7 @@ export class Hud {
   }
 
   #updateZone({ zone }: Session): void {
-    const status = zone ? (zone.live ? "live" : "not live") : "none";
+    const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
     setText(this.#zoneRadius, zone ? `${zone.radius.toFixed(2)} m` : "");
@@ -240,6 +240,12 @@ export class Hud {
       ),
     );
   }
+}
+
+function zoneStatus(zone: ShownZone | null): string {
+  if (!zone) return "none";
+  if (zone.isAcquiring) return "aiming";
+  return zone.live ? "live" : "not live";
 }
 
 export interface GrenadeStatus {

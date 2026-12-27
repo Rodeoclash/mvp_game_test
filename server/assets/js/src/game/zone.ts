@@ -15,6 +15,7 @@ import type { ShownZone } from "./session";
 
 const LIVE_COLOR = 0x35ff7a;
 const DEAD_COLOR = 0xff3b30;
+const ACQUIRING_COLOR = 0xffd23f;
 const OUTLINE_COLOR = 0x0b1016;
 const SIDES = 64;
 // The true tip is at the camera, from where the sides cannot be seen. Drawing
@@ -70,8 +71,9 @@ export class ZoneCone {
   update(eye: Vector3, zone: ShownZone | null): void {
     this.group.visible = zone !== null;
     if (!zone) return;
-    const { anchor, radius, live } = zone;
-    const color = live ? LIVE_COLOR : DEAD_COLOR;
+    const { anchor, radius, live, isAcquiring } = zone;
+    const liveColor = isAcquiring ? ACQUIRING_COLOR : LIVE_COLOR;
+    const color = live ? liveColor : DEAD_COLOR;
     this.#ringMaterial.color.setHex(color);
     this.#surface.color.setHex(color);
     this.#surface.opacity = live ? 0.1 : 0.05;
