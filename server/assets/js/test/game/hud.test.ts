@@ -17,34 +17,33 @@ beforeEach(async () => {
     tickRate: 60,
     playbackSpeed: 0.5,
     zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.5 },
-    powerStep: 10,
+    aimEaseSeconds: 0.12,
     dummies: [],
   });
 });
 
 test("the HUD tells what the grenade is up to", () => {
-  const expectStatus = (state: string, text: string, power: RegExp | null) =>
+  const expectStatus = (state: string, text: string, distance = /^$/) =>
     expect(grenadeStatus(session)).toEqual({
       state,
       text,
-      power: power && expect.stringMatching(power),
+      distance: expect.stringMatching(distance),
     });
   const finish = () => session.update(1000, () => IDLE);
 
-  expectStatus("ready", "ready", null);
+  expectStatus("ready", "ready");
   session.toggleThrow();
-  session.adjust(1);
-  expectStatus("armed", "armed", /^80%, \d+\.\d m$/);
+  expectStatus("armed", "armed", /^\d+\.\d m$/);
   session.place();
-  expectStatus("set", "set", /^80%, \d+\.\d m$/);
+  expectStatus("set", "set", /^\d+\.\d m$/);
   session.commit();
-  expectStatus("set", "thrown", /^80%, \d+\.\d m$/);
+  expectStatus("set", "thrown", /^\d+\.\d m$/);
   finish();
-  expectStatus("waiting", "ready in 2 slices", null);
-  session.commit();
-  finish();
-  expectStatus("waiting", "ready in 1 slice", null);
+  expectStatus("waiting", "ready in 2 slices");
   session.commit();
   finish();
-  expectStatus("ready", "ready", null);
+  expectStatus("waiting", "ready in 1 slice");
+  session.commit();
+  finish();
+  expectStatus("ready", "ready");
 });

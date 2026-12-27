@@ -1,10 +1,14 @@
 import { defineConfig, devices } from "@playwright/test";
+import { PHASE_TIMEOUT_MS } from "./tests/helpers";
 
 export default defineConfig({
   testDir: "./tests",
   fullyParallel: true,
   forbidOnly: true,
   retries: 0,
+  // Everything on the page shows up with the next frame, which can take WebKit many
+  // seconds without a GPU.
+  expect: { timeout: PHASE_TIMEOUT_MS },
   use: {
     baseURL: process.env.BASE_URL ?? "http://localhost:4000",
   },

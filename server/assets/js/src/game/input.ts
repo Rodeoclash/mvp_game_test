@@ -145,7 +145,7 @@ export function listen(
       if (event.deltaY === 0) return;
       if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
       lastWheelStep = event.timeStamp;
-      report(session()?.adjust(event.deltaY < 0 ? 1 : -1));
+      report(session()?.resizeZone(event.deltaY < 0 ? 1 : -1));
     },
     { passive: false },
   );

@@ -1,10 +1,12 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
   bodiesAt,
+  easeAims,
   eventsUntil,
   finalVelocities,
   grenadesAt,
   interpolate,
+  metresFlown,
   poseAt,
   shotAge,
   tracersAt,
@@ -45,6 +47,7 @@ function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
     players: [
       {
         pose: pose(0),
+        aim: { yaw: 0, pitch: 0 },
         health: 100,
         alive: true,
         zoneLive: false,
@@ -76,8 +79,18 @@ test("bullets fly on from tick to tick, by id", () => {
   const snapshots = [tick([]), ...ticks];
   expect(tracersAt(snapshots, ticks, 0.5)).toEqual([]);
   expect(tracersAt(snapshots, ticks, 1.5)).toEqual([
-    { owner: 0, pos: at(1.25), heading: { x: 0.5, y: 0, z: 0 } },
-    { owner: 0, pos: at(5.5), heading: { x: 1, y: 0, z: 0 } },
+    {
+      owner: 0,
+      pos: at(1.25),
+      heading: { x: 0.5, y: 0, z: 0 },
+      flown: Infinity,
+    },
+    {
+      owner: 0,
+      pos: at(5.5),
+      heading: { x: 1, y: 0, z: 0 },
+      flown: Infinity,
+    },
   ]);
 });
 
@@ -198,4 +211,78 @@ test("the age of the latest shot of a player", () => {
   expect(shotAge(eventsUntil(ticks, 1.5), 0)).toBe(0.5);
   expect(shotAge(eventsUntil(ticks, 2.5), 0)).toBe(0.5);
   expect(shotAge(eventsUntil(ticks, 1.5), 1)).toBeNull();
+});
+
+test("a bullet is as far from the muzzle as it has flown", () => {
+  const shot: TraceEvent = {
+    kind: "shot",
+    bullet: 7,
+    owner: 0,
+    point: at(1),
+    direction: at(1),
+  };
+  const ticks = [tick([[7, 1]], [shot]), tick([[7, 5]])];
+  const [tracer] = tracersAt([tick([]), ...ticks], ticks, 1.5);
+  expect(tracer.flown).toBe(2);
+  expect(metresFlown(ticks, 7, at(9))).toBe(8);
+  expect(metresFlown(ticks, 8, at(9))).toBe(Number.POSITIVE_INFINITY);
+});
+
+describe("easeAims", () => {
+  const TICKS = 20;
+  const EASE = 4;
+
+  /** The views, for someone who looks to `yaw` and aims at `aims` by tick. */
+  function views(yaw: number, aims: Record<number, number>): number[] {
+    const ticks = Array.from({ length: TICKS }, (_, index) => {
+      const base = tick([]);
+      const aim = { yaw: aims[index] ?? yaw, pitch: 0 };
+      return {
+        ...base,
+        players: [{ ...base.players[0], pose: pose(index, yaw), aim }],
+      };
+    });
+    const eased = easeAims(ticks, EASE);
+    // Nobody moves for it.
+    expect(eased.map(({ players }) => players[0].pose.x)).toEqual([
+      ...ticks.keys(),
+    ]);
+    return eased.map(({ players }) => players[0].pose.yaw);
+  }
+
+  test("turns evenly onto a target before the first shot, and back", () => {
+    expect(views(1000, { 8: 1400, 9: 1400 })).toEqual([
+      ...Array(5).fill(1000),
+      1100,
+      1200,
+      1300,
+      1400,
+      1400,
+      1300,
+      1200,
+      1100,
+      ...Array(7).fill(1000),
+    ]);
+  });
+
+  test("never jumps, and ends on the planned view", () => {
+    // A target from the first tick to the last, and another in between.
+    const aims = Object.fromEntries(
+      Array.from({ length: TICKS }, (_, index) => [
+        index,
+        index < 10 ? 35_800 : 600,
+      ]),
+    );
+    const seen = views(200, aims);
+    expect(seen[EASE - 1]).toBe(35_800);
+    expect(seen[10 + EASE - 1]).toBe(600);
+    expect(seen[TICKS - 1]).toBe(200);
+    let last = 200;
+    for (const yaw of seen) {
+      // The larger of the two turns, over four ticks, the short way round.
+      const step = ((yaw - last + 54_000) % 36_000) - 18_000;
+      expect(Math.abs(step)).toBeLessThanOrEqual(200);
+      last = yaw;
+    }
+  });
 });

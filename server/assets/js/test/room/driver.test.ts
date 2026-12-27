@@ -96,7 +96,7 @@ async function newDriver(): Promise<RoomDriver> {
       playback_speed: 1,
       mouse_sensitivity_cdeg_per_px: 10,
       zone_resize_step_m: 0.5,
-      grenade_power_step: 10,
+      aim_ease_seconds: 0.12,
     },
     channel,
     onLobbyRefused: (reason) => refusals.push(reason),

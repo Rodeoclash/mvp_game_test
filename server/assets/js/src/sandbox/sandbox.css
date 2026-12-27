@@ -1,5 +1,7 @@
 .sandbox {
   --moving: #35c46a;
+  --turning: #3f8cff;
+  --throwing: #ff5fb8;
   --waiting: #f2b632;
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
@@ -379,6 +381,14 @@ body[data-pointer-locked] .sandbox-hint,
 /* A new kind of segment needs a colour here and an entry in the legend. */
 .sandbox [data-kind="moving"] {
   background: var(--moving);
+}
+
+.sandbox [data-kind="turning"] {
+  background: var(--turning);
+}
+
+.sandbox [data-kind="throwing"] {
+  background: var(--throwing);
 }
 
 .sandbox [data-kind="waiting"] {

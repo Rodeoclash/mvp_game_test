@@ -3,6 +3,9 @@ import { expect, type Page } from "@playwright/test";
 // Software rendering is slow, and time in the sandbox slows down with it.
 export const PHASE_TIMEOUT_MS = 30_000;
 
+/** Ticks in a slice with the game's constants. */
+export const SLICE_TICKS = 120;
+
 // Firefox reports it as an error when a page with a WebSocket is left.
 const LEFT_THE_PAGE = /was interrupted while the page was loading/;
 
@@ -21,6 +24,27 @@ export async function expectPhase(page: Page, phase: string): Promise<void> {
     timeout: PHASE_TIMEOUT_MS,
   });
 }
+
+/**
+ * Waits for a frame in which every element, by its selector, shows its text. Looks
+ * at each frame, where `expect` can miss what is there for a moment only. Has to
+ * begin before whatever leads there.
+ */
+export async function seeFrame(
+  page: Page,
+  shown: Record<string, string>,
+): Promise<void> {
+  await page.waitForFunction(
+    (parts) =>
+      parts.every(([selector, text]) =>
+        document.querySelector(selector)?.textContent?.includes(text),
+      ),
+    Object.entries(shown),
+    { timeout: PHASE_TIMEOUT_MS },
+  );
+}
+
+export const PHASE = '[data-testid="phase"]';
 
 /**
  * Makes the page believe that the canvas, which the mouse is moved to, has the
@@ -105,7 +129,7 @@ export async function tapFor(
 
 /**
  * Turns the wheel until the element `readout` says `text`: up is away from the
- * user, for a larger zone or a stronger throw.
+ * user, for a larger zone.
  */
 export async function wheelTo(
   page: Page,
@@ -125,7 +149,23 @@ export async function wheelTo(
   }).toPass({ intervals: [50], timeout: PHASE_TIMEOUT_MS });
 }
 
-/** Turns the view, in degrees. */
+/** Where the camera looks: degrees to the left of north, and up. */
+export async function viewOf(page: Page): Promise<[number, number]> {
+  const text = await page.getByTestId("view").getAttribute("data-view");
+  const [yaw, pitch] = (text ?? "").split(" ").map(Number);
+  return [yaw, pitch];
+}
+
+/** Degrees between two views, the short way round. */
+export function viewsApart(a: number[], b: number[]): number {
+  const yaw = ((((a[0] - b[0]) % 360) + 540) % 360) - 180;
+  return Math.hypot(yaw, a[1] - b[1]);
+}
+
+/**
+ * Turns the view, in degrees, and waits until it is there. On the spot, that takes
+ * a tick for each full turn cap.
+ */
 export async function look(
   page: Page,
   right: number,
@@ -134,7 +174,17 @@ export async function look(
   const response = await page.request.get("/api/room");
   const { presentation } = await response.json();
   const pixelsPerDegree = 100 / presentation.mouse_sensitivity_cdeg_per_px;
+  await fakeLock(page);
+  await waitForFrames(page, 2);
+  const [yaw, pitch] = await viewOf(page);
+  const target = [yaw - right, pitch - down];
   await moveMouse(page, right * pixelsPerDegree, down * pixelsPerDegree);
+  await expect
+    .poll(async () => viewsApart(await viewOf(page), target), {
+      intervals: [50],
+      timeout: PHASE_TIMEOUT_MS,
+    })
+    .toBeLessThan(0.05);
 }
 
 /** Puts the smallest zone under the crosshair. */

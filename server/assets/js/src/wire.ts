@@ -3,8 +3,9 @@
 
 const PLAN_HEADER_BYTES = 3;
 const ZONE_VALUES = 4;
-const FRAME_BYTES = 8;
+const FRAME_BYTES = 7;
 const JUMP_FLAG = 1;
+const THROW_FLAG = 2;
 
 const STATE_HEADER_BYTES = 24;
 const STATE_PLAYER_BYTES = 37;
@@ -12,7 +13,7 @@ const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
 const TRACE_HEADER_BYTES = 3;
-const TRACE_PLAYER_BYTES = 25;
+const TRACE_PLAYER_BYTES = 33;
 const TRACE_BULLET_BYTES = 17;
 const TRACE_GRENADE_BYTES = 17;
 const EVENT_HEADER_BYTES = 14;
@@ -30,42 +31,33 @@ const IMPACT = 3;
 const BLAST = 4;
 const BLAST_HIT = 5;
 
-/** The highest power of a throw, in percent. */
-export const MAX_POWER = 100;
-
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
 
 /** The furthest up or down that a state can look, in centidegrees. */
 export const MAX_PITCH = 8900;
 
-/**
- * One step of a player's plan. Turns are in centidegrees. It takes a tick, unless
- * it is instant.
- */
+/** What a player does in one tick of a plan. Turns are in centidegrees. */
 export interface Frame {
   forward: number;
   strafe: number;
   jump: boolean;
+  /** Whether it throws a grenade along the view that it leaves. */
+  throws: boolean;
   /** Positive turns left. */
   yaw: number;
   /** Positive looks up. */
   pitch: number;
-  /**
-   * Percent of the highest speed at which it throws a grenade along the view that
-   * it leaves, or 0 for no throw.
-   */
-  power: number;
 }
 
-/** A frame that waits for a tick. */
+/** A frame that only waits. */
 export const IDLE_FRAME: Readonly<Frame> = {
   forward: 0,
   strafe: 0,
   jump: false,
+  throws: false,
   yaw: 0,
   pitch: 0,
-  power: 0,
 };
 
 /** Where a player stands (feet) and looks, in metres and centidegrees. */
@@ -82,7 +74,7 @@ export interface Vec3 {
   z: number;
 }
 
-/** A change of view in centidegrees. Positive is left and up. */
+/** A view or a change of it, in centidegrees. Positive is left and up. */
 export interface Turn {
   yaw: number;
   pitch: number;
@@ -139,7 +131,13 @@ export interface State {
 }
 
 export interface TracePlayer {
+  /** The view of the pose is the one that was planned. */
   pose: Pose;
+  /**
+   * Where the player aims, as a view: at its target, or along the planned view if
+   * there is none.
+   */
+  aim: Turn;
   health: number;
   alive: boolean;
   zoneLive: boolean;
@@ -187,20 +185,13 @@ export function encodePlan(
   for (const frame of frames) {
     view.setInt8(offset, frame.forward);
     view.setInt8(offset + 1, frame.strafe);
-    view.setUint8(offset + 2, frame.jump ? JUMP_FLAG : 0);
-    view.setUint8(offset + 3, frame.power);
-    view.setInt16(offset + 4, frame.yaw, true);
-    view.setInt16(offset + 6, frame.pitch, true);
+    const jump = frame.jump ? JUMP_FLAG : 0;
+    view.setUint8(offset + 2, jump | (frame.throws ? THROW_FLAG : 0));
+    view.setInt16(offset + 3, frame.yaw, true);
+    view.setInt16(offset + 5, frame.pitch, true);
     offset += FRAME_BYTES;
   }
   return bytes;
-}
-
-/** Whether a frame takes no tick, as it only turns or throws. */
-export function isInstant(frame: Frame): boolean {
-  const { forward, strafe, jump, yaw, pitch, power } = frame;
-  const isMove = forward !== 0 || strafe !== 0 || jump;
-  return !isMove && (yaw !== 0 || pitch !== 0 || power !== 0);
 }
 
 export function decodeState(state: Uint8Array): State {
@@ -261,10 +252,14 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
     return count;
   };
   const readPlayer = (): TracePlayer => {
-    const flags = view.getUint8(offset + 24);
+    const flags = view.getUint8(offset + 32);
     const player = {
       pose: readPose(view, offset, offset + 12, flags),
-      health: view.getUint32(offset + 20, true),
+      aim: {
+        yaw: view.getInt32(offset + 20, true),
+        pitch: view.getInt32(offset + 24, true),
+      },
+      health: view.getUint32(offset + 28, true),
       alive: (flags & ALIVE_FLAG) !== 0,
       zoneLive: (flags & ZONE_LIVE_FLAG) !== 0,
       isBurst: (flags & BURST_FLAG) !== 0,

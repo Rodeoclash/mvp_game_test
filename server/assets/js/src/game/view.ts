@@ -29,7 +29,7 @@ import {
 } from "three";
 import type { Pose, Vec3 } from "../wire";
 import { BodyModel, type BodyOptions } from "./bodies";
-import { Effects } from "./effects";
+import { type EffectOptions, Effects } from "./effects";
 import { type GrenadeOptions, Grenades } from "./grenades";
 import { HeldGun } from "./gun";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
@@ -47,7 +47,10 @@ const PATH_LIFT = 0.04;
 const MUZZLE = [0.32, -0.2, -0.9] as const;
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 
-export interface ViewOptions extends BodyOptions, GrenadeOptions {
+export interface ViewOptions
+  extends BodyOptions,
+    EffectOptions,
+    GrenadeOptions {
   arenaScale: number;
   /** Horizontal field of view in degrees. */
   fov: number;
@@ -112,6 +115,7 @@ export class View {
     this.#level = buildLevel(map, options.arenaScale, this.#grid);
     this.#scene.add(this.#level);
     this.#solids = this.#level.children.filter((part) => part instanceof Mesh);
+    this.#effects.load(options);
     this.#grenades.load(options);
     for (const model of this.#bodies.values()) {
       this.#scene.remove(model.group);
@@ -160,15 +164,16 @@ export class View {
     this.#renderer.render(this.#scene, this.#camera);
     this.#renderer.clearDepth();
     this.#renderer.render(this.#handScene, this.#handCamera);
-    this.#describe();
+    this.#describe(session.pose);
   }
 
   /** Says on the canvas what can only be seen there, for tests. */
-  #describe(): void {
+  #describe({ yaw, pitch }: Pose): void {
     const { arc } = this.#grenades;
     const text = ({ x, y, z }: Vec3) =>
       [x, y, z].map((value) => value.toFixed(3)).join(" ");
     const facts = {
+      view: `${(yaw / 100).toFixed(2)} ${(pitch / 100).toFixed(2)}`,
       arcStart: arc ? text(arc.start) : "",
       arcEnd: arc ? text(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),

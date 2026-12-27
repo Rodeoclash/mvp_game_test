@@ -5,6 +5,7 @@ import type {
   Tick,
   TraceEvent,
   TracePlayer,
+  Turn,
   Vec3,
 } from "../wire";
 
@@ -36,6 +37,8 @@ export interface Tracer {
   owner: number;
   pos: Vec3;
   heading: Vec3;
+  /** Metres from the muzzle, or `Infinity` if the shot is too long ago to know. */
+  flown: number;
 }
 
 /** An event with the ticks that have passed since. */
@@ -112,10 +115,27 @@ export function tracersAt(
       events.find((event) => "bullet" in event && event.bullet === id)?.point;
     // One that leaves the level is just gone.
     if (!next) return [];
-    return [
-      { owner, pos: mix(pos, next, tick - index), heading: sub(next, pos) },
-    ];
+    const now = mix(pos, next, tick - index);
+    const flown = metresFlown(ticks.slice(0, index), id, now);
+    return [{ owner, pos: now, heading: sub(next, pos), flown }];
   });
+}
+
+/** Metres from the shot of a bullet among `ticks` to `pos`. */
+export function metresFlown(
+  ticks: readonly Tick[],
+  bullet: number,
+  pos: Vec3,
+): number {
+  // Few bullets fly for long.
+  for (let index = ticks.length - 1; index >= 0; index--) {
+    for (const event of ticks[index].events) {
+      if (event.kind !== "shot" || event.bullet !== bullet) continue;
+      const { x, y, z } = sub(pos, event.point);
+      return Math.hypot(x, y, z);
+    }
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 /** The grenades among `grenades` that are still to go off. */
@@ -146,6 +166,59 @@ export function grenadesAt(
       return [{ owner, pos: mix(pos, next, passed), fuse: fuse - passed }];
     },
   );
+}
+
+/**
+ * The same ticks with everyone looking where they aim. A view turns onto a target
+ * in the `easeTicks` before the first tick that has it, so that every bullet leaves
+ * along the barrel, and turns back in as many after the last. It starts and ends on
+ * the planned view, where the slices before and after look.
+ */
+export function easeAims(ticks: readonly Tick[], easeTicks: number): Tick[] {
+  const span = Math.max(1, Math.round(easeTicks));
+  const playerCount = ticks[0]?.players.length ?? 0;
+  const turns = Array.from({ length: playerCount }, (_, player) =>
+    easedTurns(
+      ticks.map(({ players }) => aimTurn(players[player])),
+      span,
+    ),
+  );
+  return ticks.map((tick, index) => ({
+    ...tick,
+    players: tick.players.map((body, player) => {
+      const { yaw, pitch } = turns[player][index];
+      if (yaw === 0 && pitch === 0) return body;
+      const { pose } = body;
+      const view = { yaw: wrapYaw(pose.yaw + yaw), pitch: pose.pitch + pitch };
+      return { ...body, pose: { ...pose, ...view } };
+    }),
+  }));
+}
+
+/** The turn from the planned view to the aim. */
+function aimTurn({ pose, aim }: TracePlayer): Turn {
+  return {
+    yaw: yawBetween(pose.yaw, aim.yaw),
+    pitch: aim.pitch - pose.pitch,
+  };
+}
+
+function easedTurns(turns: readonly Turn[], span: number): Turn[] {
+  const isTurn = ({ yaw, pitch }: Turn) => yaw !== 0 || pitch !== 0;
+  const wanted = turns.map((_, index) =>
+    index >= turns.length - span
+      ? undefined
+      : turns.slice(index, index + span).find(isTurn),
+  );
+  // The mean of the latest ticks turns a jump into an even turn.
+  return turns.map((_, index) => {
+    const mean = { yaw: 0, pitch: 0 };
+    for (const turn of wanted.slice(Math.max(0, index - span + 1), index + 1)) {
+      mean.yaw += (turn?.yaw ?? 0) / span;
+      mean.pitch += (turn?.pitch ?? 0) / span;
+    }
+    return mean;
+  });
 }
 
 /** Everything that has happened by a fractional tick, oldest first. */

@@ -57,7 +57,7 @@ export class Hud {
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
   readonly #grenade: HTMLElement;
-  readonly #grenadePower: HTMLElement;
+  readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
   readonly #liveGrenades: HTMLElement;
   readonly #notice: HTMLElement;
@@ -94,7 +94,7 @@ export class Hud {
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
     this.#grenade = byTestId(root, "grenade");
-    this.#grenadePower = byTestId(root, "grenade-power");
+    this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
     this.#liveGrenades = byTestId(root, "live-grenades");
     this.#notice = byTestId(root, "zone-notice");
@@ -158,10 +158,10 @@ export class Hud {
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
-    const { state, text, power } = grenadeStatus(session);
+    const { state, text, distance } = grenadeStatus(session);
     this.#grenade.dataset.grenade = state;
     setText(this.#grenadeStatus, text);
-    setText(this.#grenadePower, power ?? "");
+    setText(this.#grenadeDistance, distance);
 
     const { grenades, pose, player } = session;
     const list = this.#liveGrenades;
@@ -246,43 +246,42 @@ export interface GrenadeStatus {
   /** A keyword for the style. */
   state: "armed" | "set" | "ready" | "waiting";
   text: string;
-  /** The power of the throw and how far it gets, if there is one. */
-  power: string | null;
+  /** How far the throw gets, or an empty string without one. */
+  distance: string;
 }
 
 /** What the grenade of the user is up to in the slice on screen. */
 export function grenadeStatus({
   slice,
   phase,
-  armedPower,
+  isArmed,
   armedThrow,
   grenadeWait,
 }: Pick<
   Session,
-  "slice" | "phase" | "armedPower" | "armedThrow" | "grenadeWait"
+  "slice" | "phase" | "isArmed" | "armedThrow" | "grenadeWait"
 >): GrenadeStatus {
-  if (armedPower !== null) {
-    const power = powerText(armedPower, armedThrow?.path);
-    return { state: "armed", text: "armed", power };
+  if (isArmed) {
+    const distance = distanceText(armedThrow?.path);
+    return { state: "armed", text: "armed", distance };
   }
   if (slice.grenade) {
     const text = phase === "planning" ? "set" : "thrown";
-    const power = powerText(slice.grenade.power, slice.grenade.path);
-    return { state: "set", text, power };
+    return { state: "set", text, distance: distanceText(slice.grenade.path) };
   }
-  if (grenadeWait === 0) return { state: "ready", text: "ready", power: null };
+  if (grenadeWait === 0) return { state: "ready", text: "ready", distance: "" };
   const slices = grenadeWait === 1 ? "slice" : "slices";
   const text = `ready in ${grenadeWait} ${slices}`;
-  return { state: "waiting", text, power: null };
+  return { state: "waiting", text, distance: "" };
 }
 
 /** `path` is where the grenade goes, if there still is time to throw it. */
-function powerText(power: number, path: readonly Vec3[] = []): string {
+function distanceText(path: readonly Vec3[] = []): string {
   const [first] = path;
   const last = path.at(-1);
-  if (!first || !last) return `${power}%`;
+  if (!first || !last) return "";
   const metres = Math.hypot(last.x - first.x, last.z - first.z);
-  return `${power}%, ${metres.toFixed(1)} m`;
+  return `${metres.toFixed(1)} m`;
 }
 
 export interface PlayerRowsOptions {

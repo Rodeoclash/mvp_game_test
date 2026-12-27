@@ -57,19 +57,19 @@ defmodule FpsGameWeb.GameComponents do
         <dt>W A S D</dt>
         <dd>Move</dd>
         <dt>Mouse</dt>
-        <dd>Turn, for free while you stand</dd>
+        <dd>Turn, which takes time while you stand</dd>
         <dt>Space</dt>
         <dd>Jump</dd>
         <dt>F (hold)</dt>
         <dd>Wait, which banks time for a burst</dd>
         <dt>Left click</dt>
-        <dd>Place the zone, or make the armed throw</dd>
+        <dd>Place the zone, or throw if one is armed</dd>
         <dt>Wheel</dt>
-        <dd>Size of the zone, or power of the armed throw</dd>
+        <dd>Size of the zone</dd>
         <dt>Right click</dt>
         <dd>Remove the throw, then the zone</dd>
         <dt>G</dt>
-        <dd>Arm a throw, or take it back</dd>
+        <dd>Arm a throw, or take it back. Look up to throw farther</dd>
         <dt>E</dt>
         <dd>Use the last slice's zone again</dd>
         <dt>R</dt>
@@ -115,8 +115,10 @@ defmodule FpsGameWeb.GameComponents do
         </div>
         <div class="sandbox-legend">
           <span><i data-kind="moving"></i>Moving</span>
+          <span><i data-kind="turning"></i>Turning</span>
           <span><i data-kind="waiting"></i>Waiting</span>
           <span><i data-kind="airborne"></i>Airborne</span>
+          <span><i data-kind="throwing"></i>Throw</span>
           <span><i data-kind="unspent"></i>Unspent</span>
           <span><i data-kind="reserved"></i>Zone</span>
           <span><i data-kind="burst"></i>Burst</span>
@@ -129,7 +131,7 @@ defmodule FpsGameWeb.GameComponents do
           <strong data-testid="zone-status"></strong>
         </div>
         <div class="sandbox-grenade" data-testid="grenade">
-          Grenade <span data-testid="grenade-power"></span>
+          Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>
         </div>
         <div class="sandbox-burst">Burst left <strong data-testid="burst-left"></strong> s</div>

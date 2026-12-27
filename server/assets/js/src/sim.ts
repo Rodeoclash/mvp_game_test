@@ -36,7 +36,6 @@ export type BotStyle = (typeof BOT_STYLES)[number];
 const HASH_BYTES = 8;
 const STATE_LEN_BYTES = 4;
 const BOT_PLAN_LEN_BYTES = 4;
-const NO_CAP = 0xffff_ffff;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
 
@@ -63,7 +62,6 @@ interface SimExports {
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
   sim_zone_reserved_ticks(radius: number): number;
-  sim_grenade_reserved_ticks(): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
     statePtr: number,
@@ -98,10 +96,8 @@ interface SimExports {
 export interface Burst {
   /** Banked ticks that the plan has not spent. */
   left: number;
-  /** The largest turn of the next frame if it moves, in centidegrees. */
+  /** The largest turn of the next frame, in centidegrees. */
   turnCap: number;
-  /** The same if it only turns, or `null` for no limit. */
-  standingTurnCap: number | null;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
 }
@@ -109,7 +105,7 @@ export interface Burst {
 /** What a bot does, and what it wants to be told with the next state. */
 export interface BotPlan {
   plan: Uint8Array;
-  /** Opaque. Only an adaptive bot has any. */
+  /** Opaque. */
   memory: Uint8Array;
 }
 
@@ -175,7 +171,7 @@ export class Sim {
   }
 
   /**
-   * Largest turn of a tick with a move outside a burst, in centidegrees. 0 before
+   * Largest turn of a tick outside a burst, in centidegrees. 0 before
    * `init`. `burst` tells that of a certain frame.
    */
   turnCap(): number {
@@ -187,11 +183,6 @@ export class Sim {
   zoneReservedTicks(radius: number): number {
     check(this.#exports.sim_zone_reserved_ticks(radius));
     return dataView(this.#outputView()).getUint32(0, true);
-  }
-
-  /** Ticks that a throw takes from the time of its plan. 0 before `init`. */
-  grenadeReservedTicks(): number {
-    return this.#exports.sim_grenade_reserved_ticks();
   }
 
   /**
@@ -286,12 +277,10 @@ export class Sim {
   burst(state: Uint8Array, player: number, plan: Uint8Array): Burst {
     this.#callWithPlan(this.#exports.sim_burst, state, player, plan);
     const view = dataView(this.#outputView());
-    const standing = view.getUint32(8, true);
     return {
       left: view.getUint32(0, true),
       turnCap: view.getUint32(4, true),
-      standingTurnCap: standing === NO_CAP ? null : standing,
-      banks: view.getUint32(12, true),
+      banks: view.getUint32(8, true),
     };
   }
 
@@ -330,9 +319,8 @@ export class Sim {
 
   /**
    * Advances the player at index `player` by exactly the frames in `plan`,
-   * without ending the slice. The trace has a tick for each that takes one, so
-   * a turn at the end only shows in the state. Everyone else stays as they are and blocks the
-   * way, and nobody fires. Previewing two plans in turn equals previewing their
+   * without ending the slice. Everyone else stays as they are and blocks the way,
+   * and nobody fires. Previewing two plans in turn equals previewing their
    * concatenation, if both name the same zone. Only the length of each plan is
    * limited, not the total. A throw is not made.
    */

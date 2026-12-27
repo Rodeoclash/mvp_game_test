@@ -4,15 +4,16 @@ import {
   between,
   drawnArc,
   expectNoOverlaps,
-  expectPhase,
   holdUntil,
   look,
+  PHASE,
   PHASE_TIMEOUT_MS,
   placeZone,
   position,
+  SLICE_TICKS,
+  seeFrame,
   tapFor,
   waitForFrames,
-  wheelTo,
 } from "./helpers";
 import {
   cover,
@@ -30,14 +31,6 @@ test.describe.configure({ timeout: 120_000 });
 async function distanceTo(page: Page, [x, y, z]: number[]): Promise<number> {
   const [ownX, ownY, ownZ] = await position(page);
   return Math.hypot(ownX - x, ownY - y, ownZ - z);
-}
-
-/** Turns a quarter to the right. */
-async function turnRight(page: Page): Promise<void> {
-  await look(page, 90, 0);
-  // Which takes no time.
-  await waitForFrames(page, 2);
-  await expect(page.getByTestId("ticks-used")).toHaveText("0");
 }
 
 /**
@@ -117,15 +110,18 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
   await expect(ann.getByTestId("player")).toContainText("Bob");
   await expect(bob.getByTestId("player")).toContainText("Ann");
 
-  await turnRight(ann);
+  // Which takes 7 ticks, and the rest comes with the walk.
+  await look(ann, 90, 0);
+  await expect(ann.getByTestId("ticks-used")).toHaveText("7");
   const annPlanned = await walk(ann, 30);
   const bobPlanned = await walk(bob, 20);
   await shoot(ann, "planning");
 
   await pressReady(ann);
   await expect(bob.getByTestId("player")).toContainText("ready");
+  const action = pages.map((page) => seeFrame(page, { [PHASE]: "ACTION" }));
   await bob.keyboard.press("Enter");
-  for (const page of pages) await expectPhase(page, "ACTION");
+  await Promise.all(action);
   await expectPlanning(pages, 1);
   expect(await distanceTo(ann, annPlanned)).toBeLessThan(0.02);
   expect(await distanceTo(bob, bobPlanned)).toBeLessThan(0.02);
@@ -175,11 +171,11 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [, bob, cid] = pages;
   await faceEachOther(bob, cid);
-  // Each walks 6.3 m in what is left of the first slice and 10.5 m in the next,
-  // which would leave 0.4 m between their centres. The last slice is spent
-  // pushing. Nobody ever stands still, so there is no burst.
-  for (let slice = 0; slice < 3; slice++) {
-    await Promise.all([bob, cid].map((page) => walk(page, 60)));
+  // Each walks 16.8 m in what is left of the first slice, which would leave 0.4 m
+  // between their centres. The next one is spent pushing. Nobody ever stands
+  // still, so there is no burst.
+  for (let slice = 0; slice < 2; slice++) {
+    await Promise.all([bob, cid].map((page) => walk(page, SLICE_TICKS)));
     await playSlice(pages, slice);
   }
   const [bobX, , bobZ] = await position(bob);
@@ -197,19 +193,19 @@ test("others see who moves in a burst", async ({ matchOf }, testInfo) => {
   await faceEachOther(bob, cid);
   await playSlice(pages, 0);
   await playSlice(pages, 1);
-  await expect(bob.getByTestId("burst-left")).toHaveText("1.00");
-  // From x = 17 to 1.25, and Cid is at -17.
-  const planned = await walk(bob, 60);
-  expect(await distanceTo(bob, [1.25, 0, 13.3])).toBeLessThan(0.05);
+  await expect(bob.getByTestId("burst-left")).toHaveText("2.00");
+  // From x = 17 to -14.5, and Cid is at -17.
+  const planned = await walk(bob, SLICE_TICKS);
+  expect(await distanceTo(bob, [-14.5, 0, 13.3])).toBeLessThan(0.05);
 
-  const row = cid.locator('[data-testid="player"][data-player="1"]');
+  const bobsRow = '[data-testid="player"][data-player="1"]';
+  const row = cid.locator(bobsRow);
   await expect(row).not.toContainText("burst");
   for (const page of pages.slice(0, -1)) await pressReady(page);
+  // It lasts for the four seconds of the playback.
+  const burst = seeFrame(cid, { [bobsRow]: "burst" });
   await cid.keyboard.press("Enter");
-  // It lasts for the two seconds of the playback.
-  await expect
-    .poll(() => row.textContent(), { intervals: [50] })
-    .toContain("burst");
+  await burst;
   await cid.screenshot({
     path: `test-results/room-burst-${testInfo.project.name}.png`,
   });
@@ -357,6 +353,9 @@ test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
   // Out of the room by its south door, and through the next one to the gallery.
   await tapFor(bob, "KeyS", 24);
   await tapFor(bob, "KeyD", 36);
+  // Two full turns take the rest of the slice, so that none of it is banked.
+  await look(bob, 720, 0);
+  await expect(bob.getByTestId("ticks-used")).toHaveText(String(SLICE_TICKS));
   await playSlice(pages, 0);
   expect(await distanceTo(bob, [-10.7, 3.5, 10])).toBeLessThan(0.05);
   await tapFor(bob, "KeyD", 8);
@@ -367,27 +366,24 @@ test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
 
   // Across the lobby, down to its floor.
   await look(bob, 90, 20);
-  await waitForFrames(bob, 30);
+  await waitForFrames(bob, 5);
   await bob.screenshot({
     path: `test-results/room-campus-gallery-${testInfo.project.name}.png`,
   });
 });
 
-test("the arc of a throw follows the view and the power in a room", async ({
-  matchOf,
-}) => {
+test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
   const [ann] = await matchOf("Ann", "Bob");
   // She looks east from (-16, -14).
   await armThrow(ann, 0);
   const level = await drawnArc(ann);
-  expect(between(level.end, [-8.18, 0.05, -14])).toBeLessThan(0.1);
-  await look(ann, 0, -20);
+  expect(level.points).toBe(120);
+  expect(between(level.end, [-0.4, 0.05, -14])).toBeLessThan(0.3);
+  await look(ann, 0, -30);
   const up = await drawnArc(ann);
-  expect(between(up.end, [-5.3, 0.05, -14])).toBeLessThan(0.1);
-  await wheelTo(ann, "grenade-power", /^80%/, "up");
-  const stronger = await drawnArc(ann);
-  expect(between(stronger.end, [-3.16, 0.05, -14])).toBeLessThan(0.1);
-  await expect(ann.getByTestId("ticks-used")).toHaveText("0");
+  expect(between(up.end, [10.03, 0.05, -14])).toBeLessThan(0.3);
+  // 12 degrees a tick, and the rest comes with the throw.
+  await expect(ann.getByTestId("ticks-used")).toHaveText("2");
 });
 
 test("nothing overlaps in the HUD of a full room", async ({
@@ -431,6 +427,7 @@ test("one player and a bot play a match", async ({ lobbyOf }) => {
 
 test.describe("when the clocks run out", () => {
   test.use({ isQuick: true });
+  test.describe.configure({ timeout: 240_000 });
 
   test("the last draft of a player who is not ready counts", async ({
     matchOf,
@@ -453,6 +450,7 @@ test.describe("when the clocks run out", () => {
     const planned = await walk(ann, 20);
     const uncover = await cover(ann);
     // Goes on without Ann, at the pace of the clock.
+    await expectPlanning([bob], 1);
     await expectPlanning([bob], 2);
     await expect(ann.getByTestId("slice-index")).toHaveText("0");
     await expect(bob.getByTestId("player")).not.toContainText("disconnected");
@@ -472,7 +470,8 @@ test.describe("when the clocks run out", () => {
     const pages = await matchOf("Ann", "Bob");
     for (const page of pages) {
       await expect(page.getByTestId("room-result")).toBeVisible({
-        timeout: 2 * PHASE_TIMEOUT_MS,
+        // The match takes a minute, and its last slice up to 19 seconds more.
+        timeout: 5 * PHASE_TIMEOUT_MS,
       });
       const result = page.getByTestId("room-result");
       await expect(result.getByTestId("result-winners")).toHaveText(

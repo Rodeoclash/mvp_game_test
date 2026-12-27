@@ -11,16 +11,26 @@ import {
 import type { PastEvent, Tracer } from "./playback";
 import { Pool, place } from "./pool";
 
-const TRACER_LENGTH = 1.5;
+// Metres. A fast bullet is drawn as long as what it flies in one tick, or it would
+// only be seen here and there on its way.
+const MIN_TRACER_LENGTH = 1.5;
 // Bullets leave from the eye, where the user would look along them. Those of
 // the user are drawn from beside the camera, and join their true path here.
 const JOIN_DISTANCE = 10;
 const MUZZLE = new Vector3(0.32, -0.2, 0);
+// Metres from the eye to the end of the barrel, see `view.ts`.
+const BARREL = 0.9;
 // Smallest sizes on screen: metres for each metre of distance.
 const MIN_TRACER_WIDTH = 0.005;
 const IMPACT_SIZE = 0.006;
 const FLASH_TICKS = 2;
 const BURST_TICKS = 12;
+
+export interface EffectOptions {
+  /** Metres per second. */
+  bulletSpeed: number;
+  tickRate: number;
+}
 
 /** Bullets in flight, and the marks of shots, hits and impacts. */
 export class Effects {
@@ -53,6 +63,12 @@ export class Effects {
   readonly #tail = new Vector3();
   readonly #heading = new Vector3();
   readonly #offset = new Vector3();
+
+  #tracerLength = MIN_TRACER_LENGTH;
+
+  load({ bulletSpeed, tickRate }: EffectOptions): void {
+    this.#tracerLength = Math.max(MIN_TRACER_LENGTH, bulletSpeed / tickRate);
+  }
 
   /**
    * `player` is the user, whose eye is at the camera. While planning, only the
@@ -94,19 +110,20 @@ export class Effects {
 
   #drawTracer(
     camera: PerspectiveCamera,
-    { pos, heading }: Tracer,
+    { pos, heading, flown }: Tracer,
     fromCamera: boolean,
   ): void {
     this.#heading.set(heading.x, heading.y, heading.z).normalize();
     this.#head.set(pos.x, pos.y, pos.z);
     const distance = this.#head.distanceTo(camera.position);
-    const length = fromCamera
-      ? Math.min(TRACER_LENGTH, distance)
-      : TRACER_LENGTH;
+    // Never reaches back behind the muzzle.
+    const visible = fromCamera ? flown - BARREL : flown;
+    if (visible <= 0) return;
+    const length = Math.min(this.#tracerLength, visible);
     this.#tail.copy(this.#head).addScaledVector(this.#heading, -length);
     if (fromCamera) {
       this.#shift(camera, this.#head, distance);
-      this.#shift(camera, this.#tail, distance - length);
+      this.#shift(camera, this.#tail, this.#tail.distanceTo(camera.position));
     }
     const mesh = this.#tracers.next();
     mesh.position.copy(this.#tail);

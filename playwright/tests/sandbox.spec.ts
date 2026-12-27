@@ -8,12 +8,16 @@ import {
   holdUntil,
   look,
   makeThrow,
-  moveMouse,
+  PHASE,
   PHASE_TIMEOUT_MS,
   placeZone,
   position,
+  SLICE_TICKS,
+  seeFrame,
   tapFor,
   ticksUsed,
+  viewOf,
+  viewsApart,
   waitForFrames,
   watchProblems,
   wheelTo,
@@ -37,17 +41,20 @@ test("no input spends no time", async ({ page }) => {
   await expect(page.locator("canvas")).toBeVisible();
   await waitForFrames(page, 20);
   expect(await ticksUsed(page)).toBe(0);
-  await expect(page.getByTestId("ticks-per-slice")).toHaveText("60");
+  await expect(page.getByTestId("ticks-per-slice")).toHaveText(
+    String(SLICE_TICKS),
+  );
 });
 
-test("holding W walks for the whole slice and R rewinds", async ({ page }) => {
+test("holding D walks for the whole slice and R rewinds", async ({ page }) => {
   const [startX, , startZ] = await position(page);
-  await holdUntil(page, "w", 60);
+  await holdUntil(page, "d", SLICE_TICKS);
   await waitForFrames(page, 5);
-  expect(await ticksUsed(page)).toBe(60);
+  expect(await ticksUsed(page)).toBe(SLICE_TICKS);
+  await expect(page.getByTestId("seconds-used")).toHaveText("2.00");
   const [x, , z] = await position(page);
-  expect(Math.abs(z - startZ + 10.5)).toBeLessThan(0.1);
-  expect(x).toBeCloseTo(startX, 1);
+  expect(Math.abs(x - startX - 21)).toBeLessThan(0.1);
+  expect(z).toBeCloseTo(startZ, 1);
   await expect(page.getByTestId("timeline-segment")).toHaveAttribute(
     "data-kind",
     "moving",
@@ -55,7 +62,7 @@ test("holding W walks for the whole slice and R rewinds", async ({ page }) => {
 
   await page.keyboard.press("r");
   await expect(page.getByTestId("ticks-used")).toHaveText("0");
-  expect((await position(page))[2]).toBeCloseTo(startZ, 1);
+  expect((await position(page))[0]).toBeCloseTo(startX, 1);
 });
 
 test("Enter plays the slice and V plays it again", async ({ page }) => {
@@ -63,9 +70,12 @@ test("Enter plays the slice and V plays it again", async ({ page }) => {
   await waitForFrames(page, 5);
   const planned = await position(page);
 
+  const action = seeFrame(page, {
+    [PHASE]: "ACTION",
+    '[data-testid="slice-index"]': "0",
+  });
   await page.keyboard.press("Enter");
-  await expectPhase(page, "ACTION");
-  await expect(page.getByTestId("slice-index")).toHaveText("0");
+  await action;
   await expectPhase(page, "PLANNING");
   await expect(page.getByTestId("slice-index")).toHaveText("1");
   expect(await ticksUsed(page)).toBe(0);
@@ -77,35 +87,37 @@ test("Enter plays the slice and V plays it again", async ({ page }) => {
   await holdUntil(page, "f", 5);
   await waitForFrames(page, 2);
   const waited = await ticksUsed(page);
+  const replay = seeFrame(page, { [PHASE]: "REPLAY" });
   await page.keyboard.press("v");
-  await expectPhase(page, "REPLAY");
+  await replay;
   await expectPhase(page, "PLANNING");
   expect(await ticksUsed(page)).toBe(waited);
 });
 
-test("looking around while standing takes no time", async ({ page }) => {
-  // In small steps, all the way round and a bit more.
-  for (let i = 0; i < 23; i++) {
-    await look(page, 20, i % 2 === 0 ? 10 : -10);
-    await waitForFrames(page, 1);
-  }
-  await waitForFrames(page, 5);
-  expect(await ticksUsed(page)).toBe(0);
-  await expect(page.getByTestId("seconds-used")).toHaveText("0.00");
-  await expect(page.getByTestId("timeline-segment")).toHaveAttribute(
-    "data-kind",
-    "unspent",
+test("turning on the spot takes time, and the meter shows it", async ({
+  page,
+}) => {
+  const turning = page.locator(
+    '[data-testid="timeline-segment"][data-kind="turning"]',
   );
-  await expect(page.getByTestId("burst-banks")).toHaveText("1.00");
+  // 12 degrees a tick, and what is less than that waits for the next one.
+  await look(page, 90, 0);
+  await expect(page.getByTestId("ticks-used")).toHaveText("7");
+  await expect(turning).toHaveAttribute("data-ticks", "7");
+  // However slowly the hand moves.
+  for (let i = 0; i < 6; i++) await look(page, 1, 0);
+  await expect(page.getByTestId("ticks-used")).toHaveText("8");
+  await expect(turning).toHaveAttribute("data-ticks", "8");
+  await expect(page.getByTestId("seconds-used")).toHaveText("0.13");
+  await expect(page.getByTestId("burst-banks")).toHaveText("1.87");
 
-  // 460 degrees are 100 to the right, which the direction of a walk shows.
+  // The direction of a walk shows where that led.
   const [startX, , startZ] = await position(page);
   await holdUntil(page, "w", 60);
   await waitForFrames(page, 5);
-  expect(await ticksUsed(page)).toBe(60);
   const [x, , z] = await position(page);
   const degrees = (Math.atan2(x - startX, startZ - z) * 180) / Math.PI;
-  expect(Math.abs(degrees - 100)).toBeLessThan(0.3);
+  expect(Math.abs(degrees - 96)).toBeLessThan(0.3);
 });
 
 test("the tuning panel applies, refuses and resets", async ({ page }) => {
@@ -151,22 +163,21 @@ test("the tuning panel applies, refuses and resets", async ({ page }) => {
   await page.keyboard.press("Backquote");
   await expect(field("sim.action_seconds")).toHaveValue("0.5");
   await page.getByTestId("tuning-reset").click();
-  await expect(page.getByTestId("ticks-per-slice")).toHaveText("60");
+  await expect(page.getByTestId("ticks-per-slice")).toHaveText(
+    String(SLICE_TICKS),
+  );
   await page.keyboard.press("Backquote");
   await expect(page.getByTestId("tuning-panel")).toBeHidden();
 });
 
-test("screenshots", async ({ page, request }, testInfo) => {
+test("screenshots", async ({ page }, testInfo) => {
   const shoot = (name: string) =>
     page.screenshot({
       path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
     });
-  const { tuning } = await (await request.get("/api/sandbox")).json();
-  const pixelsPerDegree =
-    100 / tuning.presentation.mouse_sensitivity_cdeg_per_px;
   await holdUntil(page, "w", 15);
   // Turns round to look back along the path.
-  await moveMouse(page, 170 * pixelsPerDegree, 25 * pixelsPerDegree);
+  await look(page, 170, 25);
   await waitForFrames(page, 5);
   await shoot("planning");
   await page.keyboard.press("h");
@@ -217,8 +228,9 @@ test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
   await zoneDummy(page);
 
   for (let slice = 0; slice < 4; slice++) {
+    const action = seeFrame(page, { [PHASE]: "ACTION" });
     await page.keyboard.press("Enter");
-    await expectPhase(page, "ACTION");
+    await action;
     await expect.poll(health).toBeLessThan(fullHealth);
     await expect(page.getByTestId("events")).toContainText("hit dummy 2");
     await expectPhase(page, "PLANNING");
@@ -239,7 +251,7 @@ test("a zone takes its time from the walk", async ({ page }) => {
   );
   const usable = Number(await page.getByTestId("ticks-usable").textContent());
   expect(reserved).toBeGreaterThan(0);
-  expect(usable + reserved).toBe(60);
+  expect(usable + reserved).toBe(SLICE_TICKS);
   await expect(page.getByTestId("timeline-segment").last()).toHaveAttribute(
     "data-kind",
     "reserved",
@@ -286,10 +298,10 @@ test("a zone is removed, used again and turned away from", async ({ page }) => {
 
   // Clears this slice's zone, but not the memory of the last one's.
   const usable = page.getByTestId("ticks-usable");
-  await expect(usable).not.toHaveText("60");
+  await expect(usable).not.toHaveText(String(SLICE_TICKS));
   await page.keyboard.press("r");
   await expect(status).toHaveText("none");
-  await expect(usable).toHaveText("60");
+  await expect(usable).toHaveText(String(SLICE_TICKS));
   await expect(page.getByTestId("ticks-used")).toHaveText("0");
   await page.keyboard.press("e");
   await expect(status).toHaveText("live");
@@ -316,16 +328,7 @@ test("combat screenshots", async ({ page }, testInfo) => {
   await shoot("zone");
 
   await page.keyboard.press("Enter");
-  // The flash lasts for two of every six ticks, at three ticks a second.
-  await expect(page.getByTestId("view")).toHaveAttribute(
-    "data-firing",
-    "true",
-    { timeout: PHASE_TIMEOUT_MS },
-  );
-  await shoot("firing");
-  await expect(page.locator(WATCHED)).toHaveAttribute("data-health", "75", {
-    timeout: PHASE_TIMEOUT_MS,
-  });
+  await expect(page.locator(WATCHED)).not.toHaveAttribute("data-health", "100");
   await expect.poll(bullets).toBeGreaterThan(1);
   await shoot("playback");
 
@@ -338,10 +341,11 @@ test("combat screenshots", async ({ page }, testInfo) => {
   await shoot("frozen");
 });
 
-// With the power that it starts with, a throw from the first spawn this much above
-// the horizon goes off at z = 5.3, which is 3.3 m short of dummy 2.
-const DEGREES_UP_TO_THROW = 20;
-const FIRST_POWER = /^70%/;
+// Rolls on to 3 m behind dummy 2 if thrown from the first spawn.
+const DEGREES_UP_TO_THROW = 0;
+// Before a throw, so that it goes off in the next slice and not at the very end of
+// its own.
+const TICKS_BEFORE_THROW = 10;
 
 test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   await retune(page, { presentation: { playback_speed: 2 } });
@@ -349,9 +353,12 @@ test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   const live = page.getByTestId("live-grenade");
   const events = page.getByTestId("events");
   await expect(status).toHaveText("ready");
+  await tapFor(page, "KeyF", TICKS_BEFORE_THROW);
   await armThrow(page, DEGREES_UP_TO_THROW);
   await makeThrow(page);
-  await expect(page.getByTestId("ticks-used")).toHaveText("0");
+  await expect(page.getByTestId("ticks-used")).toHaveText(
+    String(TICKS_BEFORE_THROW + 1),
+  );
   await expect(page.getByTestId("ticks-reserved")).toHaveText("0");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
@@ -359,7 +366,7 @@ test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   });
   await expectPhase(page, "PLANNING");
   await expect(live).toHaveCount(1);
-  await expect(live).toContainText("Your grenade: 0.5 s");
+  await expect(live).toContainText("Your grenade: 0.2 s");
   await expect(events).not.toContainText("grenade");
 
   await expect(status).toHaveText("ready in 2 slices");
@@ -382,28 +389,37 @@ test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   expect(health).toBeLessThan((await getTuning(page)).sim.player_health);
 });
 
-test("the drawn arc follows the view and the power", async ({ page }) => {
-  const power = page.getByTestId("grenade-power");
+/** Metres across the ground, as the HUD says it. */
+async function throwDistance(page: Page): Promise<number> {
+  const text = await page.getByTestId("grenade-distance").textContent();
+  expect(text).toMatch(/^\d+\.\d m$/);
+  return Number.parseFloat(text ?? "");
+}
+
+test("the drawn arc follows the view, as far as a throw goes", async ({
+  page,
+}, testInfo) => {
+  const distance = page.getByTestId("grenade-distance");
+  // East, where nothing is in the way for 30 m.
+  await look(page, 90, 0);
   expect((await drawnArc(page)).points).toBe(0);
   await armThrow(page, 0);
-  await expect(power).toHaveText(FIRST_POWER);
-  const level = await drawnArc(page);
-  expect(level.points).toBe(90);
-  expect(between(level.end, [-16, 0.05, 8.18])).toBeLessThan(0.1);
-
-  await look(page, 0, -DEGREES_UP_TO_THROW);
-  const up = await drawnArc(page);
-  expect(between(up.end, [-16, 0.05, 5.3])).toBeLessThan(0.1);
-  await wheelTo(page, "grenade-power", /^80%/, "up");
-  const stronger = await drawnArc(page);
-  expect(between(stronger.end, [-16, 0.05, 3.16])).toBeLessThan(0.1);
-  await wheelTo(page, "grenade-power", /^50%/, "down");
-  const weaker = await drawnArc(page);
-  expect(between(weaker.end, [-16, 0.05, 9.21])).toBeLessThan(0.1);
-  await look(page, 30, 0);
-  const aside = await drawnArc(page);
-  expect(between(aside.end, weaker.end)).toBeGreaterThan(1);
-  await expect(page.getByTestId("ticks-used")).toHaveText("0");
+  let last = 0;
+  for (const up of [0, 10, 10, 10]) {
+    await look(page, 0, -up);
+    const { start, end, points } = await drawnArc(page);
+    expect(points).toBe(120);
+    expect(end[2]).toBeCloseTo(16, 0);
+    const metres = end[0] - start[0];
+    // The arc is drawn from the hand, which is less than half a metre away.
+    expect(Math.abs((await throwDistance(page)) - metres)).toBeLessThan(0.5);
+    expect(metres).toBeGreaterThan(last + 2);
+    last = metres;
+  }
+  expect(last).toBeGreaterThan(25);
+  await page.screenshot({
+    path: `test-results/sandbox-arc-far-${testInfo.project.name}.png`,
+  });
   // The throw is still armed, so this takes it back.
   await page.keyboard.press("g");
   await expect(page.getByTestId("grenade-status")).toHaveText("ready");
@@ -420,10 +436,10 @@ test("the drawn arc follows the view and the power", async ({ page }) => {
       await page.keyboard.press("g");
       await expect(page.getByTestId("grenade-status")).toHaveText("armed");
       if (isMade) await makeThrow(page);
-      expect((await drawnArc(page)).points).toBe(90);
+      expect((await drawnArc(page)).points).toBe(120);
       await takeBack();
       await expect(page.getByTestId("grenade-status")).toHaveText("ready");
-      await expect(power).toHaveText("");
+      await expect(distance).toHaveText("");
       expect((await drawnArc(page)).points).toBe(0);
     }
   }
@@ -438,7 +454,7 @@ test("a throw leaves from where the ghost stood, however it goes on", async ({
     });
   // 3.5 m north, to z = 12.5.
   await tapFor(page, "KeyW", 20);
-  await armThrow(page, DEGREES_UP_TO_THROW);
+  await armThrow(page, 5);
   await waitForFrames(page, 5);
   await shoot("arc-armed");
   const armed = await drawnArc(page);
@@ -446,15 +462,15 @@ test("a throw leaves from where the ghost stood, however it goes on", async ({
 
   // 3.5 m east, and a look back at where it goes.
   await tapFor(page, "KeyD", 20);
-  await look(page, -25, DEGREES_UP_TO_THROW + 10);
+  await look(page, -25, 15);
   await waitForFrames(page, 5);
   expect(between(await position(page), [-12.5, 0, 12.5])).toBeLessThan(0.05);
   const made = await drawnArc(page);
   // One tick after it left the eye, which is 1.6 m up.
   const eye = [-16, 1.6, 12.5];
-  expect(between(made.start, eye)).toBeLessThan(0.25);
+  expect(between(made.start, eye)).toBeLessThan(0.45);
   expect(made.end).toEqual(armed.end);
-  expect(made.points).toBe(90);
+  expect(made.points).toBe(120);
   await shoot("arc-made");
 
   await page.keyboard.press("Enter");
@@ -462,23 +478,25 @@ test("a throw leaves from where the ghost stood, however it goes on", async ({
     timeout: PHASE_TIMEOUT_MS,
   });
   await expectPhase(page, "PLANNING");
-  // It left a third of a second into the slice.
-  await expect(page.getByTestId("live-grenade")).toContainText("0.8 s");
+  // It left a third of a second into the slice, and has two.
+  await expect(page.getByTestId("live-grenade")).toContainText("0.3 s");
 });
 
 test("a zone and a throw in one slice both count", async ({ page }) => {
   await retune(page, { presentation: { playback_speed: 2 } });
   const grenade = page.getByTestId("grenade-status");
   const zone = page.getByTestId("zone-status");
+  await tapFor(page, "KeyF", TICKS_BEFORE_THROW);
   await zoneDummy(page);
   // The anchor stays in view.
-  await armThrow(page, DEGREES_UP_TO_THROW);
-  // The wheel is for the throw while one is armed, and for the zone afterwards.
-  await wheelTo(page, "grenade-power", /^80%/, "up");
-  await expect(page.getByTestId("zone-radius")).toHaveText("0.50 m");
-  await makeThrow(page);
+  await armThrow(page, 10);
+  const armed = await drawnArc(page);
+  // The wheel is for the zone, also while a throw is armed.
   await resizeTo(page, "1.00 m", "up");
-  await expect(page.getByTestId("grenade-power")).toHaveText(/^80%/);
+  expect(await drawnArc(page)).toEqual(armed);
+  await makeThrow(page);
+  await resizeTo(page, "1.50 m", "up");
+  expect((await drawnArc(page)).end).toEqual(armed.end);
   await expect(zone).toHaveText("live");
 
   await page.keyboard.press("Enter");
@@ -546,31 +564,31 @@ test("a slice of standing still makes for a burst", async ({
     '[data-testid="timeline-segment"][data-kind="moving"][data-burst="true"]',
   );
   await expect(left).toHaveText("0.00");
-  await expect(banks).toHaveText("1.00");
+  await expect(banks).toHaveText("2.00");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
     timeout: PHASE_TIMEOUT_MS,
   });
   await expectPhase(page, "PLANNING");
-  await expect(left).toHaveText("1.00");
+  await expect(left).toHaveText("2.00");
 
   const [startX, , startZ] = await position(page);
-  await holdUntil(page, "w", 20);
+  await holdUntil(page, "d", 20);
   await waitForFrames(page, 5);
   const used = await ticksUsed(page);
   await expect(spent).toHaveAttribute("data-ticks", String(used));
-  await expect(left).toHaveText(((60 - used) / 60).toFixed(2));
-  await expect(banks).toHaveText(((60 - used) / 60).toFixed(2));
+  await expect(left).toHaveText(((SLICE_TICKS - used) / 60).toFixed(2));
+  await expect(banks).toHaveText(((SLICE_TICKS - used) / 60).toFixed(2));
   await page.screenshot({
     path: `test-results/sandbox-burst-${testInfo.project.name}.png`,
   });
 
-  await holdUntil(page, "w", 60);
+  await holdUntil(page, "d", SLICE_TICKS);
   await waitForFrames(page, 5);
-  // 10.5 m without the burst, and half of that more with it.
+  // 21 m without the burst, and half of that more with it.
   const [x, , z] = await position(page);
-  expect(Math.abs(startZ - z - 15.75)).toBeLessThan(0.1);
-  expect(x).toBeCloseTo(startX, 1);
+  expect(Math.abs(x - startX - 31.5)).toBeLessThan(0.1);
+  expect(z).toBeCloseTo(startZ, 1);
   await expect(left).toHaveText("0.00");
   await expect(banks).toHaveText("0.00");
 
@@ -580,7 +598,7 @@ test("a slice of standing still makes for a burst", async ({
     timeout: PHASE_TIMEOUT_MS,
   });
   await expectPhase(page, "PLANNING");
-  expect(Math.abs((await position(page))[2] - z)).toBeLessThan(0.02);
+  expect(Math.abs((await position(page))[0] - x)).toBeLessThan(0.02);
   await expect(left).toHaveText("0.00");
 });
 
@@ -591,10 +609,10 @@ test("grenade screenshots", async ({ page }, testInfo) => {
       path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
     });
   // Slow enough to catch the blast.
-  await retune(page, { presentation: { playback_speed: 0.1 } });
+  await retune(page, { presentation: { playback_speed: 0.2 } });
+  await tapFor(page, "KeyF", TICKS_BEFORE_THROW);
   await armThrow(page, DEGREES_UP_TO_THROW);
   await makeThrow(page);
-  await look(page, 0, DEGREES_UP_TO_THROW);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
     timeout: 2 * PHASE_TIMEOUT_MS,

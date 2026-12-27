@@ -9,7 +9,8 @@ export type Presentation = {
   playback_speed: number;
   mouse_sensitivity_cdeg_per_px: number;
   zone_resize_step_m: number;
-  grenade_power_step: number;
+  /** Wall-clock time. */
+  aim_ease_seconds: number;
 };
 
 /** The options of a session for the player at index `player`. */
@@ -27,7 +28,7 @@ export function sessionOptions(
       maxRadius: constants.zone_max_radius,
       resizeStep: presentation.zone_resize_step_m,
     },
-    powerStep: presentation.grenade_power_step,
+    aimEaseSeconds: presentation.aim_ease_seconds,
   };
 }
 
@@ -45,6 +46,7 @@ export function viewOptions(
     playerHeight: constants.player_height,
     playerHealth: constants.player_health,
     grenadeRadius: constants.grenade_radius,
+    bulletSpeed: constants.bullet_speed,
     tickRate: constants.tick_rate,
     ticksPerSlice: session.ticksPerSlice,
     player: session.player,
