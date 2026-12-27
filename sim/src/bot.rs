@@ -167,6 +167,7 @@ pub fn view(sim: &Sim, state: &State, index: usize) -> State {
                 frags: player.frags,
                 cooldown: 0,
                 banked: 0,
+                focus: None,
             }
         }
     });
@@ -353,15 +354,14 @@ impl<'a> Bot<'a> {
         if let Some(escape) = self.flee(&blasts) {
             first = escape;
         } else if let Some(target) = target.as_ref().filter(|target| {
-            let does_throw = match style {
-                Style::Adaptive => true,
-                Style::Sieger => {
-                    let own_center = center(&self.own, &self.sim.config);
-                    target.is_hidden || !is_in_view(self.sim, &target.player, own_center)
-                }
-                _ => false,
+            // Whoever looks up to throw takes its zone off an enemy who may shoot first.
+            let is_unnoticed = || {
+                let own_center = center(&self.own, &self.sim.config);
+                target.is_hidden || !is_in_view(self.sim, &target.player, own_center)
             };
-            does_throw && memory.is_fresh(target.index)
+            matches!(style, Style::Sieger | Style::Adaptive)
+                && memory.is_fresh(target.index)
+                && is_unnoticed()
         }) && let Some((frames, blast)) = self.throw(&target.player)
         {
             blasts.push((frames.len() + self.fuse(), blast));
@@ -379,10 +379,6 @@ impl<'a> Bot<'a> {
             }
             (Some(target), None) => rest.fight(target, style),
             (None, _) if memory.looks > 0 => rest.look_around(memory.looks),
-            // The adaptive one goes by bursts, and stands and watches in between.
-            (None, Some(_)) if usize::from(rest.own.banked) < rest.ticks / 2 => {
-                rest.hold(&rest.way_to(memory.goal), Style::Camper.zone_radius())
-            }
             (None, _) => rest.approach(&rest.way_to(memory.goal), style),
         };
         prefixed(&first, rest.avoid(&blasts, plan))

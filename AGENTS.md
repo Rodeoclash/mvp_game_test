@@ -23,7 +23,7 @@
 
 ## Project Overview
 
-A browser prototype of a simultaneous-turn first-person shooter. Players plan a 2 s "slice" of game time, all plans resolve at once, and characters fire automatically at enemies entering a player-placed overwatch zone. The prototype exists to find out whether the mechanics can be tuned into something fun before a rebuild in a real engine.
+A browser prototype of a simultaneous-turn first-person shooter. Players plan a 1 s "slice" of game time, all plans resolve at once, and characters fire automatically at enemies entering a player-placed overwatch zone. The prototype exists to find out whether the mechanics can be tuned into something fun before a rebuild in a real engine.
 
 `SPEC.md` is the source of truth for rules, controls, constants, scope, and build order. Read it before any gameplay work. Section 10 lists what is out of scope; do not build those things. Section 11 gives the build order and how far it has got. Section 12 holds the open risks and what bot matches have shown so far.
 
@@ -65,6 +65,7 @@ Architectural rules that must hold:
 - **Server authority.** The only thing a client sends that affects the game is its plan. The rest is about the room: `ready`, `set_map`, `add_bot`, `remove_bot`, and `leave`. The server validates each plan (budget, turn rate) before resolving, against the state that its slice starts from and the player's slot, because banked time allows faster turns. No client ever receives another player's plan. Traces are to include an enemy only for ticks where it was in line of sight; that filter belongs in `payload_for/2` in `server/lib/fps_game/rooms/room.ex`, which today returns everything. Room messages go to each player separately, never over PubSub, and the client looks players up by slot and tolerates missing ones, so that the filter can be added.
 - **Plans, not positions.** A plan is a list of input frames (forward, strafe, jump, throw, yaw and pitch delta) and maybe a zone. Every frame takes one tick, and its turn is capped, whatever else it does. A frame of zeros is waiting; only the client's controls know a wait key. A plan has at most as many frames as the slice has ticks, less those that its zone reserves. At most one frame throws. The grenade leaves at `grenade_speed` along the view at that point of the plan, so only the pitch decides how far it goes. A plan can have a zone and a throw. A demo is config + map id + seed + all plans, plus a state hash per slice for checking.
 - **Banked time is the core's.** Ticks that a slice leaves idle are banked in the state (`banked` of a player), and that many of the next plan's frames that are not idle are burst frames, which walk and turn `burst_factor` times as fast. Only a frame of zeros is idle, so one that only turns or throws spends banked time and is not banked. `sim_burst` tells a host what a plan leaves, how far its next frame may turn, and what it banks. Never compute any of that in a host. `sim_turn_cap` is only the cap outside a burst.
+- **The wait of a zone is the core's.** A zone fires at a target only after it has been on that one for `zone_reaction_ticks` in a row. The target and the count are in the state (`focus` of a player), so the wait goes on over a slice boundary. The aim in the trace is on the target from the first tick.
 - **The wait for the next grenade is the core's.** A player can throw again two slices after the slice of the throw (`grenade_cooldown_slices`): thrown in slice N, the next throw is possible in slice N+3. Until then the grenade stays listed in the state, also after its blast, with `wait`, the slices that still have to end. A throw without a grenade is valid and ignored.
 - **Bots are the core's.** The core computes a bot's plan from the state its slice starts from, the bot's style, and its memory (`FpsGame.Sim.bot_plan/5`). The same state, player, style, and memory always give the same plan and the same new memory. The room passes the plan on and keeps the memory for the next slice, in `bot_memories` of the match, so it is gone when the match ends. Bots of every style have a memory, never an empty one. It is opaque: never look inside or change it.
 - **Bots see what is in front of them.** A bot acts on what `bot::view` leaves of the state: whoever and whatever is within 45 degrees of its view and in line of sight as its slice starts, itself, its own grenade, and everyone's frags. All else it has to remember. Never hand the full state to code that plans for a bot.
@@ -236,10 +237,10 @@ What that costs:
 
 There are two version numbers:
 
-- `ABI_VERSION` in `sim/src/abi.rs`, now 9. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
-- `VERSION` in `sim/src/state.rs`, now 6, the first two bytes of every state. Raise it when the encoding of the state changes, together with `ABI_VERSION`. The core refuses a state of another version. Every hash changes with it, so bless the golden demos.
+- `ABI_VERSION` in `sim/src/abi.rs`, now 10. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
+- `VERSION` in `sim/src/state.rs`, now 7, the first two bytes of every state. Raise it when the encoding of the state changes, together with `ABI_VERSION`. The core refuses a state of another version. Every hash changes with it, so bless the golden demos.
 
-The memory of the bots has a version of its own in `sim/src/memory.rs`, now 3. Raise it when its layout changes, or that of what an adaptive bot adds to it in `sim/src/adaptive.rs`. The core treats a memory of another version as empty, and no host knows the layout.
+The memory of the bots has a version of its own in `sim/src/memory.rs`, now 4. Raise it when its layout changes, or that of what an adaptive bot adds to it in `sim/src/adaptive.rs`. The core treats a memory of another version as empty, and no host knows the layout.
 
 Neither of the two has to change for new constants or for rules that give other results. Tests that pin them: `sim_test.exs`, `selfcheck_test.exs`, and `selfcheck_controller_test.exs` under `server/test/`, and `server/assets/js/test/sim.test.ts`.
 
@@ -304,7 +305,7 @@ Balance is explored with scripted bots before a person plays. Their planner is `
 just selfplay map=campus01 matches=4 slices=80 burst_factor=1.25
 ```
 
-The same arguments always print the same numbers, except for the times. What has been found so far is in `SPEC.md` section 12. Bots are no measure of how people play.
+The same arguments always print the same numbers, except for the times. The seed of a match decides at which spawn points its players begin, as bots play from the same places much the same way every time. What has been found so far is in `SPEC.md` section 12. Bots are no measure of how people play.
 
 ### TypeScript (client)
 
@@ -405,7 +406,7 @@ Rules:
 - Do not hardcode values that must be unique (room ids, player ids); generate them.
 - Use `Phoenix.ChannelTest` for channel behaviour, through `server/test/support/channel_case.ex`.
 
-The test config is not the game's config. `server/priv/sim_fixtures/config.json` has the same keys as `constants` in `server/config/config.exs` and its own values: today `move_speed` is 7 instead of 10.5, `bullet_speed` 60 instead of 200, and `bullet_damage` 25 instead of 20.
+The test config is not the game's config. `server/priv/sim_fixtures/config.json` has the same keys as `constants` in `server/config/config.exs` and its own values: today `move_speed` is 7 instead of 10.5, `bullet_speed` 60 instead of 400, and `bullet_damage` 25 instead of 40.
 
 - The fixture is what the Rust tests, Vitest, `/selfcheck`, and every replay of the golden demos use. The other server tests, the sandbox, and rooms use `config.exs`, and so does the rest of `just e2e`.
 - Tuning `config.exs` leaves the golden hashes alone. Green golden tests say nothing about the live values.

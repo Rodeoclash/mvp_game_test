@@ -32,6 +32,7 @@ fn preview_equals_resolve_for_a_lone_player() {
                 let alone = State {
                     players: vec![Player {
                         cooldown: 0,
+                        focus: None,
                         ..*player
                     }],
                     bullets: vec![],

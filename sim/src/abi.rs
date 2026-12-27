@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{BotPlan, Burst, Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 9;
+const ABI_VERSION: u32 = 10;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -458,7 +458,7 @@ mod tests {
 
             assert_eq!(sim_initial_state(9, 0), 6);
             assert_eq!(sim_initial_state(1, 0), 0);
-            assert_eq!(sim_out_len(), 24 + 37);
+            assert_eq!(sim_out_len(), 24 + 40);
         });
     }
 
@@ -478,9 +478,9 @@ mod tests {
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 24 + 37 * 2;
+            let state_end = 12 + 24 + 40 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (24 + 37 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (24 + 40 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
             assert_eq!(expected.trace.len(), 3 + (33 * 2 + 9) * 60);
@@ -514,8 +514,8 @@ mod tests {
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 24 + 37 * 2;
-            assert_eq!(output[..4], (24 + 37 * 2u32).to_le_bytes());
+            let state_end = 4 + 24 + 40 * 2;
+            assert_eq!(output[..4], (24 + 40 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
             assert_eq!(output[state_end], 0);
             assert_eq!(output[state_end + 1..], expected.trace);

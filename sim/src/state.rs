@@ -6,8 +6,11 @@
 //!
 //! - per player `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`,
 //!   `health: u32`, `frags: i32`, `cooldown: u16` in ticks, `banked: u16` in
-//!   ticks, `flags: u8` (bit 0 = grounded, bit 1 = alive, which is set exactly
-//!   when `health` is not 0),
+//!   ticks, `focus_ticks: u16`, `focus_target: u8`, `flags: u8` (bit 0 =
+//!   grounded, bit 1 = alive, which is set exactly when `health` is not 0). The
+//!   focus is the player that its zone was on in the last tick, or 255 for nobody,
+//!   and for how many ticks in a row. That counts up to `zone_reaction_ticks` and no
+//!   further, and is 0 with nobody,
 //! - per bullet in flight, oldest first, `id: u32`, `pos: 3 x f32`,
 //!   `vel: 3 x f32`, `owner: u8`,
 //! - per grenade, oldest first, `owner: u8`, `pos: 3 x f32`, `vel: 3 x f32`,
@@ -27,9 +30,9 @@ use crate::error::SimError;
 use crate::map::Spawn;
 use crate::rng::Rng;
 
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 pub const HEADER_LEN: usize = 24;
-pub const PLAYER_LEN: usize = 37;
+pub const PLAYER_LEN: usize = 40;
 pub const BULLET_LEN: usize = 29;
 pub const GRENADE_LEN: usize = 43;
 /// Of one player in [`State::scores`].
@@ -37,6 +40,9 @@ pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
+
+/// Where the index of a player is expected, as there are at most 255.
+const NOBODY: u8 = u8::MAX;
 
 /// The longest fuse that a config can hold. After the blast it stops counting at the
 /// other end.
@@ -74,6 +80,18 @@ pub struct Player {
     pub cooldown: u16,
     /// How many of its next frames that are not idle are burst frames.
     pub banked: u16,
+    /// Whom its zone is on.
+    pub focus: Option<Focus>,
+}
+
+/// The target of a zone from tick to tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Focus {
+    /// Index of a player.
+    pub target: u8,
+    /// For how many ticks in a row it has been the target. Stops counting once that
+    /// is enough to be shot at.
+    pub ticks: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,6 +143,12 @@ impl State {
             bytes.extend(player.frags.to_le_bytes());
             bytes.extend(player.cooldown.to_le_bytes());
             bytes.extend(player.banked.to_le_bytes());
+            let (target, ticks) = match player.focus {
+                Some(Focus { target, ticks }) => (target, ticks),
+                None => (NOBODY, 0),
+            };
+            bytes.extend(ticks.to_le_bytes());
+            bytes.push(target);
             let grounded = if player.grounded { GROUNDED } else { 0 };
             let alive = if player.is_alive() { ALIVE } else { 0 };
             bytes.push(grounded | alive);
@@ -193,7 +217,8 @@ impl State {
                 .as_chunks()
                 .0
                 .iter()
-                .map(Player::decode)
+                .enumerate()
+                .map(|(index, player)| Player::decode(player, index, player_count))
                 .collect::<Option<_>>()?,
             bullets: bullets
                 .iter()
@@ -244,6 +269,7 @@ impl Player {
             frags: 0,
             cooldown: 0,
             banked: 0,
+            focus: None,
         }
     }
 
@@ -261,12 +287,20 @@ impl Player {
             .clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end());
     }
 
-    fn decode(bytes: &[u8; PLAYER_LEN]) -> Option<Player> {
-        let (words, tail) = bytes.as_chunks::<4>();
+    fn decode(bytes: &[u8; PLAYER_LEN], index: usize, player_count: u8) -> Option<Player> {
+        let (words, _) = bytes.as_chunks::<4>();
         let float = |index: usize| f32::from_le_bytes(words[index]);
         let int = |index: usize| i32::from_le_bytes(words[index]);
         let [cooldown0, cooldown1, banked0, banked1] = words[8];
-        let flags = tail[0];
+        let [ticks0, ticks1, target, flags] = words[9];
+        let ticks = u16::from_le_bytes([ticks0, ticks1]);
+        let focus = match target {
+            NOBODY if ticks == 0 => None,
+            _ if target < player_count && usize::from(target) != index => {
+                Some(Focus { target, ticks })
+            }
+            _ => return None,
+        };
         let player = Player {
             pos: [float(0), float(1), float(2)],
             vel_y: float(3),
@@ -276,6 +310,7 @@ impl Player {
             frags: int(7),
             cooldown: u16::from_le_bytes([cooldown0, cooldown1]),
             banked: u16::from_le_bytes([banked0, banked1]),
+            focus,
             grounded: flags & GROUNDED != 0,
         };
         let valid = player.pos.iter().all(|value| value.is_finite())
@@ -367,6 +402,10 @@ mod tests {
                     frags: -2,
                     cooldown: 0x0506,
                     banked: 0x0708,
+                    focus: Some(Focus {
+                        target: 1,
+                        ticks: 0x090a,
+                    }),
                 },
                 Player {
                     pos: [-0.0, 3.0, 16.0],
@@ -378,6 +417,7 @@ mod tests {
                     frags: 3,
                     cooldown: 0,
                     banked: 0,
+                    focus: None,
                 },
             ],
             bullets: vec![Bullet {
@@ -410,7 +450,7 @@ mod tests {
     }
 
     /// Where the parts of that state begin once it is encoded.
-    const BULLETS: usize = 24 + 37 * 2;
+    const BULLETS: usize = 24 + 40 * 2;
     const GRENADES: usize = BULLETS + 29;
 
     /// The encoded state with `value` written over the bytes at `offset`.
@@ -432,7 +472,7 @@ mod tests {
     fn layout_is_fixed() {
         let bytes = state().encode();
         assert_eq!(bytes.len(), GRENADES + 43 * 2);
-        assert_eq!(bytes[..7], [6, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes[..7], [7, 0, 2, 4, 3, 2, 1]);
         assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
         assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
         assert_eq!(bytes[19..23], 1u32.to_le_bytes());
@@ -443,9 +483,10 @@ mod tests {
         assert_eq!(bytes[44..48], (-8900i32).to_le_bytes());
         assert_eq!(bytes[48..52], 75u32.to_le_bytes());
         assert_eq!(bytes[52..56], (-2i32).to_le_bytes());
-        // Cooldown, banked, then alive but not grounded; the other player is dead.
-        assert_eq!(bytes[56..61], [6, 5, 8, 7, 0b10]);
-        assert_eq!(bytes[97], 0b01);
+        // Cooldown, banked, the focus on player 1, then alive but not grounded. The
+        // other player has no focus and is dead.
+        assert_eq!(bytes[56..64], [6, 5, 8, 7, 0x0a, 9, 1, 0b10]);
+        assert_eq!(bytes[100..104], [0, 0, 255, 0b01]);
         assert_eq!(bytes[BULLETS..BULLETS + 4], 0x3132_3334u32.to_le_bytes());
         assert_eq!(bytes[BULLETS + 4..BULLETS + 8], 4f32.to_le_bytes());
         assert_eq!(bytes[BULLETS + 16..BULLETS + 20], (-60f32).to_le_bytes());
@@ -464,7 +505,7 @@ mod tests {
     #[test]
     fn wrong_length_is_rejected() {
         let mut bytes = state().encode();
-        let lengths = [0, 22, 23, 24, 24 + 37, BULLETS, GRENADES, GRENADES + 43];
+        let lengths = [0, 22, 23, 24, 24 + 40, BULLETS, GRENADES, GRENADES + 43];
         for len in lengths.into_iter().chain([bytes.len() - 1]) {
             assert_eq!(State::decode(&bytes[..len]), Err(SimError::BadState));
         }
@@ -483,13 +524,13 @@ mod tests {
 
     #[test]
     fn wrong_version_is_rejected() {
-        assert_eq!(decode_with(0, &[5, 0]), Err(SimError::BadState));
+        assert_eq!(decode_with(0, &[6, 0]), Err(SimError::BadState));
     }
 
     #[test]
     fn zero_players_are_rejected() {
         let mut bytes = [0; HEADER_LEN];
-        bytes[0] = 6;
+        bytes[0] = 7;
         assert_eq!(State::decode(&bytes), Err(SimError::BadState));
     }
 
@@ -520,12 +561,21 @@ mod tests {
 
     #[test]
     fn flags_must_be_known_and_agree_with_the_health() {
-        assert!(decode_with(60, &[0b11]).is_ok());
+        assert!(decode_with(63, &[0b11]).is_ok());
         for flags in [0b00, 0b01, 0b110] {
-            assert_eq!(decode_with(60, &[flags]), Err(SimError::BadState));
+            assert_eq!(decode_with(63, &[flags]), Err(SimError::BadState));
         }
         assert_eq!(decode_with(48, &[0; 4]), Err(SimError::BadState));
-        assert_eq!(decode_with(97, &[0b11]), Err(SimError::BadState));
+        assert_eq!(decode_with(103, &[0b11]), Err(SimError::BadState));
+    }
+
+    #[test]
+    fn focus_must_be_on_another_player_or_on_nobody_for_no_ticks() {
+        assert!(decode_with(60, &[0, 0, 1]).is_ok());
+        assert!(decode_with(60, &[0, 0, 255]).is_ok());
+        for focus in [[1, 0, 255], [0, 1, 255], [1, 0, 0], [1, 0, 2]] {
+            assert_eq!(decode_with(60, &focus), Err(SimError::BadState));
+        }
     }
 
     #[test]

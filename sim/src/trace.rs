@@ -212,6 +212,7 @@ mod tests {
             frags: 3,
             cooldown: 2,
             banked: 1,
+            focus: None,
         };
         let bullet = Bullet {
             id: 0x0102_0304,

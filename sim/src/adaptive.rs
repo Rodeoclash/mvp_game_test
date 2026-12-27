@@ -83,8 +83,8 @@ const DOUBT: f32 = 2.0;
 /// Shares of what it can walk in a slice: a player who moves less stands still, and
 /// one who comes closer or gets away by more than the other rushes or retreats.
 /// Whoever moves otherwise dodges.
-const STILL_SHARE: f32 = 0.1;
-const CLOSING_SHARE: f32 = 0.2;
+const STILL_SHARE: f32 = 0.2;
+const CLOSING_SHARE: f32 = 0.35;
 /// How far around the place where the enemy would see it first a flank stays.
 const DETOUR_RADIUS: f32 = 4.0;
 /// The most a flank is longer than the shortest way.
@@ -94,7 +94,7 @@ const PLACES: usize = 160;
 /// Radius of the zone around an enemy while it goes somewhere, in metres.
 const AIMED_RADIUS: f32 = 1.0;
 /// Quiet slices that make it no more impatient.
-const MOST_QUIET: u8 = 4;
+const MOST_QUIET: u8 = 6;
 
 /// What things are worth, in percent of a life. A frag counts beside what the enemies
 /// lose, and a death beside what it loses itself.
@@ -103,6 +103,8 @@ const HURT: f32 = 0.6;
 const DEATH: f32 = 50.0;
 /// To have the enemy in view as the slice ends, while that one does not have it.
 const EDGE: f32 = 25.0;
+/// Beside that, to have had the enemy in the zone for long enough to fire at once.
+const FOCUS: f32 = 25.0;
 /// A metre closer to the enemy, and how much more of that for every quiet slice.
 const METRE: f32 = 0.5;
 const IMPATIENCE: f32 = 0.5;
@@ -640,10 +642,20 @@ impl<'a> Forecast<'a> {
             return fight;
         }
         // Who is better off as the next slice begins.
-        let sees = |viewer: &Player, other: &Player| {
-            f32::from(is_in_view(self.bot.sim, viewer, center(other, config)))
+        let edge = |viewer: usize, other_index: usize| {
+            let (viewer, other) = (&end.players[viewer], &end.players[other_index]);
+            if !is_in_view(self.bot.sim, viewer, center(other, config)) {
+                return 0.0;
+            }
+            // The longer a zone has been on somebody, the sooner it fires.
+            let waited = viewer
+                .focus
+                .filter(|focus| usize::from(focus.target) == other_index)
+                .map_or(0, |focus| focus.ticks);
+            let share = f32::from(waited) / f32::from(config.zone_reaction_ticks.max(1));
+            EDGE + FOCUS * share
         };
-        let position = EDGE * (sees(own, enemy) - sees(enemy, own));
+        let position = edge(self.bot.index, self.target) - edge(self.target, self.bot.index);
         let closed = (self.distance)(self.bot.own.pos.into()) - (self.distance)(own.pos.into());
         fight + position + self.impatience * closed
     }
@@ -851,17 +863,17 @@ mod tests {
     }
 
     #[test]
-    fn it_throws_beside_whatever_else_it_does() {
+    fn it_throws_beside_whatever_else_it_does_at_who_does_not_see_it() {
         let sim = sim();
         let mut memory = vec![];
-        // At the enemy, and then at where it saw it last.
+        // Not at an enemy who faces it, but then at where it saw that one last.
         for slice in 0..2 {
             let mut state = duel(&sim, slice == 1);
             state.slice_index = slice;
             let (plan, new_memory, _) = plan_for(&sim, &state, &memory);
             memory = new_memory;
             let throws = plan.frames.iter().filter(|frame| frame.throw).count();
-            assert_eq!(throws, 1, "{slice}");
+            assert_eq!(throws, slice as usize);
             assert!(plan.zone.is_some());
         }
     }

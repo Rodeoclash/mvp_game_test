@@ -22,6 +22,7 @@ use std::{env, fs, thread};
 
 use common::{MAPS, Tick, decode_trace, distance};
 use fps_sim::bot::{self, Style};
+use fps_sim::rng::Rng;
 use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use fps_sim::{BotPlan, Sim};
@@ -32,6 +33,8 @@ const STYLES: usize = Style::ALL.len();
 /// Upper ends of the distance bands in metres. The last band has none.
 const BANDS: [f32; 5] = [5.0, 10.0, 15.0, 20.0, 30.0];
 const MOST_PLAYERS: usize = 6;
+/// Of every map.
+const SPAWNS: usize = 8;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -314,6 +317,24 @@ impl Scorer {
     }
 }
 
+/// The beginning of a match, with the players at spawn points that follow from the
+/// seed. Bots do not know the seed, so from the same places they would play much the
+/// same match every time.
+fn start(sim: &Sim, count: usize, seed: u64) -> State {
+    let state = sim
+        .initial_state(SPAWNS as u32, seed)
+        .expect("every map has as many");
+    let mut state = State::decode(&state).expect("made by the core");
+    let mut random = Rng(seed);
+    for index in 0..count {
+        let left = (SPAWNS - index) as f32;
+        let other = index + (random.unit() * left) as usize;
+        state.players.swap(index, other);
+    }
+    state.players.truncate(count);
+    state
+}
+
 /// Plays a match. Returns the frags of each player.
 fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, Stats) {
     let count = game.styles.len();
@@ -323,10 +344,8 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
         in_flight: BTreeMap::new(),
     };
     let mut memories = vec![Vec::new(); count];
-    let mut state = sim
-        .initial_state(count as u32, game.seed)
-        .expect("every map has room for six");
-    let mut before = State::decode(&state).expect("made by the core");
+    let mut before = start(sim, count, game.seed);
+    let mut state = before.encode();
     for _ in 0..slices {
         let mut plans = Vec::new();
         for (index, style) in game.styles.iter().enumerate() {

@@ -41,6 +41,8 @@ pub struct Config {
     pub zone_max_radius: f32,
     /// Share of the slice that the largest zone reserves.
     pub zone_max_reserve_fraction: f32,
+    /// For how long a zone has to be on the same target before it fires at it.
+    pub zone_reaction_ticks: u16,
     /// Half-angle of the spread cone with everything in the shooter's favour.
     /// The four below add to it, in degrees.
     pub spread_base_deg: f32,
@@ -355,6 +357,9 @@ mod tests {
                 assert_eq!(parse_with(key, value), Err(SimError::BadConfig), "{key}");
             }
         }
+        // A zone may fire at once.
+        assert!(parse_with("zone_reaction_ticks", json!(0)).is_ok());
+        assert!(parse_with("zone_reaction_ticks", json!(-1)).is_err());
         // A grenade may be back at once.
         assert!(parse_with("grenade_cooldown_slices", json!(0)).is_ok());
         for value in [json!(-1), json!(255)] {

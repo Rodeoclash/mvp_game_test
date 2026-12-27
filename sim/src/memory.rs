@@ -5,7 +5,8 @@
 //! that it plays, `u32 slice_index` of the state it planned for, `frags: i32` that it
 //! had, `u8 looks`, how many slices in a row it has had to look around, `u8
 //! goal_age`, the slices since it picked its goal, `goal: 3 x f32`, the place that it
-//! walks to with nobody to go for, then per player:
+//! walks to with nobody to go for, `visited: u64`, a bit for each of the first 64 spawn
+//! points that it has been to or given up on since it had been to all, then per player:
 //!
 //! - `pos: 3 x f32`, `yaw: i32`, `health: u32` as it last saw that player,
 //! - `age: u8`, how many slices ago that was, or 255 if it does not know anything. The
@@ -21,8 +22,8 @@ use crate::map::Spawn;
 use crate::rng::Rng;
 use crate::state::{Player, State, put_vector, state_hash};
 
-const VERSION: u8 = 3;
-const HEADER_LEN: usize = 25;
+const VERSION: u8 = 4;
+const HEADER_LEN: usize = 33;
 const SIGHTING_LEN: usize = 21;
 const CHECKSUM_LEN: usize = 8;
 const UNKNOWN: u8 = u8::MAX;
@@ -30,11 +31,11 @@ const UNKNOWN: u8 = u8::MAX;
 /// A bot that is this close to a place, in metres, has been there.
 const REACHED: f32 = 3.0;
 /// Nobody is where they were seen this many slices ago.
-const FORGOTTEN_AFTER: u8 = 6;
+const FORGOTTEN_AFTER: u8 = 8;
 /// Slices after which a bot that walks gives up on a goal.
-const PATIENCE: u8 = 10;
+const PATIENCE: u8 = 20;
 /// Slices for which one that never walks watches the same way.
-const WATCH_FOR: u8 = 2;
+const WATCH_FOR: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sighting {
@@ -73,6 +74,7 @@ impl Sighting {
             frags,
             cooldown: 0,
             banked: 0,
+            focus: None,
         }
     }
 
@@ -100,6 +102,8 @@ pub struct Memory {
     goal_age: u8,
     /// Where it walks, or which way it watches, with nobody to go for.
     pub goal: [f32; 3],
+    /// By spawn point.
+    visited: u64,
     /// By player index.
     sightings: Vec<Sighting>,
 }
@@ -116,6 +120,7 @@ impl Memory {
             looks: 0,
             goal_age: u8::MAX,
             goal: [0.0; 3],
+            visited: 0,
             sightings,
         }
     }
@@ -192,17 +197,29 @@ impl Memory {
         }
     }
 
-    /// Picks one of the spawn points, which are all over a map, but not where it is.
+    /// Picks one of the spawn points, which are all over a map, but not where it is,
+    /// nor one that it has been to before it has been to all of them.
     fn pick_goal(&mut self, own_pos: [f32; 3], spawns: &[Spawn]) {
-        let elsewhere = || {
-            let goals = spawns.iter().map(|spawn| spawn.pos);
-            goals.filter(|pos| distance(*pos, own_pos) >= REACHED)
+        let is_far = |spawn: &Spawn| distance(spawn.pos, own_pos) >= REACHED;
+        // Also the goal so far, whether it has got there or given up.
+        for (index, spawn) in spawns.iter().enumerate().take(64) {
+            self.visited |= u64::from(!is_far(spawn) || spawn.pos == self.goal) << index;
+        }
+        let left = |visited: u64| {
+            let spawns = spawns.iter().enumerate();
+            spawns.filter(move |(index, spawn)| {
+                is_far(spawn) && (*index >= 64 || visited >> index & 1 == 0)
+            })
         };
+        if left(self.visited).next().is_none() {
+            self.visited = 0;
+        }
         let [a, b, c, d] = self.slice_index.to_le_bytes();
         let mut random = Rng(state_hash(&[a, b, c, d, self.seat as u8]));
-        let count = elsewhere().count();
+        let count = left(self.visited).count();
         let pick = (random.unit() * count as f32) as usize;
-        self.goal = elsewhere().nth(pick).unwrap_or(own_pos);
+        let goal = left(self.visited).nth(pick);
+        self.goal = goal.map_or(own_pos, |(_, spawn)| spawn.pos);
         self.goal_age = 0;
     }
 
@@ -215,6 +232,7 @@ impl Memory {
         bytes.extend(self.frags.to_le_bytes());
         bytes.extend([self.looks, self.goal_age]);
         put_vector(&mut bytes, self.goal);
+        bytes.extend(self.visited.to_le_bytes());
         for sighting in &self.sightings {
             put_vector(&mut bytes, sighting.pos);
             bytes.extend(sighting.yaw.to_le_bytes());
@@ -236,7 +254,8 @@ impl Memory {
         let ([version, count, own, slice0, slice1, slice2, slice3], rest) =
             header.split_first_chunk()?;
         let (frags, rest) = rest.split_first_chunk()?;
-        let ([looks, goal_age], goal) = rest.split_first_chunk()?;
+        let ([looks, goal_age], rest) = rest.split_first_chunk()?;
+        let (goal, visited) = rest.split_first_chunk::<12>()?;
         if *version != VERSION || usize::from(*count) != player_count || usize::from(*own) != seat {
             return None;
         }
@@ -251,6 +270,7 @@ impl Memory {
             looks: *looks,
             goal_age: *goal_age,
             goal,
+            visited: u64::from_le_bytes(visited.try_into().ok()?),
             sightings: sightings
                 .iter()
                 .map(Sighting::decode)

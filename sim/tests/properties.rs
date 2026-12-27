@@ -306,7 +306,7 @@ proptest! {
             // Until its death, a player walks and sees as if it were alone, if
             // nobody comes near.
             for (index, plan) in plans.iter().enumerate() {
-                let alone = State { players: vec![state.players[index]], ..state.clone() };
+                let alone = State { players: vec![Player { focus: None, ..state.players[index] }], ..state.clone() };
                 let alone = State { bullets: vec![], grenades: vec![], ..alone };
                 let preview = sim.preview(&alone.encode(), 0, &plan.encode()).unwrap();
                 let undisturbed = ticks_alone(&state, &ticks, index);

@@ -383,6 +383,7 @@ pub fn player(pos: [f32; 3], yaw: i32) -> Player {
         frags: 0,
         cooldown: 0,
         banked: 0,
+        focus: None,
     }
 }
 

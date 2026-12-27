@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::level::Level;
 use crate::map::Spawn;
 use crate::rng::Rng;
-use crate::state::{Bullet, Player, State};
+use crate::state::{Bullet, Focus, Player, State};
 use crate::trace::{Event, EventKind};
 use crate::zone::{Cone, facing};
 
@@ -80,8 +80,9 @@ fn deviate(direction: Vector, half_angle: f32, rng: &mut Rng) -> Vector {
 }
 
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires
-/// if it is over and there is a target in `cone`. `velocities` are this tick's.
-/// Returns the yaw and pitch that it aims at while there is a target.
+/// if it is over and the target in `cone` has been the same for the
+/// `zone_reaction_ticks` before this one. `velocities` are this tick's. Returns the
+/// yaw and pitch that it aims at, from the first tick in which there is a target.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -93,16 +94,25 @@ pub fn shoot(
 ) -> Option<(i32, i32)> {
     let cooldown = &mut state.players[shooter].cooldown;
     *cooldown = cooldown.saturating_sub(1);
-    let is_ready = *cooldown == 0;
+    let has_reloaded = *cooldown == 0;
+    let before = state.players[shooter].focus.take();
     let cone = cone?;
     let target = find_target(shooter, cone, &state.players, config, level)?;
+    let waited = before
+        .filter(|focus| usize::from(focus.target) == target)
+        .map_or(0, |focus| focus.ticks);
+    let reaction = config.zone_reaction_ticks;
+    state.players[shooter].focus = Some(Focus {
+        target: target as u8,
+        ticks: waited.saturating_add(1).min(reaction),
+    });
 
     let velocity = velocities[target];
     let center = center(&state.players[target], config);
     let flight_time = center.distance(cone.eye) / config.bullet_speed;
     let aim = (center + velocity * flight_time - cone.eye).normalize_or(cone.axis);
     let aimed = Some(facing(aim));
-    if !is_ready {
+    if !has_reloaded || waited < reaction {
         return aimed;
     }
     let half_angle = spread(
@@ -245,6 +255,12 @@ pub fn respawn_dead(players: &mut [Player], spawns: &[Spawn], config: &Config) {
     for index in 0..players.len() {
         if players[index].is_alive() {
             continue;
+        }
+        // Whoever had it in the zone does not keep it there.
+        for player in players.iter_mut() {
+            player
+                .focus
+                .take_if(|focus| usize::from(focus.target) == index);
         }
         let nearest_enemy = |spawn: &Spawn| {
             players

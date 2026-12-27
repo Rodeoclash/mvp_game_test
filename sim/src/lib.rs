@@ -249,6 +249,7 @@ mod tests {
                 frags: 0,
                 cooldown: 0,
                 banked: 0,
+                focus: None,
             }
         );
     }

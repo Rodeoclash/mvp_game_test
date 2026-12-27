@@ -22,7 +22,7 @@ just test-all    # every test suite
 3. Choose a level if you like. Anyone in the lobby can, and the room keeps it for later matches.
 4. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
-Everyone plans the next two seconds of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it, once that player has been in it for a quarter of a second. A larger zone catches more, but costs more time and is less exact. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
 
 Time that you leave unused is not lost. Every moment in which you do nothing, and which no zone takes, is banked for the next slice: for that long you run and turn one and a half times as fast. Banked time that you do not use then is gone.
 
@@ -86,9 +86,9 @@ The page is served without encryption, so only do this on a network that you tru
 
 Time in the slice passes only while you walk, jump, turn, throw, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
-The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
+The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. While you watch the slice, it is yellow from when you turn to a player in it until your first shot. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
 
-A grenade always leaves at the same speed and flies where you look: only how far up you look decides how far it goes, about 30 m at most on level ground. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan, and it leaves from where you are then. It goes off two seconds of game time after the throw, so in the next slice, unless you throw as the slice begins. It hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
+A grenade always leaves at the same speed and flies where you look: only how far up you look decides how far it goes, about 30 m at most on level ground. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan, and it leaves from where you are then. It goes off one and a half seconds of game time after the throw, so always in a later slice. It hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
 
 ## Sandbox
 

@@ -40,7 +40,7 @@ config :fps_game, FpsGame.Rooms,
 # the same keys.
 config :fps_game, FpsGame.Sim,
   constants: [
-    action_seconds: 2.0,
+    action_seconds: 1.0,
     tick_rate: 60,
     turn_rate_deg_per_s: 720.0,
     move_speed: 10.5,
@@ -61,6 +61,8 @@ config :fps_game, FpsGame.Sim,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
     zone_max_reserve_fraction: 0.8,
+    # Ticks in a row that a zone is on the same target before it fires at it
+    zone_reaction_ticks: 15,
     # Half-angle of the spread cone when the shooter stands still with the
     # target in the centre of the view. The four below add to it.
     spread_base_deg: 0.0,
@@ -71,8 +73,8 @@ config :fps_game, FpsGame.Sim,
     # Added for a target at the edge of the view
     spread_off_centre_deg: 3.0,
     # Added for the largest zone
-    spread_zone_radius_deg: 0.0,
-    fire_interval_ticks: 6,
+    spread_zone_radius_deg: 4.0,
+    fire_interval_ticks: 12,
     bullet_speed: 400.0,
     bullet_damage: 40,
     player_health: 100,
@@ -92,7 +94,7 @@ config :fps_game, FpsGame.Sim,
     # Damage at the grenade itself, falling evenly to none at the radius
     grenade_damage: 100,
     # From the tick of the throw to the blast
-    grenade_fuse_ticks: 120,
+    grenade_fuse_ticks: 90,
     # Whole slices after the one of the throw in which its owner has no grenade
     grenade_cooldown_slices: 2
   ]
