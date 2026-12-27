@@ -6,6 +6,7 @@ import {
   PHASE_TIMEOUT_MS,
   placeZone,
   position,
+  tapFor,
   waitForFrames,
 } from "./helpers";
 import {
@@ -33,9 +34,19 @@ async function turnRight(page: Page): Promise<void> {
   await expect(page.getByTestId("ticks-used")).toHaveText("15");
 }
 
-// The second player to join and the third start 32 m apart with nothing in
-// between. Each has the other this far to the right of straight ahead.
-const DEGREES_TO_OPPONENT = 1.79;
+/**
+ * Moves the second player to join and the third sideways, out of the corners
+ * where they start. They then look at each other from 34 m apart, through the
+ * doors on both sides of the south room.
+ */
+async function faceEachOther(bob: Page, cid: Page): Promise<void> {
+  // They start at (17, 17.5) looking west and at (-17, 17.5) looking east. The
+  // doors are open from z = 12.5 to 14.5 and from 12 to 14. So 36 ticks of 7 m/s
+  // north, which are 4.2 m, lead to a line through both.
+  await Promise.all([tapFor(bob, "KeyD", 36), tapFor(cid, "KeyA", 36)]);
+  expect(await distanceTo(bob, [17, 0, 13.3])).toBeLessThan(0.05);
+  expect(await distanceTo(cid, [-17, 0, 13.3])).toBeLessThan(0.05);
+}
 
 /** Walks for `ticks` ticks, and returns where that leads. */
 async function walk(page: Page, ticks: number): Promise<number[]> {
@@ -156,8 +167,10 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   const width = 2 * tuning.sim.player_radius;
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [, bob, cid] = pages;
-  // They get 7 m further with each slice.
-  for (const page of [bob, cid]) await look(page, DEGREES_TO_OPPONENT, 0);
+  await faceEachOther(bob, cid);
+  // Each walks 2.8 m in what is left of the first slice and 7 m in each of the
+  // next two, which would leave 0.4 m between their centres. The last slice is
+  // spent pushing.
   for (let slice = 0; slice < 4; slice++) {
     await Promise.all([bob, cid].map((page) => walk(page, 60)));
     await playSlice(pages, slice);
@@ -179,12 +192,15 @@ test("a player in a zone is shot, and both see it", async ({ matchOf }) => {
   const seenByBob = await trackHealth(bob.getByTestId("health"));
   const fullHealth = await seenByCid();
   expect(await seenByBob()).toBe(fullHealth);
-  // At the middle of Bob, 0.7 m below the eye and 32 m away.
-  await look(cid, DEGREES_TO_OPPONENT, 1.25);
+  await faceEachOther(bob, cid);
+  await playSlice(pages, 0);
+  expect(await seenByCid()).toBe(fullHealth);
+  // At the middle of Bob, 0.7 m below the eye and 34 m away.
+  await look(cid, 0, 1.18);
   await placeZone(cid);
 
   // A shot can miss, but hardly all of them.
-  for (let slice = 0; slice < 3; slice++) {
+  for (let slice = 1; slice < 4; slice++) {
     await playSlice(pages, slice);
     if ((await seenByCid()) < fullHealth) break;
     await cid.keyboard.press("e");

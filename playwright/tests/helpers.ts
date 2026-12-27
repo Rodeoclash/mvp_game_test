@@ -75,6 +75,34 @@ export async function holdUntil(page: Page, key: string, ticks: number) {
   await page.keyboard.up(key);
 }
 
+/**
+ * Taps a key, by its `code`, once for each of exactly `ticks` ticks. A key that
+ * is held, as in `holdUntil`, can count for a few more.
+ */
+export async function tapFor(
+  page: Page,
+  code: string,
+  ticks: number,
+): Promise<void> {
+  await page.evaluate(
+    async ([code, ticks]) => {
+      const readout = document.querySelector('[data-testid="ticks-used"]');
+      const used = () => Number(readout?.textContent);
+      const end = used() + ticks;
+      while (used() < end) {
+        const before = used();
+        // Both before the next tick, which would see the key held otherwise.
+        window.dispatchEvent(new KeyboardEvent("keydown", { code }));
+        window.dispatchEvent(new KeyboardEvent("keyup", { code }));
+        while (used() === before) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+      }
+    },
+    [code, ticks] as const,
+  );
+}
+
 /** Turns the view, in degrees. */
 export async function look(
   page: Page,
