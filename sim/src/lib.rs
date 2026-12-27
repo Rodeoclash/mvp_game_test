@@ -4,15 +4,18 @@
 pub mod abi;
 pub mod angle;
 mod blocking;
+pub mod bot;
 mod cast;
 mod combat;
 pub mod config;
 pub mod error;
 #[cfg(test)]
 mod fixtures;
+mod grenade;
 mod level;
 pub mod map;
 mod movement;
+mod nav;
 pub mod plan;
 pub mod resolve;
 pub mod rng;
@@ -20,11 +23,13 @@ pub mod state;
 pub mod trace;
 mod zone;
 
+use crate::bot::Style;
 use crate::config::Config;
 pub use crate::error::SimError;
 use crate::level::Level;
 use crate::map::{Map, Spawn};
 use crate::movement::Mover;
+use crate::nav::Nav;
 pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::state::{Player, State};
@@ -35,14 +40,17 @@ pub struct Sim {
     spawns: Vec<Spawn>,
     level: Level,
     mover: Mover,
+    nav: Nav,
 }
 
 impl Sim {
     pub fn new(config_json: &[u8], map_json: &[u8]) -> Result<Sim, SimError> {
         let config = Config::parse(config_json)?;
         let map = Map::parse(map_json, config.arena_scale)?;
+        let level = Level::new(map.colliders()?);
         Ok(Sim {
-            level: Level::new(map.colliders()?),
+            nav: Nav::new(&map, &level.bounds(), &config),
+            level,
             mover: Mover::new(&config),
             spawns: map.spawns,
             config,
@@ -63,6 +71,37 @@ impl Sim {
     /// Ticks that a zone of `radius` takes from the frames of its plan.
     pub fn zone_reserved_ticks(&self, radius: f32) -> Result<u32, SimError> {
         self.config.zone_reserved_ticks(radius).map(u32::from)
+    }
+
+    /// Ticks that a throw takes from the frames of its plan.
+    pub fn grenade_reserved_ticks(&self) -> u32 {
+        self.config.grenade_reserved_ticks().into()
+    }
+
+    /// Where the grenade would be after each tick up to its blast if the player
+    /// at index `player` threw one at `target` right now, whether or not it has
+    /// one. The last position is that of the blast.
+    pub fn grenade_path(
+        &self,
+        state: &[u8],
+        player: u32,
+        target: [f32; 3],
+    ) -> Result<Vec<[f32; 3]>, SimError> {
+        let mut state = State::decode(state)?;
+        let player = state.player_mut(player)?;
+        if !target.iter().all(|value| value.is_finite()) {
+            return Err(SimError::PlanBadTarget);
+        }
+        Ok(grenade::path(player, target, &self.config, &self.level).collect())
+    }
+
+    /// The encoded plan of a bot that plays the player at index `player` in this
+    /// `style`. Always valid, and always the same for the same arguments. A dead
+    /// player and one without living enemies get the empty plan.
+    pub fn bot_plan(&self, state: &[u8], player: u32, style: Style) -> Result<Vec<u8>, SimError> {
+        let mut state = State::decode(state)?;
+        state.player_mut(player)?;
+        Ok(bot::plan(self, &state, player as usize, style).encode())
     }
 
     /// The point of the level under the crosshair of the player at index
@@ -100,6 +139,7 @@ impl Sim {
             next_bullet_id: 0,
             players,
             bullets: Vec::new(),
+            grenades: Vec::new(),
         }
         .encode())
     }
@@ -120,7 +160,8 @@ impl Sim {
     /// equals previewing their concatenation, if both name the same zone: a zone
     /// belongs to its plan and is not remembered in the state. Each plan has to
     /// respect the budget by itself; the caller limits the total. The others
-    /// block the way from where they are in `state`.
+    /// block the way from where they are in `state`. A throw is only checked; see
+    /// [`Sim::grenade_path`].
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)
     }

@@ -65,6 +65,16 @@ fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     })
 }
 
+/// A plan that throws a grenade around the middle of the arena.
+fn valid_plan_with_throw() -> impl Strategy<Value = Plan> {
+    let target = (-9f32..9.0, 0f32..5.0, -13f32..7.0);
+    (valid_plan(), target).prop_map(|(mut plan, (x, y, z))| {
+        plan.frames
+            .truncate(TICKS - sim().grenade_reserved_ticks() as usize);
+        plan.throw([x, y, z])
+    })
+}
+
 /// Players in the middle of the arena, by x, z and yaw. From their spawns,
 /// random zones would hardly see anyone.
 #[derive(Clone, Debug)]
@@ -77,7 +87,11 @@ struct Brawl {
 fn valid_brawl() -> impl Strategy<Value = Brawl> {
     (2usize..=6, 1usize..=4).prop_flat_map(|(players, slices)| {
         let place = (-5f32..5.0, -9f32..3.0, 0i32..36000);
-        let plan = prop_oneof![4 => valid_plan_with_zone(), 1 => valid_plan()];
+        let plan = prop_oneof![
+            4 => valid_plan_with_zone(),
+            2 => valid_plan_with_throw(),
+            1 => valid_plan(),
+        ];
         let slices = vec(vec(plan, players), slices);
         (any::<u64>(), vec(place, players), slices).prop_map(|(seed, places, slices)| Brawl {
             seed,
@@ -242,20 +256,36 @@ proptest! {
             let mut frags: Vec<_> = state.players.iter().map(|player| player.frags).collect();
             let mut in_flight: Vec<_> = state.bullets.iter().map(|bullet| bullet.id).collect();
             for tick in &ticks {
+                let alive = |health: &[u32]| health.iter().filter(|health| **health > 0).count();
+                let alive_before = alive(&health);
+                let mut kills = 0;
                 for event in &tick.events {
                     match event.kind {
-                        EventKind::Shot { .. } => in_flight.push(event.bullet),
-                        EventKind::Hit { victim, killed } => {
-                            in_flight.retain(|id| *id != event.bullet);
+                        EventKind::Shot { bullet, .. } => in_flight.push(bullet),
+                        EventKind::Hit { bullet, victim, killed } => {
+                            in_flight.retain(|id| *id != bullet);
                             let health = &mut health[usize::from(victim)];
                             prop_assert_eq!(killed, (1..=25).contains(health));
                             *health = health.saturating_sub(25);
                             frags[usize::from(event.owner)] += i32::from(killed);
+                            kills += usize::from(killed);
                             prop_assert_ne!(event.owner, victim);
                         }
-                        EventKind::Impact => in_flight.retain(|id| *id != event.bullet),
+                        EventKind::Impact { bullet } => in_flight.retain(|id| *id != bullet),
+                        EventKind::Blast => {}
+                        EventKind::BlastHit { victim, damage, killed } => {
+                            prop_assert!((1..=100).contains(&damage));
+                            let health = &mut health[usize::from(victim)];
+                            *health = health.saturating_sub(damage);
+                            let suicide = event.owner == victim;
+                            let frag = if suicide { -1 } else { 1 };
+                            frags[usize::from(event.owner)] += if killed { frag } else { 0 };
+                            kills += usize::from(killed);
+                        }
                     }
                 }
+                // Every death counts once.
+                prop_assert_eq!(alive_before - alive(&health), kills);
                 let shown: Vec<_> = tick.players.iter().map(|player| player.health).collect();
                 prop_assert_eq!(&shown, &health);
                 // Bullets that leave over the walls do so without an event.
@@ -274,7 +304,7 @@ proptest! {
             // nobody comes near.
             for (index, plan) in plans.iter().enumerate() {
                 let alone = State { players: vec![state.players[index]], ..state.clone() };
-                let alone = State { bullets: vec![], ..alone };
+                let alone = State { bullets: vec![], grenades: vec![], ..alone };
                 let preview = sim.preview(&alone.encode(), 0, &plan.encode()).unwrap();
                 let undisturbed = ticks_alone(&state, &ticks, index);
                 for (alone, tick) in decode_trace(&preview.trace).iter().zip(&ticks[..undisturbed]) {
@@ -304,7 +334,8 @@ proptest! {
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
         // Each part names the zone again.
-        let part = |frames: &[Frame]| Plan { frames: frames.to_vec(), zone: plan.zone }.encode();
+        let part =
+            |frames: &[Frame]| Plan { frames: frames.to_vec(), action: plan.action }.encode();
         let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
         let first = sim.preview(&start, 0, &part(first)).unwrap();
         let second = sim.preview(&first.state, 0, &part(second)).unwrap();

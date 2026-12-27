@@ -3,7 +3,10 @@
 
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
-use rapier3d::prelude::{ColliderSet, QueryFilter, QueryPipeline, Ray, RigidBodySet, Vector};
+use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::prelude::{
+    Capsule, ColliderSet, Pose, QueryFilter, QueryPipeline, Ray, RigidBodySet, Vector,
+};
 
 use crate::cast::CapsuleCasts;
 
@@ -59,5 +62,27 @@ impl Level {
         self.queries()
             .cast_ray(&Ray::new(origin, direction), max, true)
             .map(|(_collider, time)| time)
+    }
+
+    /// The first touch of a ball that moves from `center` at `velocity` for
+    /// `max` seconds: when, and the unit normal of the surface. Surfaces that it
+    /// touches from the start only count if it moves towards them.
+    pub fn cast_ball(
+        &self,
+        center: Vector,
+        velocity: Vector,
+        radius: f32,
+        max: f32,
+    ) -> Option<(f32, Vector)> {
+        // A capsule without length, because `CapsuleCasts` is precise and Parry's
+        // casts are not.
+        let ball = Capsule::new(Vector::ZERO, Vector::ZERO, radius);
+        let options = ShapeCastOptions {
+            stop_at_penetration: false,
+            ..ShapeCastOptions::with_max_time_of_impact(max)
+        };
+        self.queries()
+            .cast_shape(&Pose::from_translation(center), velocity, &ball, options)
+            .map(|(_collider, hit)| (hit.time_of_impact, hit.normal1))
     }
 }

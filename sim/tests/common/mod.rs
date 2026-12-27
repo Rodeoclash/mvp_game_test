@@ -3,14 +3,19 @@
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use fps_sim::Sim;
-use fps_sim::plan::{Frame, Zone};
+use fps_sim::bot::Style;
+use fps_sim::config::Config;
+use fps_sim::plan::{self, Action, Frame, Zone};
 use fps_sim::rng::Rng;
 use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
 use fps_sim::trace::{self, Event, EventKind, ZONE_LIVE};
 use serde_json::Value;
 
 const CONFIG: &[u8] = include_bytes!("../../../server/priv/sim_fixtures/config.json");
-const MAP: &[u8] = include_bytes!("../../../server/priv/static/maps/arena01.json");
+
+/// The map that most tests play on.
+pub const ARENA: &str = "arena01";
+pub const OFFICE: &str = "office01";
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
@@ -38,12 +43,29 @@ pub const WEST: i32 = 9000;
 pub const SOUTH: i32 = 18000;
 pub const EAST: i32 = 27000;
 
+/// The file of a map.
+pub fn map(name: &str) -> &'static [u8] {
+    match name {
+        ARENA => include_bytes!("../../../server/priv/static/maps/arena01.json"),
+        OFFICE => include_bytes!("../../../server/priv/static/maps/office01.json"),
+        other => panic!("unknown map {other}"),
+    }
+}
+
 pub fn sim() -> Sim {
-    Sim::new(CONFIG, MAP).unwrap()
+    sim_on(ARENA)
+}
+
+pub fn sim_on(map: &str) -> Sim {
+    sim_on_with(map, &[])
 }
 
 /// The simulation with some constants of the fixture config changed.
 pub fn sim_with(constants: &[(&str, f64)]) -> Sim {
+    sim_on_with(ARENA, constants)
+}
+
+pub fn sim_on_with(name: &str, constants: &[(&str, f64)]) -> Sim {
     let mut config: Value = serde_json::from_slice(CONFIG).unwrap();
     for (key, value) in constants {
         assert!(!config[key].is_null(), "unknown constant {key}");
@@ -54,14 +76,14 @@ pub fn sim_with(constants: &[(&str, f64)]) -> Sim {
             (*value).into()
         };
     }
-    Sim::new(config.to_string().as_bytes(), MAP).unwrap()
+    Sim::new(config.to_string().as_bytes(), map(name)).unwrap()
 }
 
 /// One player's input for a slice, built frame by frame.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub frames: Vec<Frame>,
-    pub zone: Option<Zone>,
+    pub action: Action,
 }
 
 impl Plan {
@@ -73,17 +95,26 @@ impl Plan {
 
     /// Sets the overwatch zone.
     pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
-        self.zone = Some(Zone { anchor, radius });
+        self.action = Action::Watch(Zone { anchor, radius });
+        self
+    }
+
+    /// Throws a grenade as the slice begins.
+    pub fn throw(mut self, target: [f32; 3]) -> Plan {
+        self.action = Action::Throw(target);
         self
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
-        bytes.push(u8::from(self.zone.is_some()));
-        if let Some(Zone { anchor, radius }) = self.zone {
-            for value in anchor.into_iter().chain([radius]) {
-                bytes.extend(value.to_le_bytes());
-            }
+        let (action, values) = match self.action {
+            Action::None => (0, vec![]),
+            Action::Watch(Zone { anchor, radius }) => (1, [&anchor[..], &[radius]].concat()),
+            Action::Throw(target) => (2, target.to_vec()),
+        };
+        bytes.push(action);
+        for value in values {
+            bytes.extend(value.to_le_bytes());
         }
         for frame in &self.frames {
             bytes.extend([
@@ -141,10 +172,18 @@ pub struct TraceBullet {
     pub pos: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceGrenade {
+    pub owner: u8,
+    pub pos: [f32; 3],
+    pub fuse: i32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
     pub players: Vec<TracePoint>,
     pub bullets: Vec<TraceBullet>,
+    pub grenades: Vec<TraceGrenade>,
     pub events: Vec<Event>,
 }
 
@@ -197,25 +236,44 @@ impl Reader<'_> {
         }
     }
 
+    fn grenade(&mut self) -> TraceGrenade {
+        TraceGrenade {
+            owner: self.u8(),
+            pos: self.vector(),
+            fuse: self.i32(),
+        }
+    }
+
+    fn bool(&mut self) -> bool {
+        match self.u8() {
+            0 => false,
+            1 => true,
+            other => panic!("{other} is not a boolean"),
+        }
+    }
+
     fn event(&mut self) -> Event {
         let kind = self.u8();
         Event {
-            bullet: self.u32(),
             owner: self.u8(),
             point: self.vector(),
             kind: match kind {
                 trace::SHOT => EventKind::Shot {
+                    bullet: self.u32(),
                     direction: self.vector(),
                 },
                 trace::HIT => EventKind::Hit {
+                    bullet: self.u32(),
                     victim: self.u8(),
-                    killed: match self.u8() {
-                        0 => false,
-                        1 => true,
-                        other => panic!("killed is {other}"),
-                    },
+                    killed: self.bool(),
                 },
-                trace::IMPACT => EventKind::Impact,
+                trace::IMPACT => EventKind::Impact { bullet: self.u32() },
+                trace::BLAST => EventKind::Blast,
+                trace::BLAST_HIT => EventKind::BlastHit {
+                    victim: self.u8(),
+                    damage: self.u32(),
+                    killed: self.bool(),
+                },
                 other => panic!("unknown event {other}"),
             },
         }
@@ -230,6 +288,7 @@ pub fn decode_trace(trace: &[u8]) -> Vec<Tick> {
         .map(|_| Tick {
             players: (0..player_count).map(|_| reader.player()).collect(),
             bullets: (0..reader.u32()).map(|_| reader.bullet()).collect(),
+            grenades: (0..reader.u8()).map(|_| reader.grenade()).collect(),
             events: (0..reader.u32()).map(|_| reader.event()).collect(),
         })
         .collect();
@@ -311,6 +370,7 @@ pub fn match_of(players: &[Player]) -> State {
         next_bullet_id: 0,
         players: players.to_vec(),
         bullets: vec![],
+        grenades: vec![],
     }
 }
 
@@ -338,38 +398,56 @@ pub fn play(sim: &Sim, state: &State, plans: &[Plan]) -> (State, Vec<Tick>) {
 /// A match recorded in `golden.json`.
 pub struct Scenario {
     pub name: &'static str,
+    pub map: &'static str,
     pub seed: u64,
     /// Per slice, one plan per player.
     pub slices: Vec<Vec<Plan>>,
 }
 
-pub fn scenarios() -> [Scenario; 5] {
+pub fn scenarios() -> [Scenario; 7] {
     [
         Scenario {
             name: "solo_walk_turn_jump",
+            map: ARENA,
             seed: 0,
             slices: solo_walk_turn_jump(),
         },
         Scenario {
             name: "ramp_and_step",
+            map: ARENA,
             seed: 0,
             slices: ramp_and_step(),
         },
         Scenario {
             name: "six_players_mixed",
+            map: ARENA,
             seed: 0,
             slices: six_players_mixed(),
         },
         Scenario {
             name: "combat",
+            map: ARENA,
             // Above 2^53, where a host that reads it as a double would lose bits.
             seed: 0xfedc_ba98_7654_3211,
             slices: combat(),
         },
         Scenario {
             name: "blocking",
+            map: ARENA,
             seed: 0,
             slices: blocking(),
+        },
+        Scenario {
+            name: "grenades",
+            map: ARENA,
+            seed: 0,
+            slices: grenades(),
+        },
+        Scenario {
+            name: "bots",
+            map: OFFICE,
+            seed: 7,
+            slices: bots(7),
         },
     ]
 }
@@ -413,7 +491,7 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
     let mut plan = || Plan {
         frames: (0..TICKS).map(|_| random.frame()).collect(),
-        zone: None,
+        action: Action::None,
     };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
 }
@@ -474,6 +552,47 @@ fn blocking() -> Vec<Vec<Plan>> {
         ],
         vec![back.clone(), forward(60), forward(60), back],
     ]
+}
+
+/// Player 0 hurts player 2 with a grenade, and player 1 throws one against the
+/// east wall. Player 0 tries again too early, and once more when it has a grenade
+/// again, which bounces off a pillar.
+fn grenades() -> Vec<Vec<Plan>> {
+    let at_2 = [-16.0, 0.0, 6.0];
+    let all_idle = || vec![idle(); 4];
+    let mut slices = vec![all_idle(); 8];
+    slices[0][0] = forward(24).throw(at_2);
+    slices[0][1] = idle().throw([20.0, 2.0, 10.0]);
+    slices[1][0] = idle().throw(at_2);
+    slices[1][3] = forward(60);
+    slices[6][0] = idle().throw([-10.0, 3.0, 0.0]);
+    slices
+}
+
+/// One bot of each style. The plans are recorded like anyone's.
+fn bots(seed: u64) -> Vec<Vec<Plan>> {
+    let sim = sim_on(OFFICE);
+    let mut state = sim.initial_state(5, seed).unwrap();
+    (0..10)
+        .map(|_| {
+            let plans: Vec<Plan> = (0..)
+                .zip(Style::ALL)
+                .map(|(player, style)| bot_plan(&sim, &state, player, style))
+                .collect();
+            state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
+            plans
+        })
+        .collect()
+}
+
+/// A bot's plan, which has to be valid.
+pub fn bot_plan(sim: &Sim, state: &[u8], player: u32, style: Style) -> Plan {
+    let bytes = sim.bot_plan(state, player, style).unwrap();
+    assert_eq!(sim.validate_plan(&bytes), Ok(()), "{player} {style:?}");
+    let config = Config::parse(CONFIG).unwrap();
+    let mut plans = plan::decode_all(&bytes, 1, &config).unwrap();
+    let plan::Plan { action, frames } = plans.remove(0);
+    Plan { frames, action }
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no

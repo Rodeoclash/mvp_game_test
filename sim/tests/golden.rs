@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Plan, encode_plans, scenarios, sim};
+use common::{Plan, encode_plans, scenarios, sim_on};
 use serde::{Deserialize, Serialize};
 
 const PATH: &str = concat!(
@@ -21,6 +21,8 @@ struct Golden {
 #[serde(deny_unknown_fields)]
 struct GoldenScenario {
     name: String,
+    /// The level's file name without its extension.
+    map: String,
     player_count: usize,
     /// 16 lowercase hex digits, because JSON numbers lose bits in JavaScript.
     seed: String,
@@ -41,10 +43,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn replay() -> Golden {
-    let sim = sim();
     let scenarios = scenarios()
         .into_iter()
         .map(|scenario| {
+            let sim = sim_on(scenario.map);
             let player_count = scenario.slices[0].len();
             let mut state = sim
                 .initial_state(player_count as u32, scenario.seed)
@@ -66,6 +68,7 @@ fn replay() -> Golden {
                 .collect();
             GoldenScenario {
                 name: scenario.name.to_owned(),
+                map: scenario.map.to_owned(),
                 player_count,
                 seed: format!("{:016x}", scenario.seed),
                 slices,

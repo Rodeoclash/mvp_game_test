@@ -1,19 +1,30 @@
 //! One player's input for a slice.
 //!
-//! Little-endian: `u16 frame_count`, `has_zone: u8` (0 or 1), if it is 1 the
-//! zone as `anchor: 3 x f32` and `radius: f32`, then per frame `forward: i8`,
-//! `strafe: i8`, `flags: u8` (bit 0 = jump), `yaw_delta: i16`,
-//! `pitch_delta: i16` in centidegrees. Positive yaw turns left seen from above,
-//! positive pitch looks up. Frames missing up to the end of the slice mean
-//! "stand still". A zone reserves ticks at the end of the slice, which leaves
-//! room for fewer frames.
+//! Little-endian: `u16 frame_count`, `action: u8`, what the action adds, then
+//! the frames. The actions are:
+//!
+//! - 0, none: adds nothing.
+//! - 1, watch a zone: `anchor: 3 x f32`, `radius: f32`.
+//! - 2, throw a grenade as the slice begins: `target: 3 x f32`.
+//!
+//! A frame is `forward: i8`, `strafe: i8`, `flags: u8` (bit 0 = jump),
+//! `yaw_delta: i16`, `pitch_delta: i16` in centidegrees. Positive yaw turns left
+//! seen from above, positive pitch looks up. Frames missing up to the end of the
+//! slice mean "stand still". A zone and a throw reserve ticks at the end of the
+//! slice, which leaves room for fewer frames.
 
 use crate::config::Config;
 use crate::error::SimError;
+use crate::state::put_vector;
 
 pub const HEADER_LEN: usize = 3;
 pub const ZONE_LEN: usize = 16;
+pub const TARGET_LEN: usize = 12;
 pub const FRAME_LEN: usize = 7;
+
+const NO_ACTION: u8 = 0;
+const WATCH: u8 = 1;
+const THROW: u8 = 2;
 
 const JUMP: u8 = 1;
 
@@ -33,20 +44,92 @@ pub struct Zone {
     pub radius: f32,
 }
 
+/// What a player does with the slice besides moving.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Action {
+    #[default]
+    None,
+    Watch(Zone),
+    /// Throws a grenade towards this point.
+    Throw([f32; 3]),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
-    pub zone: Option<Zone>,
+    pub action: Action,
     pub frames: Vec<Frame>,
 }
 
-impl Zone {
-    fn decode(bytes: &[u8; ZONE_LEN]) -> Zone {
-        let (floats, _) = bytes.as_chunks::<4>();
-        let float = |index: usize| f32::from_le_bytes(floats[index]);
-        Zone {
-            anchor: [float(0), float(1), float(2)],
-            radius: float(3),
+impl Action {
+    pub fn zone(&self) -> Option<Zone> {
+        match self {
+            Action::Watch(zone) => Some(*zone),
+            Action::None | Action::Throw(_) => None,
         }
+    }
+
+    /// Splits the action called `kind` from the bytes after it.
+    fn split_first(kind: u8, bytes: &[u8]) -> Option<(Action, &[u8])> {
+        match kind {
+            NO_ACTION => Some((Action::None, bytes)),
+            WATCH => {
+                let (zone, rest) = bytes.split_first_chunk::<ZONE_LEN>()?;
+                let [x, y, z, radius] = floats(zone);
+                let anchor = [x, y, z];
+                Some((Action::Watch(Zone { anchor, radius }), rest))
+            }
+            THROW => {
+                let (target, rest) = bytes.split_first_chunk::<TARGET_LEN>()?;
+                Some((Action::Throw(floats(target)), rest))
+            }
+            _ => None,
+        }
+    }
+
+    /// Checks the action. Returns the ticks it reserves.
+    fn reserved_ticks(&self, config: &Config) -> Result<u16, SimError> {
+        let is_finite = |point: &[f32; 3]| point.iter().all(|value| value.is_finite());
+        match self {
+            Action::None => Ok(0),
+            Action::Watch(zone) if is_finite(&zone.anchor) => {
+                config.zone_reserved_ticks(zone.radius)
+            }
+            Action::Watch(_) => Err(SimError::PlanBadZone),
+            Action::Throw(target) if is_finite(target) => Ok(config.grenade_reserved_ticks()),
+            Action::Throw(_) => Err(SimError::PlanBadTarget),
+        }
+    }
+}
+
+/// Reads `N` floats from the start of `bytes`, which has to be long enough.
+fn floats<const N: usize>(bytes: &[u8]) -> [f32; N] {
+    let (words, _) = bytes.as_chunks::<4>();
+    std::array::from_fn(|index| f32::from_le_bytes(words[index]))
+}
+
+impl Plan {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(HEADER_LEN + ZONE_LEN + FRAME_LEN * self.frames.len());
+        bytes.extend((self.frames.len() as u16).to_le_bytes());
+        match self.action {
+            Action::None => bytes.push(NO_ACTION),
+            Action::Watch(Zone { anchor, radius }) => {
+                bytes.push(WATCH);
+                put_vector(&mut bytes, anchor);
+                bytes.extend(radius.to_le_bytes());
+            }
+            Action::Throw(target) => {
+                bytes.push(THROW);
+                put_vector(&mut bytes, target);
+            }
+        }
+        for frame in &self.frames {
+            let flags = if frame.jump { JUMP } else { 0 };
+            bytes.extend([frame.forward as u8, frame.strafe as u8, flags]);
+            bytes.extend(frame.yaw_delta.to_le_bytes());
+            bytes.extend(frame.pitch_delta.to_le_bytes());
+        }
+        bytes
     }
 }
 
@@ -78,7 +161,7 @@ impl Frame {
 
 /// A plan whose frames are not validated yet.
 struct Encoded<'a> {
-    zone: Option<Zone>,
+    action: Action,
     frames: &'a [[u8; FRAME_LEN]],
 }
 
@@ -88,26 +171,17 @@ impl<'a> Encoded<'a> {
         let (header, body) = bytes
             .split_first_chunk::<HEADER_LEN>()
             .ok_or(SimError::BadPlanEncoding)?;
-        let [count0, count1, has_zone] = *header;
-        let (zone, body) = match has_zone {
-            0 => (None, body),
-            1 => {
-                let (zone, body) = body
-                    .split_first_chunk::<ZONE_LEN>()
-                    .ok_or(SimError::BadPlanEncoding)?;
-                (Some(Zone::decode(zone)), body)
-            }
-            _ => return Err(SimError::BadPlanEncoding),
-        };
+        let [count0, count1, kind] = *header;
+        let (action, body) = Action::split_first(kind, body).ok_or(SimError::BadPlanEncoding)?;
         let frames_len = FRAME_LEN * usize::from(u16::from_le_bytes([count0, count1]));
         let (frames, rest) = body
             .split_at_checked(frames_len)
             .ok_or(SimError::BadPlanEncoding)?;
         let frames = frames.as_chunks().0;
-        Ok((Encoded { zone, frames }, rest))
+        Ok((Encoded { action, frames }, rest))
     }
 
-    /// Checks the zone and the budget. The frames are checked as they are read.
+    /// Checks the action and the budget. The frames are checked as they are read.
     fn frames(
         &self,
         config: &Config,
@@ -116,14 +190,9 @@ impl<'a> Encoded<'a> {
         if self.frames.len() > usize::from(ticks) {
             return Err(SimError::PlanTooLong);
         }
-        if let Some(Zone { anchor, radius }) = self.zone {
-            if !anchor.iter().all(|value| value.is_finite()) {
-                return Err(SimError::PlanBadZone);
-            }
-            let reserved = config.zone_reserved_ticks(radius)?;
-            if self.frames.len() > usize::from(ticks - reserved) {
-                return Err(SimError::PlanOverBudget);
-            }
+        let reserved = self.action.reserved_ticks(config)?;
+        if self.frames.len() > usize::from(ticks - reserved) {
+            return Err(SimError::PlanOverBudget);
         }
         let turn_cap = config.turn_cap;
         Ok(self
@@ -139,7 +208,7 @@ pub fn decode(
     config: &Config,
 ) -> Result<
     (
-        Option<Zone>,
+        Action,
         impl ExactSizeIterator<Item = Result<Frame, SimError>>,
     ),
     SimError,
@@ -148,7 +217,7 @@ pub fn decode(
     if !rest.is_empty() {
         return Err(SimError::BadPlanEncoding);
     }
-    Ok((plan.zone, plan.frames(config)?))
+    Ok((plan.action, plan.frames(config)?))
 }
 
 /// Decodes and validates exactly `count` plans stored back to back.
@@ -157,7 +226,7 @@ pub fn decode_all(mut bytes: &[u8], count: usize, config: &Config) -> Result<Vec
     for _ in 0..count {
         let (plan, rest) = Encoded::split_first(bytes)?;
         plans.push(Plan {
-            zone: plan.zone,
+            action: plan.action,
             frames: plan.frames(config)?.collect::<Result<_, _>>()?,
         });
         bytes = rest;
@@ -171,7 +240,7 @@ pub fn decode_all(mut bytes: &[u8], count: usize, config: &Config) -> Result<Vec
 
 /// Checks that `bytes` is exactly one valid plan.
 pub fn validate(bytes: &[u8], config: &Config) -> Result<(), SimError> {
-    let (_zone, mut frames) = decode(bytes, config)?;
+    let (_action, mut frames) = decode(bytes, config)?;
     frames.try_for_each(|frame| frame.map(drop))
 }
 
@@ -198,6 +267,15 @@ mod tests {
         for value in anchor.into_iter().chain([radius]) {
             bytes.extend(value.to_le_bytes());
         }
+        bytes.resize(bytes.len() + FRAME_LEN * usize::from(count), 0);
+        bytes
+    }
+
+    /// `count` idle frames and a throw.
+    fn plan_with_throw(count: u16, target: [f32; 3]) -> Vec<u8> {
+        let mut bytes = count.to_le_bytes().to_vec();
+        bytes.push(2);
+        bytes.extend(target.map(f32::to_le_bytes).as_flattened());
         bytes.resize(bytes.len() + FRAME_LEN * usize::from(count), 0);
         bytes
     }
@@ -255,17 +333,24 @@ mod tests {
     }
 
     #[test]
-    fn zone_flag_and_length_must_agree() {
+    fn action_and_length_must_agree() {
         let with_zone = plan_with_zone(2, [1.0, 2.0, 3.0], 1.0);
-        let mut unknown_flag = with_zone.clone();
-        unknown_flag[2] = 2;
-        let mut without_flag = with_zone.clone();
-        without_flag[2] = 0;
+        let with_throw = plan_with_throw(2, [1.0, 2.0, 3.0]);
+        let relabelled = |bytes: &[u8], action| {
+            let mut bytes = bytes.to_vec();
+            bytes[2] = action;
+            bytes
+        };
         for bytes in [
             &with_zone[..HEADER_LEN + ZONE_LEN - 1],
             &with_zone[..with_zone.len() - 1],
-            &unknown_flag,
-            &without_flag,
+            &with_throw[..HEADER_LEN + TARGET_LEN - 1],
+            &with_throw[..with_throw.len() - 1],
+            &relabelled(&with_zone, 0),
+            &relabelled(&with_zone, 2),
+            &relabelled(&with_zone, 3),
+            &relabelled(&with_throw, 0),
+            &relabelled(&with_throw, 1),
         ] {
             assert_eq!(check(bytes), Err(SimError::BadPlanEncoding));
         }
@@ -277,30 +362,39 @@ mod tests {
         let bytes = [
             plan_with_zone(1, [1.0, -2.0, 3.5], 0.75),
             plan(&[]),
-            plan(&[[1, 0, 0, 0, 0, 0, 0]]),
+            plan_with_throw(1, [4.0, 5.0, -6.5]),
+            plan(&[[1, 0xff, 1, 0x02, 0x01, 0xfe, 0xff]]),
         ]
         .concat();
         let zone = Zone {
             anchor: [1.0, -2.0, 3.5],
             radius: 0.75,
         };
-        let forward = Frame {
+        let frame = Frame {
             forward: 1,
-            ..Frame::default()
+            strafe: -1,
+            jump: true,
+            yaw_delta: 258,
+            pitch_delta: -2,
         };
         let expected = [
             Plan {
-                zone: Some(zone),
+                action: Action::Watch(zone),
                 frames: vec![Frame::default()],
             },
             Plan::default(),
             Plan {
-                zone: None,
-                frames: vec![forward],
+                action: Action::Throw([4.0, 5.0, -6.5]),
+                frames: vec![Frame::default()],
+            },
+            Plan {
+                action: Action::None,
+                frames: vec![frame],
             },
         ];
-        assert_eq!(decode_all(&bytes, 3, &config).unwrap(), expected);
-        for count in [2, 4] {
+        assert_eq!(decode_all(&bytes, 4, &config).unwrap(), expected);
+        assert_eq!(expected.map(|plan| plan.encode()).concat(), bytes);
+        for count in [3, 5] {
             assert_eq!(
                 decode_all(&bytes, count, &config),
                 Err(SimError::BadPlanEncoding)
@@ -340,6 +434,26 @@ mod tests {
             assert_eq!(
                 check(&plan_with_zone(most + 1, [0.0; 3], radius)),
                 Err(error)
+            );
+        }
+    }
+
+    #[test]
+    fn throw_needs_a_finite_target_and_reserves_its_share() {
+        // 0.6 of 60 ticks are reserved.
+        assert_eq!(check(&plan_with_throw(24, [f32::MAX; 3])), Ok(()));
+        assert_eq!(
+            check(&plan_with_throw(25, [0.0; 3])),
+            Err(SimError::PlanOverBudget)
+        );
+        assert_eq!(
+            check(&plan_with_throw(61, [0.0; 3])),
+            Err(SimError::PlanTooLong)
+        );
+        for value in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                check(&plan_with_throw(25, [0.0, value, 0.0])),
+                Err(SimError::PlanBadTarget)
             );
         }
     }

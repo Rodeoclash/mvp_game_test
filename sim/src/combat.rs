@@ -14,9 +14,14 @@ use crate::state::{Bullet, Player, State};
 use crate::trace::{Event, EventKind};
 use crate::zone::Cone;
 
+/// The middle of the body that stands at `feet`.
+pub fn body_center(feet: Vector, config: &Config) -> Vector {
+    feet + Vector::new(0.0, config.player_height / 2.0, 0.0)
+}
+
 /// The middle of the player's body, which is what gets aimed at.
-fn center(player: &Player, config: &Config) -> Vector {
-    Vector::from(player.pos) + Vector::new(0.0, config.player_height / 2.0, 0.0)
+pub fn center(player: &Player, config: &Config) -> Vector {
+    body_center(player.pos.into(), config)
 }
 
 /// The nearest living enemy whose centre is inside `cone` and in line of sight.
@@ -118,10 +123,10 @@ pub fn shoot(
         owner: shooter as u8,
     });
     events.push(Event {
-        bullet: id,
         owner: shooter as u8,
         point: cone.eye.into(),
         kind: EventKind::Shot {
+            bullet: id,
             direction: direction.into(),
         },
     });
@@ -197,10 +202,9 @@ pub fn move_bullets(
             false
         } else if wall.is_some() {
             events.push(Event {
-                bullet: bullet.id,
                 owner: bullet.owner,
                 point: bullet.pos,
-                kind: EventKind::Impact,
+                kind: EventKind::Impact { bullet: bullet.id },
             });
             false
         } else {
@@ -220,10 +224,10 @@ pub fn move_bullets(
             *frags = frags.saturating_add(1);
         }
         events.push(Event {
-            bullet: bullet.id,
             owner: bullet.owner,
             point: bullet.pos,
             kind: EventKind::Hit {
+                bullet: bullet.id,
                 victim: victim as u8,
                 killed,
             },

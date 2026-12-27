@@ -7,33 +7,49 @@
 //!   player's zone was live),
 //! - `u32 bullet_count`, then per bullet in flight `id: u32`, `owner: u8`,
 //!   `pos: 3 x f32`,
-//! - `u32 event_count`, then per event `kind: u8`, `bullet: u32`, `owner: u8`,
+//! - `u8 grenade_count`, then per grenade that is still to go off `owner: u8`,
+//!   `pos: 3 x f32`, `fuse: i32`, the ticks left,
+//! - `u32 event_count`, then per event `kind: u8`, `owner: u8`,
 //!   `point: 3 x f32` and what the kind adds:
-//!   - 1, shot: `direction: 3 x f32`, a unit vector. `point` is the muzzle.
-//!   - 2, hit: `victim: u8`, `killed: u8` (0 or 1).
-//!   - 3, impact on the level: nothing.
+//!   - 1, shot: `bullet: u32`, `direction: 3 x f32`, a unit vector. `point` is
+//!     the muzzle.
+//!   - 2, a bullet hits a player: `bullet: u32`, `victim: u8`, `killed: u8` (0
+//!     or 1).
+//!   - 3, a bullet hits the level: `bullet: u32`.
+//!   - 4, blast: nothing. `point` is the grenade.
+//!   - 5, a blast hurts a player: `victim: u8`, `damage: u32`, `killed: u8` (0
+//!     or 1). `point` is the grenade.
 //!
-//! Players and bullets are as they are at the end of the tick. The events are
-//! the shots in player order, then the impacts in bullet order, then the hits in
-//! the order they took effect. A bullet that leaves the level just stops being
-//! listed.
+//! `owner` is the player who fired the bullet or threw the grenade. `damage` may
+//! be more than the health that was left.
+//!
+//! Players, bullets and grenades are as they are at the end of the tick. The
+//! events are the shots in player order, then the bullets that hit the level in
+//! bullet order, then those that hit players in the order they took effect, then
+//! the blasts, each followed by those it hurt in player order. A bullet that
+//! leaves the level just stops being listed. A grenade thrown in this slice left
+//! its owner's eye as the first tick began, and is listed from that tick on. In
+//! the tick of its blast it is not listed any more.
 
-use crate::state::{ALIVE, Bullet, GROUNDED, Player, put_vector};
+use crate::state::{ALIVE, Bullet, GROUNDED, Grenade, Player, put_vector};
 
 pub const HEADER_LEN: usize = 3;
 pub const PLAYER_LEN: usize = 25;
 pub const COUNT_LEN: usize = 4;
 pub const BULLET_LEN: usize = 17;
+pub const GRENADE_COUNT_LEN: usize = 1;
 
 pub const ZONE_LIVE: u8 = 4;
 
 pub const SHOT: u8 = 1;
 pub const HIT: u8 = 2;
 pub const IMPACT: u8 = 3;
+pub const BLAST: u8 = 4;
+pub const BLAST_HIT: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
-    pub bullet: u32,
+    /// Index of the player whose bullet or grenade it is.
     pub owner: u8,
     pub point: [f32; 3],
     pub kind: EventKind,
@@ -41,29 +57,47 @@ pub struct Event {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EventKind {
-    Shot { direction: [f32; 3] },
-    Hit { victim: u8, killed: bool },
-    Impact,
+    Shot {
+        bullet: u32,
+        direction: [f32; 3],
+    },
+    Hit {
+        bullet: u32,
+        victim: u8,
+        killed: bool,
+    },
+    Impact {
+        bullet: u32,
+    },
+    Blast,
+    BlastHit {
+        victim: u8,
+        damage: u32,
+        killed: bool,
+    },
 }
 
 /// An encoded trace being written.
 pub struct Trace(Vec<u8>);
 
 impl Trace {
-    /// A trace holding only its header, with room for ticks without bullets.
+    /// A trace holding only its header, with room for ticks in which nothing
+    /// flies, lies or happens.
     pub fn new(player_count: u8, ticks: u16) -> Trace {
-        let tick_len = PLAYER_LEN * usize::from(player_count) + 2 * COUNT_LEN;
+        let tick_len = PLAYER_LEN * usize::from(player_count) + 2 * COUNT_LEN + GRENADE_COUNT_LEN;
         let mut bytes = Vec::with_capacity(HEADER_LEN + tick_len * usize::from(ticks));
         bytes.push(player_count);
         bytes.extend(ticks.to_le_bytes());
         Trace(bytes)
     }
 
-    /// Appends one tick. Each player comes with whether its zone was live.
+    /// Appends one tick. Each player comes with whether its zone was live. Of
+    /// the grenades, those that have gone off are left out.
     pub fn push<'a>(
         &mut self,
         players: impl IntoIterator<Item = (&'a Player, bool)>,
         bullets: &[Bullet],
+        grenades: &[Grenade],
         events: &[Event],
     ) {
         let bytes = &mut self.0;
@@ -85,20 +119,48 @@ impl Trace {
             bytes.push(bullet.owner);
             put_vector(bytes, bullet.pos);
         }
+        let live = grenades.iter().filter(|grenade| grenade.is_live());
+        bytes.push(live.clone().count() as u8);
+        for grenade in live {
+            bytes.push(grenade.owner);
+            put_vector(bytes, grenade.pos);
+            bytes.extend(grenade.fuse.to_le_bytes());
+        }
         bytes.extend((events.len() as u32).to_le_bytes());
         for event in events {
             bytes.push(match event.kind {
                 EventKind::Shot { .. } => SHOT,
                 EventKind::Hit { .. } => HIT,
-                EventKind::Impact => IMPACT,
+                EventKind::Impact { .. } => IMPACT,
+                EventKind::Blast => BLAST,
+                EventKind::BlastHit { .. } => BLAST_HIT,
             });
-            bytes.extend(event.bullet.to_le_bytes());
             bytes.push(event.owner);
             put_vector(bytes, event.point);
             match event.kind {
-                EventKind::Shot { direction } => put_vector(bytes, direction),
-                EventKind::Hit { victim, killed } => bytes.extend([victim, u8::from(killed)]),
-                EventKind::Impact => {}
+                EventKind::Shot { bullet, direction } => {
+                    bytes.extend(bullet.to_le_bytes());
+                    put_vector(bytes, direction);
+                }
+                EventKind::Hit {
+                    bullet,
+                    victim,
+                    killed,
+                } => {
+                    bytes.extend(bullet.to_le_bytes());
+                    bytes.extend([victim, u8::from(killed)]);
+                }
+                EventKind::Impact { bullet } => bytes.extend(bullet.to_le_bytes()),
+                EventKind::Blast => {}
+                EventKind::BlastHit {
+                    victim,
+                    damage,
+                    killed,
+                } => {
+                    bytes.push(victim);
+                    bytes.extend(damage.to_le_bytes());
+                    bytes.push(u8::from(killed));
+                }
             }
         }
     }
@@ -130,27 +192,43 @@ mod tests {
             vel: [60.0, 0.0, 0.0],
             owner: 7,
         };
+        let grenade = |owner, fuse| Grenade {
+            owner,
+            pos: [7.0, 0.1, 9.0],
+            vel: [1.0, 2.0, 3.0],
+            fuse,
+            at_rest: false,
+        };
         let event = |kind| Event {
-            bullet: 9,
             owner: 1,
             point: [0.5, 0.25, 0.125],
             kind,
         };
         let events = [
             event(EventKind::Shot {
+                bullet: 9,
                 direction: [0.0, 1.0, 0.0],
             }),
-            event(EventKind::Impact),
+            event(EventKind::Impact { bullet: 10 }),
             event(EventKind::Hit {
+                bullet: 11,
                 victim: 4,
                 killed: true,
             }),
+            event(EventKind::Blast),
+            event(EventKind::BlastHit {
+                victim: 5,
+                damage: 0x0201,
+                killed: false,
+            }),
         ];
         let mut trace = Trace::new(1, 1);
-        trace.push([(&player, true)], &[bullet], &events);
+        // The first and the last grenade have gone off.
+        let grenades = [grenade(2, 0), grenade(3, 258), grenade(4, -7)];
+        trace.push([(&player, true)], &[bullet], &grenades, &events);
 
         let floats = |values: [f32; 3]| values.map(f32::to_le_bytes).concat();
-        let head = |kind| [vec![kind, 9, 0, 0, 0, 1], floats([0.5, 0.25, 0.125])].concat();
+        let head = |kind| [vec![kind, 1], floats([0.5, 0.25, 0.125])].concat();
         let expected = [
             vec![1, 1, 0],
             floats([1.5, 0.0, -2.0]),
@@ -160,12 +238,20 @@ mod tests {
             vec![1, 0, 0, 0],
             vec![4, 3, 2, 1, 7],
             floats([4.0, 5.0, 6.0]),
-            vec![3, 0, 0, 0],
+            vec![1, 3],
+            floats([7.0, 0.1, 9.0]),
+            vec![2, 1, 0, 0],
+            vec![5, 0, 0, 0],
             head(1),
+            vec![9, 0, 0, 0],
             floats([0.0, 1.0, 0.0]),
             head(3),
+            vec![10, 0, 0, 0],
             head(2),
-            vec![4, 1],
+            vec![11, 0, 0, 0, 4, 1],
+            head(4),
+            head(5),
+            vec![5, 1, 2, 0, 0, 0],
         ];
         assert_eq!(trace.into_bytes(), expected.concat());
     }

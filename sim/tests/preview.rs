@@ -4,24 +4,24 @@ mod common;
 
 use common::{
     FORWARD, IDLE, JUMP, NORTH, Plan, SOUTH, TICKS, TURN_CAP, decode_trace, encode_plans, forward,
-    idle, match_of, player, scenarios, sim, turn_left,
+    idle, match_of, player, scenarios, sim, sim_on, turn_left,
 };
 use fps_sim::SimError;
-use fps_sim::plan::Frame;
+use fps_sim::plan::{Action, Frame};
 use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
 /// Adds the idle frames that resolving plays after a short plan. Leaves out the
-/// zone, which would not leave room for them.
+/// action, which would not leave room for them.
 fn pad(plan: &Plan) -> Plan {
     let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
-    plan.zone = None;
+    plan.action = Action::None;
     plan
 }
 
 #[test]
 fn preview_equals_resolve_for_a_lone_player() {
-    let sim = sim();
     for scenario in scenarios() {
+        let sim = sim_on(scenario.map);
         let mut state = sim
             .initial_state(scenario.slices[0].len() as u32, scenario.seed)
             .unwrap();
@@ -35,6 +35,7 @@ fn preview_equals_resolve_for_a_lone_player() {
                         ..*player
                     }],
                     bullets: vec![],
+                    grenades: vec![],
                     ..start.clone()
                 }
                 .encode();
@@ -184,6 +185,25 @@ fn previews_never_fire_or_move_bullets() {
 }
 
 #[test]
+fn previews_neither_throw_nor_move_grenades() {
+    let sim = sim();
+    let state = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]).encode();
+    let throw = idle().throw([-16.0, 0.0, 6.0]);
+    let preview = sim.preview(&state, 0, &throw.encode()).unwrap();
+    assert_eq!(preview.state, state);
+
+    let flying = sim.resolve(&state, &throw.encode()).unwrap().state;
+    let before = State::decode(&flying).unwrap();
+    assert_eq!(before.grenades.len(), 1);
+    let preview = sim.preview(&flying, 0, &forward(TICKS).encode()).unwrap();
+    let after = State::decode(&preview.state).unwrap();
+    assert_eq!(after.grenades, before.grenades);
+    for tick in decode_trace(&preview.trace) {
+        assert_eq!((tick.grenades, tick.events), (vec![], vec![]));
+    }
+}
+
+#[test]
 fn bad_input_is_rejected() {
     let sim = sim();
     let state = sim.initial_state(2, 0).unwrap();
@@ -196,7 +216,7 @@ fn bad_input_is_rejected() {
     }
     assert_eq!(sim.preview(&state[1..], 0, &valid), Err(SimError::BadState));
 
-    let ending_in = |frame| forward(1).hold(frame, 1).encode();
+    let ending_in = |frame: Frame| forward(1).hold(frame, 1).encode();
     let mut bad_flags = valid.clone();
     bad_flags[5] = 2;
     let bad_move = ending_in(Frame { forward: 2, ..IDLE });
@@ -215,6 +235,14 @@ fn bad_input_is_rejected() {
         (
             forward(13).watch([0.0; 3], 4.0).encode(),
             SimError::PlanOverBudget,
+        ),
+        (
+            forward(25).throw([0.0; 3]).encode(),
+            SimError::PlanOverBudget,
+        ),
+        (
+            idle().throw([f32::NAN; 3]).encode(),
+            SimError::PlanBadTarget,
         ),
     ] {
         assert_eq!(sim.preview(&state, 0, &plan), Err(error));

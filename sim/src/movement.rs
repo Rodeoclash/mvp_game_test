@@ -105,7 +105,7 @@ impl Mover {
 }
 
 /// Horizontal unit vector the input asks to move along, or zero.
-fn wish_direction(yaw: i32, frame: Frame) -> Vector {
+pub fn wish_direction(yaw: i32, frame: Frame) -> Vector {
     let angle = yaw as f32 * (PI / 18000.0);
     let (sin, cos) = (libm::sinf(angle), libm::cosf(angle));
     let forward = Vector::new(-sin, 0.0, -cos);

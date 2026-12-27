@@ -3,7 +3,8 @@
 //! Hosts copy inputs into memory obtained from [`sim_alloc`] and release it with
 //! [`sim_free`]. Functions returning a status give 0 on success or a
 //! [`SimError`] code. Output is read from [`sim_out_ptr`] and [`sim_out_len`]
-//! and stays valid until the next call.
+//! and stays valid until the next call. The layouts of plans, states and traces
+//! are in [`crate::plan`], [`crate::state`] and [`crate::trace`].
 
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
@@ -13,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 4;
+const ABI_VERSION: u32 = 5;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -95,6 +96,13 @@ pub extern "C" fn sim_zone_reserved_ticks(radius: f32) -> u32 {
     )
 }
 
+/// Ticks that throwing a grenade reserves, or 0 before a successful
+/// [`sim_init`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_grenade_reserved_ticks() -> u32 {
+    SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::grenade_reserved_ticks))
+}
+
 /// Outputs the encoded state at match start.
 #[unsafe(no_mangle)]
 pub extern "C" fn sim_initial_state(player_count: u32, seed: u64) -> u32 {
@@ -125,6 +133,59 @@ pub unsafe extern "C" fn sim_aim(
             }
             OUTPUT.set(output);
         }),
+    )
+}
+
+/// Outputs where a grenade that the player threw at the point `x`, `y`, `z` as
+/// the next slice begins would be after each tick up to its blast, whether or not
+/// the player has one: `u32 count`, then `count` times `3 x f32`, little-endian.
+/// The first position is one tick after it left the eye, the last is that of the
+/// blast.
+///
+/// # Safety
+///
+/// `state_ptr` must be valid for reads of `state_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_grenade_path(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    status(
+        with_sim(|sim| sim.grenade_path(state, player, [x, y, z])).map(|path| {
+            let mut output = Vec::with_capacity(4 + 12 * path.len());
+            output.extend((path.len() as u32).to_le_bytes());
+            for position in path {
+                put_vector(&mut output, position);
+            }
+            OUTPUT.set(output);
+        }),
+    )
+}
+
+/// Outputs the encoded plan of a bot that plays the player at index `player`.
+/// `style` is 0 for a camper, 1 for a rusher, 2 for a strafer, 3 for a peeker and
+/// 4 for a sieger. The plan is always valid.
+///
+/// # Safety
+///
+/// `state_ptr` must be valid for reads of `state_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_bot_plan(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    style: u32,
+) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    status(
+        with_sim(|sim| sim.bot_plan(state, player, style.try_into()?)).map(|plan| OUTPUT.set(plan)),
     )
 }
 
@@ -286,6 +347,11 @@ mod tests {
             assert_eq!(unsafe { sim_resolve(ptr, len, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_preview(ptr, len, 0, ptr, len) }, 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_grenade_path(ptr, len, 0, 0.0, 0.0, 0.0) }, 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_bot_plan(ptr, len, 0, 0) }, 1);
+            assert_eq!(sim_grenade_reserved_ticks(), 0);
             assert_eq!(sim_ticks_per_slice(), 0);
             assert_eq!(sim_turn_cap(), 0);
             assert_eq!(sim_out_len(), 0);
@@ -314,7 +380,7 @@ mod tests {
 
             assert_eq!(sim_initial_state(9, 0), 6);
             assert_eq!(sim_initial_state(1, 0), 0);
-            assert_eq!(sim_out_len(), 23 + 35);
+            assert_eq!(sim_out_len(), 24 + 35);
         });
     }
 
@@ -334,12 +400,12 @@ mod tests {
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 23 + 35 * 2;
+            let state_end = 12 + 24 + 35 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (23 + 35 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (24 + 35 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
-            assert_eq!(expected.trace.len(), 3 + (25 * 2 + 8) * 60);
+            assert_eq!(expected.trace.len(), 3 + (25 * 2 + 9) * 60);
             assert_eq!(expected.trace[..3], [2, 60, 0]);
 
             assert_eq!(resolve(&state[1..], &plans), 4);
@@ -370,8 +436,8 @@ mod tests {
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 23 + 35 * 2;
-            assert_eq!(output[..4], (23 + 35 * 2u32).to_le_bytes());
+            let state_end = 4 + 24 + 35 * 2;
+            assert_eq!(output[..4], (24 + 35 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
             assert_eq!(output[state_end], 0);
             assert_eq!(output[state_end + 1..], expected.trace);
@@ -401,6 +467,54 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             assert_eq!(sim_ticks_per_slice(), 60);
             assert_eq!(sim_turn_cap(), 600);
+            assert_eq!(sim_grenade_reserved_ticks(), 36);
+        });
+    }
+
+    #[test]
+    fn grenade_path_is_output_with_its_length() {
+        with_fresh_instance(|| {
+            let path = |state: &[u8], player, x| {
+                // SAFETY: the slice is readable.
+                unsafe { sim_grenade_path(state.as_ptr(), state.len(), player, x, 0.0, 6.0) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(1, 0).unwrap();
+            assert_eq!(path(&state, 0, -16.0), 0);
+            let expected = sim.grenade_path(&state, 0, [-16.0, 0.0, 6.0]).unwrap();
+            assert_eq!(expected.len(), 90);
+            let output = output();
+            assert_eq!(output[..4], 90u32.to_le_bytes());
+            let positions = expected.as_flattened().iter();
+            let positions: Vec<u8> = positions.flat_map(|value| value.to_le_bytes()).collect();
+            assert_eq!(output[4..], positions);
+
+            assert_eq!(path(&state, 0, f32::NAN), 14);
+            assert_eq!(path(&state, 1, 0.0), 11);
+            assert_eq!(path(&state[1..], 0, 0.0), 4);
+        });
+    }
+
+    #[test]
+    fn bot_plan_is_output_for_every_style() {
+        with_fresh_instance(|| {
+            let bot_plan = |state: &[u8], player, style| {
+                // SAFETY: the slice is readable.
+                unsafe { sim_bot_plan(state.as_ptr(), state.len(), player, style) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(2, 0).unwrap();
+            for (number, style) in (0..5).zip(crate::bot::Style::ALL) {
+                assert_eq!(bot_plan(&state, 0, number), 0);
+                let plan = output();
+                assert_eq!(plan, sim.bot_plan(&state, 0, style).unwrap());
+                assert_eq!(validate_plan(&plan), 0);
+            }
+            assert_eq!(bot_plan(&state, 0, 5), 15);
+            assert_eq!(bot_plan(&state, 2, 0), 11);
+            assert_eq!(bot_plan(&state[1..], 0, 0), 4);
         });
     }
 

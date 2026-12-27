@@ -27,7 +27,7 @@ flowchart LR
 
 - The world is frozen at the end of the previous slice.
 - Each player ghost-walks their next slice: they control a preview of themselves with normal FPS controls, and a time budget drains as they act.
-- Each player places one overwatch zone (section 4).
+- Each player places one overwatch zone (section 4), or throws a grenade instead (section 5.1).
 - The phase ends when every player has pressed Ready, or when `PLANNING_SECONDS` runs out, whichever comes first.
 - The client sends its draft plan to the server every time it changes. If the timer expires before a player presses Ready, the server uses their latest draft as it stands. Unplanned time is spent standing still.
 - The player can re-watch the previous action phase at any point during planning. The planning timer keeps running.
@@ -35,7 +35,7 @@ flowchart LR
 What a player sees while planning:
 
 - Enemies in line of sight, frozen where the last slice ended, each with an indicator of the direction and speed they were moving at that moment.
-- Bullets in flight, frozen (section 5).
+- Bullets and grenades, frozen (section 5).
 - Nothing about any other player's plan.
 
 ### 2.2 Action phase
@@ -51,7 +51,7 @@ The budget is the slice itself: `ACTION_SECONDS` of game time.
 - Moving advances the clock.
 - Turning advances the clock, limited by a maximum turn rate (`TURN_RATE_DEG_PER_S`, 360 to start). Moving and turning overlap: 0.5 s of walking allows up to 0.5 s worth of turning at no extra cost. Turning on the spot spends time by itself: the cost is the angle turned divided by the turn rate, however fast or slowly the mouse moved.
 - Holding the Wait key advances the clock with no movement, for plans such as "hold, then step out".
-- Time reserved for the overwatch zone is unavailable for movement (section 4.2).
+- Time reserved for the overwatch zone or for a throw is unavailable for movement (sections 4.2 and 5.1).
 - Any time left at the end is spent standing still.
 
 A large, prominent budget bar is always on screen during planning. It is drawn as a timeline of the slice, with segments for movement, standing turns, waiting, zone reservation, and any period in which firing is blocked. The timeline design must leave room for later blocking actions such as reloading and weapon switching.
@@ -69,11 +69,14 @@ Desktop browser, mouse and keyboard, pointer lock.
 | Left click | Place the overwatch zone anchor on the world point under the crosshair | None |
 | Mouse wheel | Resize the zone; larger reserves more budget | None |
 | Right click | Remove the zone | None |
+| G | Throw a grenade at the world point under the crosshair, in place of a zone | None |
 | E | Re-use the previous slice's zone anchor, if it is still visible | None |
 | R | Rewind the ghost to the start of the slice and clear the plan | None |
 | Enter | Ready (locks the plan; pressing again unlocks while the phase is open) | None |
 | V | Re-watch the previous action phase | Restart playback |
 | Tab (hold) | Scoreboard | Scoreboard |
+
+The rules only need a control for the throw. Which key it is, G to start, is the client's choice.
 
 ## 4. Overwatch zone
 
@@ -120,10 +123,21 @@ A seeded random roll picks the shot's deviation inside that cone. All randomness
 - One weapon: a submachine gun. Unlimited ammunition, no reloading.
 - `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 20: five hits to kill.
 
+### 5.1 Grenades
+
+- A plan places a zone, or throws a grenade at a target point, or neither. Never both.
+- A throw reserves `GRENADE_RESERVE_FRACTION` of the slice, taken from the end like a zone's reservation.
+- The grenade leaves the thrower's eye as the slice begins, at `GRENADE_SPEED`, on the lower of the two arcs that pass through the target. A target too far for that speed gets the 45 degree throw towards it.
+- It flies as a point under `GRAVITY` and bounces off the level: its velocity is mirrored at the surface and multiplied by `GRENADE_BOUNCE`. Once a bounce on a walkable surface leaves it slower than 1 m/s, it stays there. Players do not stop it.
+- It goes off `GRENADE_FUSE_TICKS` after the start of the slice of the throw, which is half a second into the next one. Everyone sees it, frozen, during the planning phase in between.
+- The blast hurts every living player within `GRENADE_RADIUS` whom the level does not shield, the thrower included: `GRENADE_DAMAGE` at the grenade, falling evenly to nothing at the radius.
+- Each player has one grenade. The next one comes `GRENADE_COOLDOWN_TICKS` after the blast, whether or not the player died in between. A throw without a grenade is ignored, and still costs its reservation.
+- Nothing about a grenade is random. While planning, the client can show the whole path of a throw up to the blast.
+
 ## 6. Match rules, win and lose
 
 - Free-for-all deathmatch, 2 to 6 players, Quake deathmatch rules.
-- A kill scores one frag for the shooter. A death by falling out of the level costs one frag.
+- A kill scores one frag for the shooter or thrower. A death by falling out of the level or by one's own grenade costs one frag.
 - A dead player respawns at the start of the next slice with full health, at the spawn point farthest from all living enemies (chosen deterministically).
 - The match lasts `MATCH_SECONDS` (600) of wall-clock time and ends at the first slice boundary after that.
 - Win: the most frags when the match ends. A tie for first is a shared win. Everyone else loses.
@@ -132,9 +146,25 @@ A seeded random roll picks the shot's deviation inside that cone. All randomness
 
 ## 7. Level
 
-- One hand-built greybox arena with two floors, ramps, cover, and jumping. Quake's DM1 is the reference for layout and flow.
-- Defined in a data file, with a global `ARENA_SCALE` so the overall size can be tuned without editing the level. The right size is unknown.
+- Two hand-built greybox levels:
+  - `office01`: one floor of offices around a hall with cubicles, with doorways, full-height walls, and partitions low enough to throw over. Matches are played here.
+  - `arena01`: two floors, ramps, cover, and jumping. Quake's DM1 is the reference for layout and flow. The sandbox and the golden demos use it.
+- Each is defined in a data file, with a global `ARENA_SCALE` so the overall size can be tuned without editing the level. The right size is unknown.
 - Players use one simple rigged model with idle, run, jump, fire, and death animations, tinted per player. Bare capsules would make the action phase too hard to read.
+
+### 7.1 Bots
+
+Bots take the place of players. The simulation core computes a bot's plan from the world state at the start of the slice and its style, and the plan is then treated like anyone's. The same state and style always give the same plan. Bots know the whole state, as every client does so far.
+
+| Style | Behaviour |
+| --- | --- |
+| Camper | Never walks. Watches a large zone: an enemy in sight, or else the farthest visible place on the way to the nearest one |
+| Rusher | Runs at the enemy all slice with the smallest zone, and sidesteps when it is close |
+| Strafer | Walks sideways all slice while it faces the enemy, with a small zone |
+| Peeker | Walks for the first half of what the zone leaves, then stands, with a medium zone |
+| Sieger | Throws its grenade at an enemy when neither sees the other and the blast is going to hurt it enough. A peeker otherwise |
+
+Every bot runs from a grenade that would reach it, towards shelter or as far away as there is time for. Bots find their way on a grid over one floor, so they walk badly in levels with ramps and decks.
 
 ## 8. Tunable constants
 
@@ -164,6 +194,13 @@ Every value below lives in one config file, is passed into the simulation at mat
 | `BULLET_SPEED` | 200 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 20 | Damage per hit |
 | `PLAYER_HEALTH` | 100 | Starting health |
+| `GRENADE_SPEED` | 18 m/s | Speed at which a grenade leaves the hand |
+| `GRENADE_BOUNCE` | 0.4 | Share of its speed that a grenade keeps when it bounces |
+| `GRENADE_RADIUS` | 6 m | Distance from the grenade at which its blast ends |
+| `GRENADE_DAMAGE` | 100 | Damage at the grenade itself |
+| `GRENADE_FUSE_TICKS` | 90 | Ticks from the start of the slice of the throw to the blast |
+| `GRENADE_COOLDOWN_TICKS` | 240 | Ticks from the blast until its owner has the next grenade |
+| `GRENADE_RESERVE_FRACTION` | 0.6 | Share of the slice that a throw reserves |
 | `EYE_HEIGHT` | 1.6 m | From the feet to the eye, which sees, shoots, and carries the camera |
 | `FOV_DEG` | 90 | Horizontal field of view, which also decides whether a zone is live |
 
@@ -175,7 +212,7 @@ Every value below lives in one config file, is passed into the simulation at mat
 - The same binary runs in two places: in Elixir through Wasmex, where it is the authority, and in the browser, where it drives the ghost-walk preview and demo playback. One binary means the preview and the server result cannot drift apart.
 - Fixed timestep, no wall-clock input, no host randomness. Trigonometry comes from `libm`, compiled into the module, not from the host.
 - Collision, character movement and ray casts use Rapier (with its `enhanced-determinism` feature), owned by the Rust core. The slice loop, the budget, and the rules are our code. So is the shape cast of the player's capsule, because Rapier's own is not precise enough next to large floors.
-- Input: config, map, seed, world state, and each player's plan. A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone.
+- Input: config, map, seed, world state, and each player's plan. A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone or the throw.
 - Output: the new world state, a per-tick trace for playback, and a state hash.
 
 ### 9.2 Server
@@ -212,15 +249,15 @@ Every value below lives in one config file, is passed into the simulation at mat
 
 - Accounts, login, persistence of player identity, statistics.
 - Matchmaking and a public room list.
-- More than one weapon, weapon switching, pickups, armour.
+- More than one gun, weapon switching, pickups, armour.
 - Ammunition and reloading.
 - Sound and music.
 - Art beyond greybox geometry and one basic animated player model.
 - Teams and any mode other than free-for-all deathmatch.
-- Bots.
+- Bots that learn, plan together, or have a difficulty setting.
 - Touch, mobile, and gamepad controls.
 - Spectating a live match.
-- More than one map, and any map editor.
+- Choosing the map of a room, and any map editor.
 - The real-engine version.
 
 ## 11. Smallest version that tests whether it is fun
@@ -285,11 +322,23 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Of several enemies in the zone, the nearest is shot at. Among equally near ones, it is the one with the lowest player index.
 - Half-angle of the spread cone, in degrees: `SPREAD_BASE_DEG + SPREAD_SELF_SPEED_DEG * own speed / MOVE_SPEED + SPREAD_OFF_CENTRE_DEG * angle between the centre of the view and the centre of the target's body / (FOV_DEG / 2) + SPREAD_TARGET_SPEED_DEG * target speed / MOVE_SPEED + SPREAD_ZONE_RADIUS_DEG * (r - min) / (max - min)`, at most 180. Speeds include falling and jumping. Shots are spread evenly over the cone's disc.
 - Lead is a single step: the target's velocity times the bullet's flight time to where the target is now.
-- Within a tick, first all living players move, then zones are checked and shots fired, then the bullets already in flight move, then their hits take effect. A bullet moves for the first time in the tick after its shot. Player order within a tick only decides which shot gets which random numbers.
+- Within a tick, first all living players move, then zones are checked and shots fired, then the bullets already in flight move, then their hits take effect, then the grenades move, and at last those whose fuse has run out go off. A bullet moves for the first time in the tick after its shot. Player order within a tick only decides which shot gets which random numbers.
 - Bullets start at the eye, never hit the player who fired them, and hit the configured player size, without the skin. When a wall and a player are equally far, the wall stops the bullet.
 - Several bullets that reach one player in the same tick all end there. The first to arrive that takes the last health gets the frag. Between simultaneous ones it is the bullet fired first, and between those fired in the same tick, that of the lower player index.
 - A player killed mid-slice stays where it died, even in mid-air, until the slice ends. Respawn is the last step of resolving a slice, so the next planning phase starts from the respawned position; the trace keeps the death.
 - Players who respawn together do so in player order, and each counts as a living enemy for the next. Equally far spawn points, and an arena without living enemies, are decided by the lowest spawn index.
 - The time left until the next shot carries over to the next slice, except through a respawn.
+- A grenade moves for the first time in the tick that begins with its throw. Between two ticks it moves in a straight line, from one point of its parabola to the next.
+- A grenade keeps 5 cm to every surface. After 8 bounces within one tick it waits for the next one.
+- Every contact with the level costs a grenade the same share of its speed, whatever the angle.
+- A throw straight up or down goes there. A target right at the eye, or above it and out of reach, gets the throw straight up.
+- A blast spreads from 0.3 m above the grenade, or from half-way up to what is above it if that is lower. Someone is shielded when the level is between that point and the centre of their body. Other players shield nobody.
+- The distance to a blast is measured to the nearest point between a player's feet and head. The damage is rounded to the nearest integer.
+- Blasts of the same tick add up. If they kill, the frag goes to the blast that took the most from the victim. Among equals it is the grenade thrown first, and between those thrown in the same slice, that of the lower player index. A bullet that kills in the same tick comes before all blasts.
+- A grenade belongs to its thrower beyond death: it still goes off, scores, and cools down.
+- A grenade that leaves the level goes off wherever it is then.
+- The ghost walk checks a throw but does not make it. The core tells its path separately.
+- Bots only count a throw as worth it if the enemy, standing still, would lose at least 40% of `GRENADE_DAMAGE` more than the bot itself. They try ten slopes straight towards the enemy and up to ten places along the way there.
+- A bot's sidesteps change direction every slice, by the slice number and its player index.
 - Bullets that leave the level are removed once no player could be there: beyond the level's bounding box plus a player's height and jump.
 - The ghost walk shows whether the zone would be live, but nobody shoots in it. The zone belongs to the plan and has to be given with every part of a ghost walk.

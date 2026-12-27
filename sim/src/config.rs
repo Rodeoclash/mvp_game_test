@@ -51,6 +51,20 @@ pub struct Config {
     pub bullet_speed: f32,
     pub bullet_damage: u32,
     pub player_health: u32,
+    /// At which a grenade leaves the thrower's eye.
+    pub grenade_speed: f32,
+    /// Share of its speed that a grenade keeps when it bounces.
+    pub grenade_bounce: f32,
+    /// A blast does nothing at this distance from the grenade and beyond.
+    pub grenade_radius: f32,
+    /// At the grenade itself, falling evenly to none at the radius.
+    pub grenade_damage: u32,
+    /// From the start of the slice of the throw to the blast.
+    pub grenade_fuse_ticks: u16,
+    /// From the blast until its owner can throw again.
+    pub grenade_cooldown_ticks: u16,
+    /// Share of the slice that a throw reserves.
+    pub grenade_reserve_fraction: f32,
 
     /// Derived: simulation ticks in one action slice.
     #[serde(skip)]
@@ -82,6 +96,8 @@ impl Config {
             config.zone_min_radius,
             config.zone_max_radius,
             config.bullet_speed,
+            config.grenade_speed,
+            config.grenade_radius,
         ];
         let not_negative = [
             config.zone_max_reserve_fraction,
@@ -90,6 +106,8 @@ impl Config {
             config.spread_self_speed_deg,
             config.spread_off_centre_deg,
             config.spread_zone_radius_deg,
+            config.grenade_bounce,
+            config.grenade_reserve_fraction,
         ];
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
             || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
@@ -107,6 +125,10 @@ impl Config {
             || config.fire_interval_ticks == 0
             || config.bullet_damage == 0
             || config.player_health == 0
+            || config.grenade_bounce > 1.0
+            || config.grenade_damage == 0
+            || config.grenade_fuse_ticks == 0
+            || config.grenade_reserve_fraction > 1.0
         {
             return Err(SimError::BadConfig);
         }
@@ -143,6 +165,13 @@ impl Config {
         }
         let share = f64::from(self.zone_max_reserve_fraction) * self.zone_size(radius);
         Ok((f64::from(self.ticks_per_slice) * share).round() as u16)
+    }
+
+    /// Ticks at the end of the slice that a throw takes from the plan. Half a
+    /// tick rounds up.
+    pub fn grenade_reserved_ticks(&self) -> u16 {
+        let share = f64::from(self.grenade_reserve_fraction);
+        (f64::from(self.ticks_per_slice) * share).round() as u16
     }
 }
 
@@ -222,6 +251,8 @@ mod tests {
             "zone_min_radius",
             "zone_max_radius",
             "bullet_speed",
+            "grenade_speed",
+            "grenade_radius",
         ] {
             // 1e39 overflows f32 to infinity.
             for value in [0.0, -1.0, 1e39] {
@@ -243,6 +274,8 @@ mod tests {
             "spread_self_speed_deg",
             "spread_off_centre_deg",
             "spread_zone_radius_deg",
+            "grenade_bounce",
+            "grenade_reserve_fraction",
         ] {
             assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
             for value in [-0.1, 1e39] {
@@ -257,11 +290,33 @@ mod tests {
 
     #[test]
     fn counts_must_be_positive_integers() {
-        for key in ["fire_interval_ticks", "bullet_damage", "player_health"] {
+        for key in [
+            "fire_interval_ticks",
+            "bullet_damage",
+            "player_health",
+            "grenade_damage",
+            "grenade_fuse_ticks",
+        ] {
             assert!(parse_with(key, json!(1)).is_ok(), "{key}");
             for value in [json!(0), json!(-1), json!(1.5)] {
                 assert_eq!(parse_with(key, value), Err(SimError::BadConfig), "{key}");
             }
+        }
+        // A grenade may be back at once.
+        assert!(parse_with("grenade_cooldown_ticks", json!(0)).is_ok());
+        for value in [json!(-1), json!(65536)] {
+            assert_eq!(
+                parse_with("grenade_cooldown_ticks", value),
+                Err(SimError::BadConfig)
+            );
+        }
+    }
+
+    #[test]
+    fn a_throw_reserves_its_share_of_the_slice() {
+        for (fraction, ticks) in [(0.0, 0), (0.6, 36), (0.625, 38), (1.0, 60)] {
+            let config = parse_with("grenade_reserve_fraction", json!(fraction)).unwrap();
+            assert_eq!(config.grenade_reserved_ticks(), ticks, "{fraction}");
         }
     }
 
@@ -272,6 +327,8 @@ mod tests {
             ("fov_deg", 179.0, 180.0),
             ("zone_min_radius", 3.9, 4.0),
             ("zone_max_reserve_fraction", 1.0, 1.01),
+            ("grenade_bounce", 1.0, 1.01),
+            ("grenade_reserve_fraction", 1.0, 1.01),
             ("spread_base_deg", 180.0, 181.0),
         ] {
             assert!(parse_with(key, json!(highest)).is_ok(), "{key}");

@@ -1,27 +1,43 @@
 //! World state between slices.
 //!
 //! Little-endian: `u16 version`, `u8 player_count`, `u32 slice_index`,
-//! `u64 rng`, `u32 next_bullet_id`, `u32 bullet_count`, then per player
-//! `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`, `health: u32`,
-//! `frags: i32`, `cooldown: u16` in ticks, `flags: u8` (bit 0 = grounded,
-//! bit 1 = alive, which is set exactly when `health` is not 0), then per bullet
-//! in flight, oldest first, `id: u32`, `pos: 3 x f32`, `vel: 3 x f32`,
-//! `owner: u8`. Hosts store and return these bytes untouched.
+//! `u64 rng`, `u32 next_bullet_id`, `u32 bullet_count`, `u8 grenade_count`,
+//! then:
+//!
+//! - per player `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`,
+//!   `health: u32`, `frags: i32`, `cooldown: u16` in ticks, `flags: u8` (bit 0 =
+//!   grounded, bit 1 = alive, which is set exactly when `health` is not 0),
+//! - per bullet in flight, oldest first, `id: u32`, `pos: 3 x f32`,
+//!   `vel: 3 x f32`, `owner: u8`,
+//! - per grenade, oldest first, `owner: u8`, `pos: 3 x f32`, `vel: 3 x f32`,
+//!   `fuse: i32`, `at_rest: u8` (0 or 1). The fuse is the ticks until it goes
+//!   off. From then on it is 0 or negative, and the grenade stays listed, where
+//!   it went off, until its owner may throw again. So there is at most one per
+//!   player, and a player without one can throw. A grenade at rest never moves
+//!   again.
+//!
+//! Hosts store and return these bytes untouched.
+
+use std::ops::RangeInclusive;
 
 use crate::angle::{PITCH_RANGE, YAW_RANGE};
 use crate::error::SimError;
 use crate::map::Spawn;
 use crate::rng::Rng;
 
-pub const VERSION: u16 = 2;
-pub const HEADER_LEN: usize = 23;
+pub const VERSION: u16 = 3;
+pub const HEADER_LEN: usize = 24;
 pub const PLAYER_LEN: usize = 35;
 pub const BULLET_LEN: usize = 29;
+pub const GRENADE_LEN: usize = 30;
 /// Of one player in [`State::scores`].
 pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
+
+/// The longest fuse and the longest cooldown that a config can hold.
+const FUSE_RANGE: RangeInclusive<i32> = -(u16::MAX as i32)..=u16::MAX as i32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
@@ -33,6 +49,9 @@ pub struct State {
     pub players: Vec<Player>,
     /// In flight, in the order they were fired.
     pub bullets: Vec<Bullet>,
+    /// In the order they were thrown, those of one slice in player order. At
+    /// most one per player.
+    pub grenades: Vec<Grenade>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,10 +80,25 @@ pub struct Bullet {
     pub owner: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grenade {
+    /// Index of the player who threw it.
+    pub owner: u8,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    /// Ticks until it goes off. Not positive once it has.
+    pub fuse: i32,
+    /// Whether it has stopped for good.
+    pub at_rest: bool,
+}
+
 impl State {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(
-            HEADER_LEN + PLAYER_LEN * self.players.len() + BULLET_LEN * self.bullets.len(),
+            HEADER_LEN
+                + PLAYER_LEN * self.players.len()
+                + BULLET_LEN * self.bullets.len()
+                + GRENADE_LEN * self.grenades.len(),
         );
         bytes.extend(VERSION.to_le_bytes());
         bytes.push(self.players.len() as u8);
@@ -72,6 +106,7 @@ impl State {
         bytes.extend(self.rng.0.to_le_bytes());
         bytes.extend(self.next_bullet_id.to_le_bytes());
         bytes.extend((self.bullets.len() as u32).to_le_bytes());
+        bytes.push(self.grenades.len() as u8);
         for player in &self.players {
             put_vector(&mut bytes, player.pos);
             bytes.extend(player.vel_y.to_le_bytes());
@@ -90,6 +125,13 @@ impl State {
             put_vector(&mut bytes, bullet.vel);
             bytes.push(bullet.owner);
         }
+        for grenade in &self.grenades {
+            bytes.push(grenade.owner);
+            put_vector(&mut bytes, grenade.pos);
+            put_vector(&mut bytes, grenade.vel);
+            bytes.extend(grenade.fuse.to_le_bytes());
+            bytes.push(u8::from(grenade.at_rest));
+        }
         bytes
     }
 
@@ -104,13 +146,32 @@ impl State {
         let (rng, bytes) = bytes.split_first_chunk()?;
         let (next_bullet_id, bytes) = bytes.split_first_chunk()?;
         let (bullet_count, bytes) = bytes.split_first_chunk()?;
+        let (&grenade_count, bytes) = bytes.split_first()?;
         if u16::from_le_bytes(*version) != VERSION || player_count == 0 {
             return None;
         }
         let (players, bytes) = bytes.split_at_checked(PLAYER_LEN * usize::from(player_count))?;
-        let (bullets, rest) = bytes.as_chunks::<BULLET_LEN>();
+        let grenades_at = bytes
+            .len()
+            .checked_sub(GRENADE_LEN * usize::from(grenade_count))?;
+        let (bullets, grenades) = bytes.split_at(grenades_at);
+        let (bullets, rest) = bullets.as_chunks::<BULLET_LEN>();
         if u32::try_from(bullets.len()) != Ok(u32::from_le_bytes(*bullet_count)) || !rest.is_empty()
         {
+            return None;
+        }
+        let grenades = grenades
+            .as_chunks()
+            .0
+            .iter()
+            .map(|grenade| Grenade::decode(grenade, player_count))
+            .collect::<Option<Vec<_>>>()?;
+        let is_second = |(index, grenade): (usize, &Grenade)| {
+            grenades[..index]
+                .iter()
+                .any(|earlier| earlier.owner == grenade.owner)
+        };
+        if grenades.iter().enumerate().any(is_second) {
             return None;
         }
         Some(State {
@@ -127,6 +188,7 @@ impl State {
                 .iter()
                 .map(|bullet| Bullet::decode(bullet, player_count))
                 .collect::<Option<_>>()?,
+            grenades,
         })
     }
 
@@ -140,6 +202,15 @@ impl State {
             bytes.push(u8::from(player.is_alive()));
         }
         bytes
+    }
+
+    /// Whether the player at `index` has a grenade to throw.
+    pub fn can_throw(&self, index: usize) -> bool {
+        self.players[index].is_alive()
+            && !self
+                .grenades
+                .iter()
+                .any(|grenade| usize::from(grenade.owner) == index)
     }
 
     pub fn player_mut(&mut self, index: u32) -> Result<&mut Player, SimError> {
@@ -218,6 +289,33 @@ impl Bullet {
     }
 }
 
+impl Grenade {
+    /// Whether it is still to go off.
+    pub fn is_live(&self) -> bool {
+        self.fuse > 0
+    }
+
+    fn decode(bytes: &[u8; GRENADE_LEN], player_count: u8) -> Option<Grenade> {
+        let [owner, words @ .., at_rest] = bytes;
+        let (words, _) = words.as_chunks::<4>();
+        let float = |index: usize| f32::from_le_bytes(words[index]);
+        let grenade = Grenade {
+            owner: *owner,
+            pos: [float(0), float(1), float(2)],
+            vel: [float(3), float(4), float(5)],
+            fuse: i32::from_le_bytes(words[6]),
+            at_rest: *at_rest == 1,
+        };
+        let finite = |vector: [f32; 3]| vector.iter().all(|value| value.is_finite());
+        let valid = grenade.owner < player_count
+            && finite(grenade.pos)
+            && finite(grenade.vel)
+            && FUSE_RANGE.contains(&grenade.fuse)
+            && *at_rest <= 1;
+        valid.then_some(grenade)
+    }
+}
+
 /// Appends three little-endian floats.
 pub fn put_vector(bytes: &mut Vec<u8>, vector: [f32; 3]) {
     for value in vector {
@@ -269,8 +367,28 @@ mod tests {
                 vel: [-60.0, 0.5, 0.25],
                 owner: 1,
             }],
+            grenades: vec![
+                Grenade {
+                    owner: 1,
+                    pos: [7.0, 8.0, 9.0],
+                    vel: [-1.0, -2.0, -3.0],
+                    fuse: -239,
+                    at_rest: false,
+                },
+                Grenade {
+                    owner: 0,
+                    pos: [-7.0, 0.1, -9.0],
+                    vel: [0.0; 3],
+                    fuse: 30,
+                    at_rest: true,
+                },
+            ],
         }
     }
+
+    /// Where the parts of that state begin once it is encoded.
+    const BULLETS: usize = 24 + 35 * 2;
+    const GRENADES: usize = BULLETS + 29;
 
     /// The encoded state with `value` written over the bytes at `offset`.
     fn decode_with(offset: usize, value: &[u8]) -> Result<State, SimError> {
@@ -290,31 +408,40 @@ mod tests {
     #[test]
     fn layout_is_fixed() {
         let bytes = state().encode();
-        let bullets = 23 + 35 * 2;
-        assert_eq!(bytes.len(), bullets + 29);
-        assert_eq!(bytes[..7], [2, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes.len(), GRENADES + 30 * 2);
+        assert_eq!(bytes[..7], [3, 0, 2, 4, 3, 2, 1]);
         assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
         assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
         assert_eq!(bytes[19..23], 1u32.to_le_bytes());
-        assert_eq!(bytes[23..27], 1.5f32.to_le_bytes());
-        assert_eq!(bytes[35..39], (-9.5f32).to_le_bytes());
-        assert_eq!(bytes[39..43], 35999i32.to_le_bytes());
-        assert_eq!(bytes[43..47], (-8900i32).to_le_bytes());
-        assert_eq!(bytes[47..51], 75u32.to_le_bytes());
-        assert_eq!(bytes[51..55], (-2i32).to_le_bytes());
+        assert_eq!(bytes[23], 2);
+        assert_eq!(bytes[24..28], 1.5f32.to_le_bytes());
+        assert_eq!(bytes[36..40], (-9.5f32).to_le_bytes());
+        assert_eq!(bytes[40..44], 35999i32.to_le_bytes());
+        assert_eq!(bytes[44..48], (-8900i32).to_le_bytes());
+        assert_eq!(bytes[48..52], 75u32.to_le_bytes());
+        assert_eq!(bytes[52..56], (-2i32).to_le_bytes());
         // Cooldown, then alive but not grounded; the other player is dead.
-        assert_eq!(bytes[55..58], [6, 5, 0b10]);
-        assert_eq!(bytes[92], 0b01);
-        assert_eq!(bytes[bullets..bullets + 4], 0x3132_3334u32.to_le_bytes());
-        assert_eq!(bytes[bullets + 4..bullets + 8], 4f32.to_le_bytes());
-        assert_eq!(bytes[bullets + 16..bullets + 20], (-60f32).to_le_bytes());
-        assert_eq!(bytes[bullets + 28], 1);
+        assert_eq!(bytes[56..59], [6, 5, 0b10]);
+        assert_eq!(bytes[93], 0b01);
+        assert_eq!(bytes[BULLETS..BULLETS + 4], 0x3132_3334u32.to_le_bytes());
+        assert_eq!(bytes[BULLETS + 4..BULLETS + 8], 4f32.to_le_bytes());
+        assert_eq!(bytes[BULLETS + 16..BULLETS + 20], (-60f32).to_le_bytes());
+        assert_eq!(bytes[BULLETS + 28], 1);
+        assert_eq!(bytes[GRENADES], 1);
+        assert_eq!(bytes[GRENADES + 1..GRENADES + 5], 7f32.to_le_bytes());
+        assert_eq!(bytes[GRENADES + 9..GRENADES + 13], 9f32.to_le_bytes());
+        assert_eq!(bytes[GRENADES + 13..GRENADES + 17], (-1f32).to_le_bytes());
+        assert_eq!(bytes[GRENADES + 25..GRENADES + 29], (-239i32).to_le_bytes());
+        // Still moving, then the next one, of player 0.
+        assert_eq!(bytes[GRENADES + 29..GRENADES + 31], [0, 0]);
+        assert_eq!(bytes[GRENADES + 59], 1);
     }
 
     #[test]
     fn wrong_length_is_rejected() {
         let mut bytes = state().encode();
-        for len in [0, 22, 23, 23 + 35, 23 + 35 * 2, bytes.len() - 1] {
+        let lengths = [0, 22, 23, 24, 24 + 35, BULLETS, GRENADES, GRENADES + 30];
+        for len in lengths.into_iter().chain([bytes.len() - 1]) {
             assert_eq!(State::decode(&bytes[..len]), Err(SimError::BadState));
         }
         bytes.push(0);
@@ -325,24 +452,29 @@ mod tests {
                 Err(SimError::BadState)
             );
         }
+        for count in [0, 1, 3, u8::MAX] {
+            assert_eq!(decode_with(23, &[count]), Err(SimError::BadState));
+        }
     }
 
     #[test]
     fn wrong_version_is_rejected() {
-        assert_eq!(decode_with(0, &[1, 0]), Err(SimError::BadState));
+        assert_eq!(decode_with(0, &[2, 0]), Err(SimError::BadState));
     }
 
     #[test]
     fn zero_players_are_rejected() {
         let mut bytes = [0; HEADER_LEN];
-        bytes[0] = 2;
+        bytes[0] = 3;
         assert_eq!(State::decode(&bytes), Err(SimError::BadState));
     }
 
     #[test]
     fn non_finite_floats_are_rejected() {
-        // Of a player, then of the bullet.
-        for offset in [23, 27, 31, 35, 97, 101, 105, 109, 113, 117] {
+        // Of a player, of the bullet, then of a grenade.
+        let bullet = [4, 8, 12, 16, 20, 24].map(|offset| BULLETS + offset);
+        let grenade = [1, 5, 9, 13, 17, 21].map(|offset| GRENADES + offset);
+        for offset in [24, 28, 32, 36].into_iter().chain(bullet).chain(grenade) {
             for value in [f32::NAN, f32::INFINITY] {
                 assert_eq!(
                     decode_with(offset, &value.to_le_bytes()),
@@ -354,7 +486,7 @@ mod tests {
 
     #[test]
     fn angles_out_of_range_are_rejected() {
-        for (offset, angle) in [(39, -1i32), (39, 36000), (43, -8901), (43, 8901)] {
+        for (offset, angle) in [(40, -1i32), (40, 36000), (44, -8901), (44, 8901)] {
             assert_eq!(
                 decode_with(offset, &angle.to_le_bytes()),
                 Err(SimError::BadState)
@@ -364,18 +496,37 @@ mod tests {
 
     #[test]
     fn flags_must_be_known_and_agree_with_the_health() {
-        assert!(decode_with(57, &[0b11]).is_ok());
+        assert!(decode_with(58, &[0b11]).is_ok());
         for flags in [0b00, 0b01, 0b110] {
-            assert_eq!(decode_with(57, &[flags]), Err(SimError::BadState));
+            assert_eq!(decode_with(58, &[flags]), Err(SimError::BadState));
         }
-        assert_eq!(decode_with(47, &[0; 4]), Err(SimError::BadState));
-        assert_eq!(decode_with(92, &[0b11]), Err(SimError::BadState));
+        assert_eq!(decode_with(48, &[0; 4]), Err(SimError::BadState));
+        assert_eq!(decode_with(93, &[0b11]), Err(SimError::BadState));
     }
 
     #[test]
     fn bullet_owner_must_be_a_player() {
-        assert!(decode_with(121, &[0]).is_ok());
-        assert_eq!(decode_with(121, &[2]), Err(SimError::BadState));
+        assert!(decode_with(BULLETS + 28, &[0]).is_ok());
+        assert_eq!(decode_with(BULLETS + 28, &[2]), Err(SimError::BadState));
+    }
+
+    #[test]
+    fn a_player_owns_at_most_one_grenade() {
+        for owner in [0, 2] {
+            assert_eq!(decode_with(GRENADES, &[owner]), Err(SimError::BadState));
+        }
+    }
+
+    #[test]
+    fn grenade_values_out_of_range_are_rejected() {
+        assert_eq!(decode_with(GRENADES + 29, &[2]), Err(SimError::BadState));
+        let with_fuse = |fuse: i32| decode_with(GRENADES + 25, &fuse.to_le_bytes());
+        for fuse in [-65535, 65535] {
+            assert!(with_fuse(fuse).is_ok());
+        }
+        for fuse in [i32::MIN, -65536, 65536] {
+            assert_eq!(with_fuse(fuse), Err(SimError::BadState));
+        }
     }
 
     #[test]

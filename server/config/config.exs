@@ -67,7 +67,21 @@ config :fps_game, FpsGame.Sim,
     fire_interval_ticks: 6,
     bullet_speed: 200.0,
     bullet_damage: 20,
-    player_health: 100
+    player_health: 100,
+    # Metres per second at which a grenade leaves the hand
+    grenade_speed: 18.0,
+    # Share of its speed that a grenade keeps when it bounces
+    grenade_bounce: 0.4,
+    # A blast does nothing beyond this many metres
+    grenade_radius: 6.0,
+    # Damage at the grenade itself, falling evenly to none at the radius
+    grenade_damage: 100,
+    # From the start of the slice of the throw to the blast
+    grenade_fuse_ticks: 90,
+    # From the blast until its owner has a grenade again
+    grenade_cooldown_ticks: 240,
+    # Share of the slice that a throw reserves
+    grenade_reserve_fraction: 0.6
   ]
 
 # Configure the endpoint

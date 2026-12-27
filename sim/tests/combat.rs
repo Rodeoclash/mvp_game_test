@@ -40,7 +40,7 @@ fn events(ticks: &[Tick]) -> impl Iterator<Item = (usize, Event)> {
 fn shots(ticks: &[Tick]) -> Vec<(usize, u8, [f32; 3])> {
     events(ticks)
         .filter_map(|(tick, event)| match event.kind {
-            EventKind::Shot { direction } => Some((tick, event.owner, direction)),
+            EventKind::Shot { direction, .. } => Some((tick, event.owner, direction)),
             _ => None,
         })
         .collect()
@@ -54,7 +54,7 @@ fn shot_ticks(ticks: &[Tick]) -> Vec<usize> {
 fn hits(ticks: &[Tick]) -> Vec<(usize, u8, u8, bool)> {
     events(ticks)
         .filter_map(|(tick, event)| match event.kind {
-            EventKind::Hit { victim, killed } => Some((tick, event.owner, victim, killed)),
+            EventKind::Hit { victim, killed, .. } => Some((tick, event.owner, victim, killed)),
             _ => None,
         })
         .collect()
@@ -63,7 +63,7 @@ fn hits(ticks: &[Tick]) -> Vec<(usize, u8, u8, bool)> {
 /// Tick and place of every impact on the level.
 fn impacts(ticks: &[Tick]) -> Vec<(usize, [f32; 3])> {
     events(ticks)
-        .filter(|(_, event)| event.kind == EventKind::Impact)
+        .filter(|(_, event)| matches!(event.kind, EventKind::Impact { .. }))
         .map(|(tick, event)| (tick, event.point))
         .collect()
 }
