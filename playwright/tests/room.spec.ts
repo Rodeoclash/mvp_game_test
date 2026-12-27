@@ -41,9 +41,9 @@ async function turnRight(page: Page): Promise<void> {
  */
 async function faceEachOther(bob: Page, cid: Page): Promise<void> {
   // They start at (17, 17.5) looking west and at (-17, 17.5) looking east. The
-  // doors are open from z = 12.5 to 14.5 and from 12 to 14. So 36 ticks of 7 m/s
-  // north, which are 4.2 m, lead to a line through both.
-  await Promise.all([tapFor(bob, "KeyD", 36), tapFor(cid, "KeyA", 36)]);
+  // doors are open from z = 12.5 to 14.5 and from 12 to 14. So 24 ticks of
+  // 10.5 m/s north, which are 4.2 m, lead to a line through both.
+  await Promise.all([tapFor(bob, "KeyD", 24), tapFor(cid, "KeyA", 24)]);
   expect(await distanceTo(bob, [17, 0, 13.3])).toBeLessThan(0.05);
   expect(await distanceTo(cid, [-17, 0, 13.3])).toBeLessThan(0.05);
 }
@@ -168,10 +168,10 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [, bob, cid] = pages;
   await faceEachOther(bob, cid);
-  // Each walks 2.8 m in what is left of the first slice and 7 m in each of the
-  // next two, which would leave 0.4 m between their centres. The last slice is
-  // spent pushing.
-  for (let slice = 0; slice < 4; slice++) {
+  // Each walks 6.3 m in what is left of the first slice and 10.5 m in the next,
+  // which would leave 0.4 m between their centres. The last slice is spent
+  // pushing. Nobody ever stands still, so there is no burst.
+  for (let slice = 0; slice < 3; slice++) {
     await Promise.all([bob, cid].map((page) => walk(page, 60)));
     await playSlice(pages, slice);
   }
@@ -180,8 +180,35 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   expect(cidX).toBeLessThan(bobX);
   const distance = Math.hypot(bobX - cidX, bobZ - cidZ);
   expect(distance).toBeGreaterThan(width - 0.01);
-  // Less than a step of each is left between them.
-  expect(distance).toBeLessThan(width + 0.3);
+  // Less than a step of each, which is 0.175 m, is left between them.
+  expect(distance).toBeLessThan(width + 0.35);
+});
+
+test("others see who moves in a burst", async ({ matchOf }, testInfo) => {
+  const pages = await matchOf("Ann", "Bob", "Cid");
+  const [, bob, cid] = pages;
+  await faceEachOther(bob, cid);
+  await playSlice(pages, 0);
+  await playSlice(pages, 1);
+  await expect(bob.getByTestId("burst-left")).toHaveText("1.00");
+  // From x = 17 to 1.25, and Cid is at -17.
+  const planned = await walk(bob, 60);
+  expect(await distanceTo(bob, [1.25, 0, 13.3])).toBeLessThan(0.05);
+
+  const row = cid.locator('[data-testid="player"][data-player="1"]');
+  await expect(row).not.toContainText("burst");
+  for (const page of pages.slice(0, -1)) await pressReady(page);
+  await cid.keyboard.press("Enter");
+  // It lasts for the two seconds of the playback.
+  await expect
+    .poll(() => row.textContent(), { intervals: [50] })
+    .toContain("burst");
+  await cid.screenshot({
+    path: `test-results/room-burst-${testInfo.project.name}.png`,
+  });
+  await expectPlanning(pages, 3);
+  await expect(row).not.toContainText("burst");
+  expect(await distanceTo(bob, planned)).toBeLessThan(0.02);
 });
 
 test("a player in a zone is shot, and both see it", async ({ matchOf }) => {
@@ -251,6 +278,92 @@ test("everyone in the lobby can add and remove bots", async ({
       "Bot Camper",
     );
   }
+});
+
+test("everyone in the lobby can choose the level", async ({ lobbyOf }) => {
+  const pages = await lobbyOf("Ann", "Bob");
+  const [ann, bob] = pages.map((page) => page.getByTestId("lobby-map"));
+  await expect(ann).toHaveValue("office01");
+  await expect(ann.locator("option")).toHaveText([
+    "Office",
+    "Campus, two floors",
+  ]);
+  await ann.selectOption("campus01");
+  await expect(bob).toHaveValue("campus01");
+  await bob.selectOption("office01");
+  await expect(ann).toHaveValue("office01");
+});
+
+/** Chooses the campus in the lobby, and waits until the room has it. */
+async function chooseCampus(page: Page): Promise<void> {
+  const levels = page.getByTestId("lobby-map");
+  await levels.selectOption("campus01");
+  await expect(levels).toHaveValue("campus01");
+}
+
+test("a match against an adaptive bot on the campus", async ({
+  lobbyOf,
+}, testInfo) => {
+  const pages = await lobbyOf("Ann");
+  const [ann] = pages;
+  await chooseCampus(ann);
+  await addBot(ann, "adaptive");
+  await startMatch(pages);
+  await expect(ann.getByTestId("player")).toContainText("Bot Adaptive");
+  // In a walled corner outside, where no place of the office is.
+  expect(await distanceTo(ann, [-31.5, 0, 27.5])).toBeLessThan(0.05);
+  await ann.screenshot({
+    path: `test-results/room-campus-outside-${testInfo.project.name}.png`,
+  });
+
+  await tapFor(ann, "KeyW", 20);
+  await waitForFrames(ann, 5);
+  expect(await distanceTo(ann, [-31.5, 0, 24])).toBeLessThan(0.05);
+  await playSlice(pages, 0);
+  expect(await distanceTo(ann, [-31.5, 0, 24])).toBeLessThan(0.05);
+
+  // Loads the same level again.
+  await ann.reload();
+  await expectPlanning(pages, 1);
+  expect(await distanceTo(ann, [-31.5, 0, 24])).toBeLessThan(0.05);
+  await playSlice(pages, 1);
+  await playSlice(pages, 2);
+});
+
+test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
+  test.setTimeout(240_000);
+  const [ann] = await lobbyOf("Ann");
+  await chooseCampus(ann);
+  // With three bots before him, Bob is the fifth player, who starts upstairs.
+  // Campers never walk, and none of them sees Ann or Bob on his way.
+  for (let bots = 0; bots < 3; bots++) await addBot(ann, "camper");
+  const bob = await newPage(await ann.getByTestId("lobby-link").inputValue());
+  await bob.getByTestId("room-name").fill("Bob");
+  await bob.getByTestId("room-join").click();
+  const pages = [ann, bob];
+  for (const page of pages) {
+    await expect(page.getByTestId("lobby-player")).toHaveCount(5);
+  }
+  await startMatch(pages);
+  expect(await distanceTo(bob, [-17, 3.5, 5.8])).toBeLessThan(0.05);
+
+  // Out of the room by its south door, and through the next one to the gallery.
+  await tapFor(bob, "KeyS", 24);
+  await tapFor(bob, "KeyD", 36);
+  await playSlice(pages, 0);
+  expect(await distanceTo(bob, [-10.7, 3.5, 10])).toBeLessThan(0.05);
+  await tapFor(bob, "KeyD", 8);
+  await tapFor(bob, "KeyW", 34);
+  await tapFor(bob, "KeyD", 16);
+  await playSlice(pages, 1);
+  expect(await distanceTo(bob, [-6.5, 3.5, 4.05])).toBeLessThan(0.05);
+
+  // Across the lobby, down to its floor.
+  await look(bob, 90, 20);
+  await waitForFrames(bob, 30);
+  await bob.screenshot({
+    path: `test-results/room-campus-gallery-${testInfo.project.name}.png`,
+  });
 });
 
 test("one player and a bot play a match", async ({ lobbyOf }) => {

@@ -1,4 +1,5 @@
 import {
+  BackSide,
   BoxGeometry,
   CapsuleGeometry,
   CircleGeometry,
@@ -20,6 +21,9 @@ import { tintOf } from "./tint";
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 const VISOR_COLOR = 0x10151c;
 const ARROW_COLOR = 0x10151c;
+// As in the legend of the timeline.
+const BURST_COLOR = 0x25e6ff;
+const HALO_WIDTH = 0.2;
 // The arrow of a moving player reaches to where it would be this much later.
 const ARROW_SECONDS = 0.3;
 const MIN_ARROW_SPEED = 0.2;
@@ -36,10 +40,14 @@ export interface BodyOptions {
   eyeHeight: number;
 }
 
-/** Another player: a tinted capsule with a visor, a name and a health bar. */
+/**
+ * Another player: a tinted capsule with a visor, a name and a health bar. A halo
+ * shows when it moves in a burst.
+ */
 export class BodyModel {
   readonly group = new Group();
   readonly #turning = new Group();
+  readonly #halo: Mesh;
   readonly #label: Label;
   readonly #arrow: Arrow;
 
@@ -66,11 +74,23 @@ export class BodyModel {
     pointer.position.set(0, 0.04, -1.7 * radius);
     this.#turning.add(capsule, visor, pointer);
 
+    // Only its far side is drawn, so that it surrounds the body.
+    this.#halo = new Mesh(
+      new CapsuleGeometry(radius + HALO_WIDTH, height - 2 * radius, 8, 24),
+      new MeshBasicMaterial({ color: BURST_COLOR, side: BackSide }),
+    );
+    this.#halo.position.y = height / 2;
+
     this.#label = new Label(name, options.playerHealth);
     this.#label.sprite.position.y = height + 0.15;
     this.#arrow = new Arrow(radius);
     this.#arrow.group.position.y = height / 2;
-    this.group.add(this.#turning, this.#label.sprite, this.#arrow.group);
+    this.group.add(
+      this.#turning,
+      this.#halo,
+      this.#label.sprite,
+      this.#arrow.group,
+    );
   }
 
   /**
@@ -80,9 +100,10 @@ export class BodyModel {
   update(body: Body | undefined, velocity: Vec3 | null): void {
     this.group.visible = body?.alive ?? false;
     if (!body?.alive) return;
-    const { pose, health } = body;
+    const { pose, health, isBurst = false } = body;
     this.group.position.set(pose.x, pose.y, pose.z);
     this.#turning.rotation.y = pose.yaw * RADIANS_PER_CENTIDEGREE;
+    this.#halo.visible = isBurst;
     this.#label.update(health);
     this.#arrow.update(velocity);
   }

@@ -23,6 +23,10 @@ export interface Lobby {
   players: LobbyPlayer[];
   min_players: number;
   max_players: number;
+  /** The name of the level of the next match. */
+  map: string;
+  /** The names of those to choose from. */
+  maps: string[];
   last_result: Result | null;
 }
 
@@ -31,6 +35,8 @@ export interface Started {
   slot: number;
   players: { slot: number; name: string; bot: BotStyle | null }[];
   config_b64: string;
+  /** Where the file of the level is. */
+  map_path: string;
   playback_speed: number;
 }
 
@@ -76,6 +82,7 @@ export interface RoomRequests {
   add_bot: { style: BotStyle };
   /** The position among the players of the lobby. */
   remove_bot: { index: number };
+  set_map: { map: string };
   leave: Record<string, never>;
 }
 

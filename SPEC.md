@@ -80,8 +80,8 @@ Desktop browser, mouse and keyboard, pointer lock. The first click on the view o
 | Mouse | Turn the ghost's view; drains budget at the turn-rate cap, which is higher in a burst (section 2.4) | None (view follows the planned path) |
 | Space | Jump | None |
 | F (hold) | Wait: advance the clock without moving, which banks time for the next slice | None |
-| Left click | Place the overwatch zone anchor on the world point under the crosshair | None |
-| Mouse wheel | Resize the zone; larger reserves more budget | None |
+| Left click | Place the overwatch zone anchor on the world point under the crosshair. While a throw is armed, aim it there instead | None |
+| Mouse wheel | Resize the zone; larger reserves more budget. While a throw is armed, move its target farther or nearer instead | None |
 | Right click | Remove the zone or the throw | None |
 | G | Throw a grenade where the view points, in place of a zone (section 5.1); pressing again cancels the throw | None |
 | E | Re-use the previous slice's zone, anchor and size, if the anchor is visible from the ghost and there is budget left for it | None |
@@ -92,6 +92,8 @@ Desktop browser, mouse and keyboard, pointer lock. The first click on the view o
 | ` (backquote) | Tuning panel, in the sandbox only | Tuning panel, in the sandbox only |
 
 The rules only need a control for the throw. Which key it is, G to start, is the client's choice.
+
+The wheel moves the target of a throw by `GRENADE_DISTANCE_STEP_M` per step, at the height it has, along the horizontal line from where the thrower's eye was when the slice began. It brings the target no closer than 1 m. The screen shows the distance along that line, which is not where the grenade comes to rest.
 
 ## 4. Overwatch zone
 

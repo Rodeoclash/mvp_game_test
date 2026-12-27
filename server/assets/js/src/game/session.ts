@@ -1,4 +1,4 @@
-import type { Sim } from "../sim";
+import type { Burst, Sim } from "../sim";
 import {
   decodeState,
   decodeTrace,
@@ -45,9 +45,12 @@ import {
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
 
+// The wheel brings a throw no closer than this many metres.
+const MIN_THROW_DISTANCE = 1;
+
 export type Phase = "planning" | "action" | "replay";
 
-/** Why a zone was not placed or resized, or a throw not armed. */
+/** Why a zone was not placed or resized, or a throw not aimed. */
 export type Refusal =
   | "no_surface"
   | "no_budget"
@@ -65,6 +68,8 @@ export interface SessionOptions {
   playbackSpeed: number;
   /** Metres. */
   zone: { minRadius: number; maxRadius: number; resizeStep: number };
+  /** Metres that one step of the wheel moves a throw. */
+  throwStep: number;
   /** Ticks from the blast of a grenade until its owner has the next one. */
   grenadeCooldownTicks: number;
 }
@@ -83,6 +88,8 @@ export interface SessionListener {
 /** A throw with where it goes: a place for each tick, up to the blast. */
 export interface PlannedThrow extends Throw {
   path: readonly Vec3[];
+  /** Metres from the thrower to the target, across the ground. */
+  distance: number;
 }
 
 /** A slice as planned or as played: `path[n]` is the pose at tick `n`. */
@@ -91,6 +98,10 @@ interface Slice {
   start: State;
   path: Pose[];
   kinds: TickKind[];
+  /** For each tick of `kinds`, whether it was a burst tick. */
+  bursts: boolean[];
+  /** What the plan leaves of the banked time, and what it banks. */
+  burst: Burst;
   /** A slice has a zone or a throw or neither, but never both. */
   zone: Zone | null;
   grenade: PlannedThrow | null;
@@ -125,8 +136,6 @@ export interface ShownZone extends Zone {
 export class Session {
   readonly player: number;
   readonly ticksPerSlice: number;
-  /** The largest turn per tick, in centidegrees. */
-  readonly turnCap: number;
 
   /** Whether the plan can no longer change. The next slice unlocks it. */
   isLocked = false;
@@ -144,6 +153,8 @@ export class Session {
 
   // The ghost before the latest tick, to draw it moving between ticks.
   #previousGhost!: Pose;
+  // The turn cap before the latest tick.
+  #previousTurnCap!: number;
   // The turn of the hand that no frame carries yet.
   #pendingTurn!: Turn;
   // Whether the planned zone is live, or `null` until someone asks again.
@@ -163,7 +174,6 @@ export class Session {
     this.#listener = listener;
     this.player = options.player;
     this.ticksPerSlice = sim.ticksPerSlice();
-    this.turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
     this.startFrom(state);
   }
 
@@ -229,17 +239,28 @@ export class Session {
     if (this.#phase !== "planning") return poseAt(this.slice.path, this.#clock);
     const ghost = this.#ghost;
     const pose = interpolate(this.#previousGhost, ghost, this.#clock);
+    // The cap drops at the end of a burst. The view must not, so it eases.
+    const { turnCap } = this;
+    const cap =
+      this.#previousTurnCap + (turnCap - this.#previousTurnCap) * this.#clock;
     // Measured from the drawn pose, so that spending a tick does not show.
     const lead = clampTurn(
       {
         yaw: yawBetween(pose.yaw, ghost.yaw) + this.#pendingTurn.yaw,
         pitch: ghost.pitch - pose.pitch + this.#pendingTurn.pitch,
       },
-      this.turnCap,
+      cap,
     );
     pose.yaw = wrapYaw(pose.yaw + lead.yaw);
     pose.pitch += lead.pitch;
     return pose;
+  }
+
+  /**
+   * The largest turn of the next tick, in centidegrees. It is larger in a burst.
+   */
+  get turnCap(): number {
+    return Math.min(this.#planned.burst.turnCap, MAX_FRAME_TURN);
   }
 
   /** Every player. While planning, as they stood when the slice began. */
@@ -331,22 +352,30 @@ export class Session {
   }
 
   /**
-   * Puts the zone on the point of the level under the crosshair. A zone that is
-   * already there moves and keeps its size; a new one starts at the smallest.
-   * Like every way to get a zone, this takes the place of a throw.
+   * Aims at the point of the level under the crosshair: the throw if one is
+   * armed, and otherwise the zone. A zone that is already there moves and keeps
+   * its size; a new one starts at the smallest.
    */
-  placeZone(): Refusal | null {
+  place(): Refusal | null {
     if (!this.#isEditable) return null;
+    if (this.#planned.grenade) return this.#aimThrow();
     const anchor = this.#aim(this.#ghostState, this.#ghost);
     if (!anchor) return "no_surface";
     const radius = this.#planned.zone?.radius ?? this.#options.zone.minRadius;
     return this.#setZone({ anchor, radius });
   }
 
-  /** Grows the zone by `steps`, or shrinks it if they are negative. */
-  resizeZone(steps: number): Refusal | null {
+  /**
+   * Moves the target of an armed throw away by `steps`, or grows the zone. If
+   * they are negative, brings the target closer or shrinks the zone.
+   */
+  adjust(steps: number): Refusal | null {
     if (!this.#isEditable) return null;
-    const { zone } = this.#planned;
+    const { zone, grenade } = this.#planned;
+    if (grenade) {
+      this.#moveThrow(grenade, steps);
+      return null;
+    }
     if (!zone) return "no_zone";
     const radius = resizeRadius(zone.radius, steps, this.#options.zone);
     return this.#setZone({ anchor: zone.anchor, radius });
@@ -363,11 +392,7 @@ export class Session {
     return this.#isLive(zone) ? this.#setZone(zone) : "not_visible";
   }
 
-  /**
-   * Arms a throw in place of any zone, or takes back the one that is armed. A
-   * grenade leaves the eye as the slice begins, so it goes to what the current
-   * view had under the crosshair from there.
-   */
+  /** Arms a throw in place of any zone, or takes back the one that is armed. */
   toggleThrow(): Refusal | null {
     if (!this.#isEditable) return null;
     if (this.#planned.grenade) {
@@ -375,14 +400,7 @@ export class Session {
       return null;
     }
     if (this.grenadeWait > 0) return "no_grenade";
-    const { bytes, state } = this.#start;
-    const target = this.#aim(bytes, state.players[this.player].pose);
-    if (!target) return "no_target";
-    const reserved = this.#sim.grenadeReservedTicks();
-    if (!this.#fits(reserved)) return "no_throw_budget";
-    const path = this.#sim.grenadePath(bytes, this.player, target);
-    this.#setAction(null, { target, path }, reserved);
-    return null;
+    return this.#aimThrow();
   }
 
   /** Takes the zone or the throw out of the plan. */
@@ -402,6 +420,7 @@ export class Session {
     while (this.#clock >= 1) {
       this.#clock -= 1;
       this.#previousGhost = this.#ghost;
+      this.#previousTurnCap = this.turnCap;
       this.#step(poll());
     }
   }
@@ -455,6 +474,7 @@ export class Session {
     this.#phase = phase;
     this.#clock = 0;
     this.#previousGhost = this.#ghost;
+    this.#previousTurnCap = this.turnCap;
   }
 
   #startSlice(start: SliceStart): void {
@@ -469,6 +489,8 @@ export class Session {
       start: start.state,
       path: [start.state.players[this.player].pose],
       kinds: [],
+      bursts: [],
+      burst: this.#sim.burst(start.bytes, this.player, encodePlan([])),
       zone: null,
       grenade: null,
       reserved: 0,
@@ -488,6 +510,44 @@ export class Session {
     });
   }
 
+  /**
+   * Throws at what the view on screen has under the crosshair from where the
+   * slice began, as the grenade leaves the eye at that moment.
+   */
+  #aimThrow(): Refusal | null {
+    const { bytes, state } = this.#start;
+    const target = this.#aim(bytes, state.players[this.player].pose);
+    if (!target) return "no_target";
+    if (!this.#fits(this.#sim.grenadeReservedTicks())) return "no_throw_budget";
+    this.#setThrow(target);
+    return null;
+  }
+
+  /** Moves the target at its height, on the line through the thrower. */
+  #moveThrow({ target, distance }: PlannedThrow, steps: number): void {
+    const { x, z } = this.#start.state.players[this.player].pose;
+    const moved = Math.max(
+      Math.min(distance, MIN_THROW_DISTANCE),
+      distance + steps * this.#options.throwStep,
+    );
+    // Nobody can look straight up or down, so there always is a distance.
+    const scale = moved / distance;
+    this.#setThrow({
+      x: x + (target.x - x) * scale,
+      y: target.y,
+      z: z + (target.z - z) * scale,
+    });
+  }
+
+  #setThrow(target: Vec3): void {
+    const { bytes, state } = this.#start;
+    const { x, z } = state.players[this.player].pose;
+    const path = this.#sim.grenadePath(bytes, this.player, target);
+    const distance = Math.hypot(target.x - x, target.z - z);
+    const reserved = this.#sim.grenadeReservedTicks();
+    this.#setAction(null, { target, path, distance }, reserved);
+  }
+
   #setZone(zone: Zone): Refusal | null {
     const reserved = this.#sim.zoneReservedTicks(zone.radius);
     if (!this.#fits(reserved)) return "no_budget";
@@ -504,7 +564,15 @@ export class Session {
     this.#planned.grenade = grenade;
     this.#planned.reserved = reserved;
     this.#zoneLive = null;
+    this.#updateBurst();
     this.#listener.onPlanChange?.();
+  }
+
+  /** Asks the simulation again, after a change of the plan. */
+  #updateBurst(): void {
+    const { zone, grenade } = this.#planned;
+    const plan = encodePlan(this.#frames, zone ?? grenade);
+    this.#planned.burst = this.#sim.burst(this.#start.bytes, this.player, plan);
   }
 
   /**
@@ -566,8 +634,10 @@ export class Session {
     const [tick] = decodeTrace(preview.trace);
     this.#planned.kinds.push(tickKind(controls, this.#ghost.grounded));
     this.#planned.path.push(tick.players[0].pose);
+    this.#planned.bursts.push(tick.players[0].isBurst);
     this.#ghostState = preview.state;
     this.#frames.push(frame);
+    this.#updateBurst();
     // No later tick can carry the rest of a turn that outlasts the budget.
     this.#pendingTurn = this.#isFull ? { yaw: 0, pitch: 0 } : rest;
     this.#zoneLive = this.#owesTurn ? null : preview.zoneLive;

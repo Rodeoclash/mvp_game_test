@@ -12,7 +12,10 @@ const FULL_TURN = 36_000;
 const HALF_TURN = FULL_TURN / 2;
 
 /** A player as far as others can see it. */
-export type Body = Pick<TracePlayer, "pose" | "health" | "alive">;
+export type Body = Pick<TracePlayer, "pose" | "health" | "alive"> & {
+  /** Whether it moves in a burst right now. Unknown while the world is frozen. */
+  isBurst?: boolean;
+};
 
 /**
  * Players by index. Those that the user knows nothing about are missing. The
@@ -82,7 +85,13 @@ export function bodiesAt(snapshots: readonly Snapshot[], tick: number): Bodies {
     const to = next[player];
     if (!body || !to) return body;
     const { pose, health, alive } = body;
-    return { pose: interpolate(pose, to.pose, tick - index), health, alive };
+    return {
+      pose: interpolate(pose, to.pose, tick - index),
+      health,
+      alive,
+      // What the coming tick says is about the way to it.
+      isBurst: to.isBurst,
+    };
   });
 }
 

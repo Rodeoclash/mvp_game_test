@@ -5,6 +5,7 @@
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
   --reserved: #ff6a3d;
+  --burst: #25e6ff;
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
 
@@ -298,6 +299,29 @@ body[data-pointer-locked] .sandbox-hint,
     var(--reserved) 0 8px,
     #b8421d 8px 12px
   );
+}
+
+/* A band along the top, as a burst can be of any kind. */
+.sandbox-segments [data-burst="true"] {
+  box-shadow: inset 0 14px 0 var(--burst);
+}
+
+.sandbox-segments [data-kind="unspent"][data-burst="true"] {
+  box-shadow: inset 0 14px 0 rgb(37 230 255 / 45%);
+}
+
+.sandbox [data-kind="burst"] {
+  background: var(--burst);
+}
+
+.sandbox-burst {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.sandbox-burst span:first-child {
+  color: var(--burst);
 }
 
 .sandbox-playhead {

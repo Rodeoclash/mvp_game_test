@@ -28,14 +28,25 @@ export const BOT_STYLES = [
   "strafer",
   "peeker",
   "sieger",
+  "adaptive",
 ] as const;
 
 export type BotStyle = (typeof BOT_STYLES)[number];
 
 const HASH_BYTES = 8;
 const STATE_LEN_BYTES = 4;
+const BOT_PLAN_LEN_BYTES = 4;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
+
+/** A function about the plan of one player for a state. */
+type PlanCall = (
+  statePtr: number,
+  stateLen: number,
+  player: number,
+  planPtr: number,
+  planLen: number,
+) => number;
 
 interface SimExports {
   memory: WebAssembly.Memory;
@@ -73,23 +84,37 @@ interface SimExports {
     stateLen: number,
     player: number,
     style: number,
+    memoryPtr: number,
+    memoryLen: number,
   ): number;
-  sim_validate_plan(planPtr: number, planLen: number): number;
+  sim_burst: PlanCall;
+  sim_validate_plan: PlanCall;
   sim_resolve(
     statePtr: number,
     stateLen: number,
     plansPtr: number,
     plansLen: number,
   ): number;
-  sim_preview(
-    statePtr: number,
-    stateLen: number,
-    player: number,
-    planPtr: number,
-    planLen: number,
-  ): number;
+  sim_preview: PlanCall;
   sim_out_ptr(): number;
   sim_out_len(): number;
+}
+
+/** What a plan so far makes of the time that its player has banked. */
+export interface Burst {
+  /** Banked ticks that the plan has not spent. */
+  left: number;
+  /** The largest view delta of the plan's next frame, in centidegrees. */
+  turnCap: number;
+  /** Ticks that the plan banks for the next slice if nothing is added. */
+  banks: number;
+}
+
+/** What a bot does, and what it wants to be told with the next state. */
+export interface BotPlan {
+  plan: Uint8Array;
+  /** Opaque. Only an adaptive bot has any. */
+  memory: Uint8Array;
 }
 
 /** The outcome of a preview. `trace` covers only the previewed player. */
@@ -153,7 +178,10 @@ export class Sim {
     return this.#exports.sim_ticks_per_slice();
   }
 
-  /** Largest view delta per tick, in centidegrees. 0 before `init`. */
+  /**
+   * Largest view delta of a frame outside a burst, in centidegrees. 0 before
+   * `init`. `burst` tells that of a certain frame.
+   */
   turnCap(): number {
     // Can use all 32 bits, which WASM returns as a signed integer.
     return this.#exports.sim_turn_cap() >>> 0;
@@ -226,26 +254,57 @@ export class Sim {
     );
   }
 
-  /** The plan of a bot that plays the player at index `player`. */
-  botPlan(state: Uint8Array, player: number, style: BotStyle): Uint8Array {
-    const ptr = this.#copyIn(state);
+  /**
+   * What a bot does that plays the player at index `player`. `memory` is what
+   * its last answer said, or empty at first.
+   */
+  botPlan(
+    state: Uint8Array,
+    player: number,
+    style: BotStyle,
+    memory = new Uint8Array(),
+  ): BotPlan {
+    const statePtr = this.#copyIn(state);
+    const memoryPtr = this.#copyIn(memory);
     const code = this.#exports.sim_bot_plan(
-      ptr,
+      statePtr,
       state.length,
       player,
       BOT_STYLES.indexOf(style),
+      memoryPtr,
+      memory.length,
     );
-    this.#exports.sim_free(ptr, state.length);
+    this.#exports.sim_free(statePtr, state.length);
+    this.#exports.sim_free(memoryPtr, memory.length);
     check(code);
-    return this.#outputView().slice();
+    const output = this.#outputView();
+    const planEnd = BOT_PLAN_LEN_BYTES + dataView(output).getUint32(0, true);
+    return {
+      plan: output.slice(BOT_PLAN_LEN_BYTES, planEnd),
+      memory: output.slice(planEnd),
+    };
   }
 
-  /** Throws a `SimError` if one player's encoded plan breaks a rule. */
-  validatePlan(plan: Uint8Array): void {
-    const ptr = this.#copyIn(plan);
-    const code = this.#exports.sim_validate_plan(ptr, plan.length);
-    this.#exports.sim_free(ptr, plan.length);
-    check(code);
+  /**
+   * Throws a `SimError` if a plan of the player at index `player` for the slice
+   * that begins with `state` breaks a rule.
+   */
+  validatePlan(state: Uint8Array, player: number, plan: Uint8Array): void {
+    this.#callWithPlan(this.#exports.sim_validate_plan, state, player, plan);
+  }
+
+  /**
+   * What `plan` so far makes of the time that the player at index `player` has
+   * banked in `state`.
+   */
+  burst(state: Uint8Array, player: number, plan: Uint8Array): Burst {
+    this.#callWithPlan(this.#exports.sim_burst, state, player, plan);
+    const view = dataView(this.#outputView());
+    return {
+      left: view.getUint32(0, true),
+      turnCap: view.getUint32(4, true),
+      banks: view.getUint32(8, true),
+    };
   }
 
   /** Plays one slice. `plans` holds one plan per player, in player order. */
@@ -289,18 +348,7 @@ export class Sim {
    * limited, not the total.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
-    const statePtr = this.#copyIn(state);
-    const planPtr = this.#copyIn(plan);
-    const code = this.#exports.sim_preview(
-      statePtr,
-      state.length,
-      player,
-      planPtr,
-      plan.length,
-    );
-    this.#exports.sim_free(statePtr, state.length);
-    this.#exports.sim_free(planPtr, plan.length);
-    check(code);
+    this.#callWithPlan(this.#exports.sim_preview, state, player, plan);
     const output = this.#outputView();
     const stateEnd = STATE_LEN_BYTES + dataView(output).getUint32(0, true);
     return {
@@ -308,6 +356,20 @@ export class Sim {
       zoneLive: output[stateEnd] === 1,
       trace: output.slice(stateEnd + 1),
     };
+  }
+
+  #callWithPlan(
+    call: PlanCall,
+    state: Uint8Array,
+    player: number,
+    plan: Uint8Array,
+  ): void {
+    const statePtr = this.#copyIn(state);
+    const planPtr = this.#copyIn(plan);
+    const code = call(statePtr, state.length, player, planPtr, plan.length);
+    this.#exports.sim_free(statePtr, state.length);
+    this.#exports.sim_free(planPtr, plan.length);
+    check(code);
   }
 
   // WASM returns pointers as signed 32-bit integers.

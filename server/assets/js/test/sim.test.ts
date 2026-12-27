@@ -30,6 +30,11 @@ function plan(...frames: number[][]): Uint8Array {
   return Uint8Array.from([frames.length, 0, 0, ...frames.flat()]);
 }
 
+/** Checks a plan for a lone player who has nothing banked. */
+function validate(plan: Uint8Array): void {
+  sim.validatePlan(sim.initialState(1, 0n), 0, plan);
+}
+
 /** Adds the idle frames that resolving plays after a short plan. */
 function padToSlice(plan: Uint8Array): Uint8Array {
   const padded = new Uint8Array(3 + 7 * sim.ticksPerSlice());
@@ -55,7 +60,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(6);
+  expect(sim.abiVersion()).toBe(7);
 });
 
 test("reports the derived config", () => {
@@ -92,9 +97,11 @@ test("preview equals resolve on the solo golden scenario", () => {
     const plans = slice.plans.map((hex) => Uint8Array.fromHex(hex));
     const resolved = sim.resolve(state, plans);
     const preview = sim.preview(state, 0, padToSlice(plans[0]));
-    // The header differs: only resolving moves on to the next slice.
+    // Only resolving moves on to the next slice, in the header, and banks the
+    // time that was left, in the two bytes before the flags of the player.
     expect(preview.state.slice(0, 24)).toEqual(state.slice(0, 24));
-    expect(preview.state.slice(24)).toEqual(resolved.state.slice(24));
+    expect(preview.state.slice(24, 58)).toEqual(resolved.state.slice(24, 58));
+    expect(preview.state.slice(60)).toEqual(resolved.state.slice(60));
     expect(preview.trace).toEqual(resolved.trace);
     state = resolved.state;
   }
@@ -109,7 +116,9 @@ test("results survive later calls and memory growth", () => {
   const second = sim.resolve(first.state, [plan(FORWARD, FORWARD)]);
   expect(second.state).not.toEqual(first.state);
   // Too large for the current memory, so copying it in replaces the buffer.
-  expect(() => sim.validatePlan(new Uint8Array(32 * 1024 * 1024))).toThrow();
+  expect(() =>
+    sim.validatePlan(start, 0, new Uint8Array(32 * 1024 * 1024)),
+  ).toThrow();
 
   expect(start).toEqual(startCopy);
   expect(first).toEqual(firstCopy);
@@ -120,7 +129,7 @@ test("reports what a zone costs", () => {
   expect(sim.zoneReservedTicks(0.5)).toBe(0);
   expect(sim.zoneReservedTicks(2.25)).toBe(24);
   expect(sim.zoneReservedTicks(4)).toBe(48);
-  sim.validatePlan(encodePlan(Array(12).fill(WALK), zone(4)));
+  validate(encodePlan(Array(12).fill(WALK), zone(4)));
 });
 
 test("finds the point under the crosshair", () => {
@@ -223,7 +232,7 @@ test("a throw flies as foretold, goes off and hurts, and cools down", () => {
   const throwing = encodePlan(Array(24).fill({ ...WALK, forward: 0 }), {
     target,
   });
-  sim.validatePlan(throwing);
+  sim.validatePlan(start, 0, throwing);
   const first = sim.resolve(start, [throwing, plan(), plan()]);
   const firstTicks = decodeTrace(first.trace);
   expect(firstTicks.map(({ grenades }) => grenades)).toEqual(
@@ -252,18 +261,78 @@ test("a throw flies as foretold, goes off and hurts, and cools down", () => {
   expect(end.grenades).toEqual([{ owner: 0, pos: path[89], fuse: -30 }]);
 });
 
-test.each(BOT_STYLES)("a %s makes a valid plan", (style) => {
+test.each(BOT_STYLES)("a bot of style %s makes a valid plan", (style) => {
   const state = sim.initialState(3, 0n);
-  const botPlan = sim.botPlan(state, 1, style);
-  sim.validatePlan(botPlan);
-  expect(sim.botPlan(state, 1, style)).toEqual(botPlan);
+  const answer = sim.botPlan(state, 1, style);
+  sim.validatePlan(state, 1, answer.plan);
+  expect(sim.botPlan(state, 1, style)).toEqual(answer);
+  expect(answer.memory.length > 0).toBe(style === "adaptive");
+});
+
+test("an adaptive bot goes on from its memory", () => {
+  let state = sim.initialState(2, 0n);
+  let memory = new Uint8Array();
+  for (let slice = 0; slice < 3; slice++) {
+    const answer = sim.botPlan(state, 1, "adaptive", memory);
+    sim.validatePlan(state, 1, answer.plan);
+    expect(answer.memory).not.toEqual(memory);
+    memory = answer.memory.slice();
+    ({ state } = sim.resolve(state, [plan(), answer.plan]));
+  }
+  // One that makes no sense counts as none.
+  expect(sim.botPlan(state, 1, "adaptive", new Uint8Array([1, 2]))).toEqual(
+    sim.botPlan(state, 1, "adaptive"),
+  );
+});
+
+test("banked time makes for a burst", () => {
+  const start = sim.initialState(1, 0n);
+  expect(sim.burst(start, 0, plan())).toEqual({
+    left: 0,
+    turnCap: 600,
+    banks: 60,
+  });
+  const { state } = sim.resolve(start, [plan(...Array(20).fill(FORWARD))]);
+  expect(decodeState(state).players[0].banked).toBe(40);
+  const fast = encodePlan([
+    ...Array(39).fill(WALK),
+    { ...WALK, forward: 0, yaw: 900 },
+  ]);
+  expect(sim.burst(state, 0, encodePlan([WALK]))).toEqual({
+    left: 39,
+    turnCap: 900,
+    banks: 59,
+  });
+  expect(sim.burst(state, 0, fast)).toEqual({
+    left: 0,
+    turnCap: 600,
+    banks: 20,
+  });
+  // The same plan is only valid with the time for it.
+  sim.validatePlan(state, 0, fast);
+  expect(() => validate(fast)).toThrow(
+    expect.objectContaining({ name: "plan_turn_rate" }),
+  );
+
+  const preview = sim.preview(state, 0, encodePlan(Array(50).fill(WALK)));
+  expect(decodeState(preview.state).players[0].banked).toBe(0);
+  const ticks = decodeTrace(preview.trace);
+  expect(ticks.map(({ players }) => players[0].isBurst)).toEqual([
+    ...Array(40).fill(true),
+    ...Array(10).fill(false),
+  ]);
+  const steps = [0, 48].map((tick) => {
+    const [from, to] = ticks.slice(tick, tick + 2);
+    return from.players[0].pose.z - to.players[0].pose.z;
+  });
+  expect(steps[0] / steps[1]).toBeCloseTo(1.5, 2);
 });
 
 test("bots of different styles plan differently", () => {
   const state = sim.initialState(3, 0n);
   // A camper never walks, a rusher runs.
   const [camper, rusher] = (["camper", "rusher"] as const).map((style) => {
-    const plans = [plan(), sim.botPlan(state, 1, style), plan()];
+    const plans = [plan(), sim.botPlan(state, 1, style).plan, plan()];
     return decodeState(sim.resolve(state, plans).state).players[1].pose;
   });
   const { x, z } = decodeState(state).players[1].pose;
@@ -294,15 +363,11 @@ describe("errors", () => {
     [
       "plan_too_long",
       7,
-      () => sim.validatePlan(plan(...Array<number[]>(61).fill(IDLE))),
+      () => validate(plan(...Array<number[]>(61).fill(IDLE))),
     ],
-    ["plan_bad_move", 8, () => sim.validatePlan(plan([2, 0, 0, 0, 0, 0, 0]))],
-    ["plan_bad_flags", 9, () => sim.validatePlan(plan([0, 0, 2, 0, 0, 0, 0]))],
-    [
-      "plan_turn_rate",
-      10,
-      () => sim.validatePlan(plan([0, 0, 0, 0xff, 0x7f, 0, 0])),
-    ],
+    ["plan_bad_move", 8, () => validate(plan([2, 0, 0, 0, 0, 0, 0]))],
+    ["plan_bad_flags", 9, () => validate(plan([0, 0, 2, 0, 0, 0, 0]))],
+    ["plan_turn_rate", 10, () => validate(plan([0, 0, 0, 0xff, 0x7f, 0, 0]))],
     [
       "bad_player_index",
       11,
@@ -312,15 +377,12 @@ describe("errors", () => {
     [
       "plan_over_budget",
       13,
-      () => sim.validatePlan(encodePlan(Array(13).fill(WALK), zone(4))),
+      () => validate(encodePlan(Array(13).fill(WALK), zone(4))),
     ],
     [
       "plan_bad_target",
       14,
-      () =>
-        sim.validatePlan(
-          encodePlan([], { target: { x: Number.NaN, y: 0, z: 0 } }),
-        ),
+      () => validate(encodePlan([], { target: { x: Number.NaN, y: 0, z: 0 } })),
     ],
   ])("%s", (name, code, call) => {
     expect(call).toThrow(expect.objectContaining({ name, code }));

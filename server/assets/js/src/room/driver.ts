@@ -32,18 +32,22 @@ export interface Match {
   readonly constants: Constants;
   /** By slot. */
   readonly names: readonly string[];
+  /** The file of the level. */
+  readonly map: Uint8Array;
 }
 
 export interface DriverOptions {
   sim: Sim;
-  /** The level, as the server serves it. */
-  map: Uint8Array;
+  /** Fetches the file of a level. */
+  loadMap(path: string): Promise<Uint8Array>;
   presentation: Presentation;
   channel: RoomChannel;
   /** The server said something, or the connection was lost. */
   onChange?(): void;
-  /** The server refused to add or remove a bot, for this reason. */
-  onBotRefused?(reason: string): void;
+  /** The server refused to change the bots or the level, for this reason. */
+  onLobbyRefused?(reason: string): void;
+  /** The level cannot be loaded, so there is no match to follow. */
+  onLoadFailed?(error: unknown): void;
   /** Milliseconds on any clock. */
   now(): number;
 }
@@ -70,6 +74,9 @@ export class RoomDriver {
 
   readonly #options: DriverOptions;
   #started: Started | null = null;
+  #map: Uint8Array | null = null;
+  // What to do about the messages that came while a level is loading.
+  #held: (() => void)[] | null = null;
   #slice: SliceMessage | null = null;
   #scoresBefore: readonly Score[] = [];
   #status: Status = { ready: [], connected: [] };
@@ -87,11 +94,14 @@ export class RoomDriver {
 
   constructor(options: DriverOptions) {
     this.#options = options;
-    const { channel } = options;
-    const listen = <T>(handle: (payload: T) => void) => {
+    const { channel, now } = options;
+    const listen = <T>(handle: (payload: T, at: number) => void) => {
       return (payload: T) => {
-        handle.call(this, payload);
-        options.onChange?.();
+        const at = now();
+        this.#receive(() => {
+          handle.call(this, payload, at);
+          options.onChange?.();
+        });
       };
     };
     channel.on("lobby", listen(this.#onLobby));
@@ -173,12 +183,17 @@ export class RoomDriver {
 
   /** Asks for a bot in the lobby. The server says when it is there. */
   addBot(style: BotStyle): void {
-    this.#changeBots("add_bot", { style });
+    this.#changeLobby("add_bot", { style });
   }
 
   /** Asks to remove the bot at `index` among the players of the lobby. */
   removeBot(index: number): void {
-    this.#changeBots("remove_bot", { index });
+    this.#changeLobby("remove_bot", { index });
+  }
+
+  /** Asks for another level. The server says when the room has it. */
+  setMap(map: string): void {
+    this.#changeLobby("set_map", { map });
   }
 
   /** Goes on from the result to the lobby. */
@@ -189,6 +204,8 @@ export class RoomDriver {
 
   connectionLost(): void {
     this.isOnline = false;
+    // The server says it all again.
+    this.#held = null;
     // No reply will come to what was sent.
     this.#draft += 1;
     this.#options.onChange?.();
@@ -227,14 +244,14 @@ export class RoomDriver {
     }
   }
 
-  #changeBots<R extends "add_bot" | "remove_bot">(
+  #changeLobby<R extends "add_bot" | "remove_bot" | "set_map">(
     request: R,
     payload: RoomRequests[R],
   ): void {
     if (!this.isOnline) return;
-    const { channel, onBotRefused } = this.#options;
+    const { channel, onLobbyRefused } = this.#options;
     channel.push(request, payload, (refusal) => {
-      if (refusal !== null) onBotRefused?.(refusal);
+      if (refusal !== null) onLobbyRefused?.(refusal);
     });
   }
 
@@ -247,17 +264,44 @@ export class RoomDriver {
   #onStarted(started: Started): void {
     // Nothing new to a user who comes back.
     if (this.match) return;
-    const { sim, map } = this.#options;
     this.result = null;
     this.#started = started;
-    sim.init(Uint8Array.fromBase64(started.config_b64), map);
+    this.#load(started);
   }
 
-  #onSlice(slice: SliceMessage): void {
+  /** Holds back everything that the server says until the level is there. */
+  async #load({ map_path, config_b64 }: Started): Promise<void> {
+    const { sim, loadMap, onLoadFailed } = this.#options;
+    const held: (() => void)[] = [];
+    this.#held = held;
+    try {
+      const map = await loadMap(map_path);
+      // The user has left since, or lost the connection.
+      if (this.#held !== held) return;
+      sim.init(Uint8Array.fromBase64(config_b64), map);
+      this.#map = map;
+    } catch (error) {
+      if (this.#held !== held) return;
+      this.#held = null;
+      onLoadFailed?.(error);
+      return;
+    }
+    this.#held = null;
+    // One of them can be the start of the next match, which holds back the rest.
+    for (const handle of held) this.#receive(handle);
+  }
+
+  #receive(handle: () => void): void {
+    if (this.#held) this.#held.push(handle);
+    else handle();
+  }
+
+  /** `at` is when the message came. */
+  #onSlice(slice: SliceMessage, at: number): void {
     const before = this.#slice;
     this.isOnline = true;
     this.#slice = slice;
-    this.#follow(slice);
+    this.#follow(slice, at);
     if (slice.index === before?.index && this.match) {
       // Back in the slice that the user left, where the server has forgotten
       // the plan.
@@ -270,7 +314,7 @@ export class RoomDriver {
     this.#isDirty = false;
     this.#draft += 1;
     // The playback starts now, even if the last update was long ago.
-    this.#updatedAt = this.#options.now();
+    this.#updatedAt = at;
     this.#scoresBefore = before?.scores ?? slice.scores;
     const state = Uint8Array.fromBase64(slice.state_b64);
     if (!this.match) {
@@ -305,26 +349,30 @@ export class RoomDriver {
 
   #endMatch(): void {
     this.match = null;
+    this.#held = null;
     this.#started = null;
     this.#slice = null;
     this.#draft += 1;
   }
 
-  #follow({ playback_ms, planning_ms, match_ms_left }: SliceMessage): void {
-    const now = this.#options.now();
-    const planningStart = now + playback_ms;
+  #follow(slice: SliceMessage, at: number): void {
+    const { playback_ms, planning_ms, match_ms_left } = slice;
+    const planningStart = at + playback_ms;
     this.#schedule = {
       planningStart,
       planningEnd:
         planningStart + Math.max(0, planning_ms - DEADLINE_MARGIN_MS),
-      matchEnd: now + match_ms_left,
+      matchEnd: at + match_ms_left,
     };
   }
 
   #newMatch(state: Uint8Array): Match {
     const { sim, presentation } = this.#options;
     const started = this.#started;
-    if (!started) throw new Error("got a slice before the start of the match");
+    const map = this.#map;
+    if (!started || !map) {
+      throw new Error("got a slice before the start of the match");
+    }
     const { slot, players, config_b64, playback_speed } = started;
     const constants: Constants = JSON.parse(
       new TextDecoder().decode(Uint8Array.fromBase64(config_b64)),
@@ -346,7 +394,7 @@ export class RoomDriver {
       },
       state,
     );
-    return { session, constants, names };
+    return { session, constants, names, map };
   }
 
   #sendDraft(): void {

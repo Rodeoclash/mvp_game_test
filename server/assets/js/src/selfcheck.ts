@@ -1,4 +1,4 @@
-import { fetchOk } from "./http";
+import { fetchBytes, fetchOk } from "./http";
 import { loadSim, type Sim } from "./sim";
 
 interface Scenario {
@@ -60,10 +60,9 @@ export async function runSelfcheck(root: HTMLElement): Promise<void> {
 async function loadMaps(
   paths: Record<string, string>,
 ): Promise<Map<string, Uint8Array>> {
-  const maps = Object.entries(paths).map(async ([name, path]) => {
-    const response = await fetchOk(path);
-    return [name, new Uint8Array(await response.arrayBuffer())] as const;
-  });
+  const maps = Object.entries(paths).map(
+    async ([name, path]) => [name, await fetchBytes(path)] as const,
+  );
   return new Map(await Promise.all(maps));
 }
 

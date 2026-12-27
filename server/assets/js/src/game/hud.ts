@@ -49,12 +49,15 @@ export class Hud {
   readonly #secondsUsable: HTMLElement;
   readonly #secondsReserved: HTMLElement;
   readonly #position: HTMLElement;
+  readonly #burstLeft: HTMLElement;
+  readonly #burstBanks: HTMLElement;
   readonly #segments: HTMLElement;
   readonly #playhead: HTMLElement;
   readonly #zone: HTMLElement;
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
   readonly #grenade: HTMLElement;
+  readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
   readonly #liveGrenades: HTMLElement;
   readonly #notice: HTMLElement;
@@ -81,12 +84,15 @@ export class Hud {
     this.#secondsUsable = byTestId(root, "seconds-usable");
     this.#secondsReserved = byTestId(root, "seconds-reserved");
     this.#position = byTestId(root, "ghost-position");
+    this.#burstLeft = byTestId(root, "burst-left");
+    this.#burstBanks = byTestId(root, "burst-banks");
     this.#segments = byTestId(root, "timeline-segments");
     this.#playhead = byTestId(root, "playhead");
     this.#zone = byTestId(root, "zone");
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
     this.#grenade = byTestId(root, "grenade");
+    this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
     this.#liveGrenades = byTestId(root, "live-grenades");
     this.#notice = byTestId(root, "zone-notice");
@@ -143,6 +149,11 @@ export class Hud {
     const [state, text] = grenadeStatus(session);
     this.#grenade.dataset.grenade = state;
     setText(this.#grenadeStatus, text);
+    const distance = session.slice.grenade?.distance;
+    setText(
+      this.#grenadeDistance,
+      distance === undefined ? "" : `${distance.toFixed(1)} m`,
+    );
 
     const { grenades, pose, player } = session;
     const list = this.#liveGrenades;
@@ -183,8 +194,9 @@ export class Hud {
   }
 
   #updateBudget({ slice, ticksPerSlice }: Session, tickRate: number): void {
-    // The session only ever appends to `kinds` or replaces it.
-    const { kinds, reserved } = slice;
+    // The session only ever appends to `kinds` or replaces it, and all the rest
+    // follows from it and the reservation.
+    const { kinds, bursts, burst, reserved } = slice;
     if (
       kinds === this.#drawnKinds &&
       kinds.length === this.#drawnCount &&
@@ -203,13 +215,17 @@ export class Hud {
     setText(this.#secondsUsed, (kinds.length / tickRate).toFixed(2));
     setText(this.#secondsUsable, (usable / tickRate).toFixed(2));
     setText(this.#secondsReserved, (reserved / tickRate).toFixed(2));
+    setText(this.#burstLeft, (burst.left / tickRate).toFixed(2));
+    setText(this.#burstBanks, (burst.banks / tickRate).toFixed(2));
+    const spending = { kinds, bursts, burstLeft: burst.left, reserved };
     this.#segments.replaceChildren(
-      ...buildTimeline(kinds, reserved, ticksPerSlice).map(
-        ({ kind, ticks }) => {
+      ...buildTimeline(spending, ticksPerSlice).map(
+        ({ kind, ticks, isBurst }) => {
           const segment = document.createElement("div");
           segment.dataset.testid = "timeline-segment";
           segment.dataset.kind = kind;
           segment.dataset.ticks = String(ticks);
+          segment.dataset.burst = String(isBurst);
           segment.style.width = `${(100 * ticks) / ticksPerSlice}%`;
           return segment;
         },
@@ -263,8 +279,11 @@ export class PlayerRows implements HudPart {
       const player = Number(row.dataset.player);
       const body = bodies[player];
       const status = body ? (body.alive ? body.health : "dead") : "unseen";
-      const note = this.#options.note?.(player);
-      const text = `${names[player]}: ${status}${note ? `, ${note}` : ""}`;
+      const notes = [body?.isBurst && "burst", this.#options.note?.(player)];
+      const text = [
+        `${names[player]}: ${status}`,
+        ...notes.filter(Boolean),
+      ].join(", ");
       if (row.textContent === text) continue;
       row.textContent = text;
       const health = body?.health ?? 0;

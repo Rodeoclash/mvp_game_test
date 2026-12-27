@@ -22,6 +22,7 @@ const OPTIONS: SessionOptions = {
   tickRate: TICK_RATE,
   playbackSpeed: 0.5,
   zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
+  throwStep: 0.5,
   grenadeCooldownTicks: 240,
   dummies: [],
 };
@@ -267,7 +268,7 @@ test("a slice that starts in mid-air waits for the first input", () => {
 function watchDummy(): void {
   session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
   session.turn(0, DOWN_TO_BODY);
-  expect(session.placeZone()).toBeNull();
+  expect(session.place()).toBeNull();
 }
 
 test("a new zone is the smallest, is live and takes no time", () => {
@@ -282,14 +283,14 @@ test("a new zone is the smallest, is live and takes no time", () => {
 test("there is no zone on the sky", () => {
   session.turn(0, 6000);
   plan(20, IDLE);
-  expect(session.placeZone()).toBe("no_surface");
+  expect(session.place()).toBe("no_surface");
   expect(session.zone).toBeNull();
-  expect(session.resizeZone(1)).toBe("no_zone");
+  expect(session.adjust(1)).toBe("no_zone");
 });
 
 test("a zone takes the time that the simulation says from the plan", () => {
   watchDummy();
-  expect(session.resizeZone(6)).toBeNull();
+  expect(session.adjust(6)).toBeNull();
   const reserved = sim.zoneReservedTicks(2);
   expect(reserved).toBeGreaterThan(0);
   expect(session.slice.reserved).toBe(reserved);
@@ -303,12 +304,12 @@ test("a zone takes the time that the simulation says from the plan", () => {
 
 test("a zone cannot grow into time that is spent, but can shrink", () => {
   watchDummy();
-  session.resizeZone(6);
+  session.adjust(6);
   plan(30, FORWARD);
   const { zone } = session;
-  expect(session.resizeZone(8)).toBe("no_budget");
+  expect(session.adjust(8)).toBe("no_budget");
   expect(session.zone).toEqual(zone);
-  expect(session.resizeZone(-2)).toBeNull();
+  expect(session.adjust(-2)).toBeNull();
   expect(session.zone?.radius).toBe(1.5);
   session.removeAction();
   expect(session.zone).toBeNull();
@@ -321,8 +322,8 @@ test("a zone leaves room for the turn that is on screen", () => {
   plan(12, WAIT);
   session.turn(100, 0);
   // The largest zone leaves 12 ticks, and the turn needs a 13th.
-  expect(session.resizeZone(100)).toBe("no_budget");
-  expect(session.resizeZone(13)).toBeNull();
+  expect(session.adjust(100)).toBe("no_budget");
+  expect(session.adjust(13)).toBeNull();
   session.commit();
   expect(session.slice.kinds).toHaveLength(13);
 });
@@ -340,13 +341,13 @@ test("a zone is only live while its anchor is in view", () => {
 
 test("rewinding removes the zone but not the one of the last slice", () => {
   watchDummy();
-  session.resizeZone(4);
+  session.adjust(4);
   const { zone } = session;
   session.commit();
   finishPlayback();
 
-  session.placeZone();
-  session.resizeZone(8);
+  session.place();
+  session.adjust(8);
   plan(10, FORWARD);
   session.rewind();
   expect(session.zone).toBeNull();
@@ -361,7 +362,7 @@ test("rewinding removes the zone but not the one of the last slice", () => {
 test("the zone of the last slice can be used again if it is visible", () => {
   watchDummy();
   expect(session.reuseZone()).toBe("no_previous");
-  session.resizeZone(4);
+  session.adjust(4);
   const { zone } = session;
   session.commit();
   finishPlayback();

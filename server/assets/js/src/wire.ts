@@ -9,7 +9,7 @@ const FRAME_BYTES = 7;
 const JUMP_FLAG = 1;
 
 const STATE_HEADER_BYTES = 24;
-const STATE_PLAYER_BYTES = 35;
+const STATE_PLAYER_BYTES = 37;
 const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 42;
 
@@ -24,6 +24,7 @@ const VEC3_BYTES = 12;
 const GROUNDED_FLAG = 1;
 const ALIVE_FLAG = 2;
 const ZONE_LIVE_FLAG = 4;
+const BURST_FLAG = 8;
 
 const SHOT = 1;
 const HIT = 2;
@@ -89,6 +90,11 @@ export interface Player {
   frags: number;
   /** Ticks until the player can fire again. */
   cooldown: number;
+  /**
+   * Ticks left unused in the slice before, to be spent on burst frames. In a
+   * previewed state, those that the plan has not spent.
+   */
+  banked: number;
 }
 
 /** A bullet in flight. The `id` tells bullets apart from tick to tick. */
@@ -125,6 +131,8 @@ export interface TracePlayer {
   health: number;
   alive: boolean;
   zoneLive: boolean;
+  /** Whether the player spent a banked tick on this one. */
+  isBurst: boolean;
 }
 
 /**
@@ -194,7 +202,7 @@ export function decodeState(state: Uint8Array): State {
     sliceIndex: view.getUint32(3, true),
     players: Array.from({ length: playerCount }, (_, i) => {
       const offset = STATE_HEADER_BYTES + STATE_PLAYER_BYTES * i;
-      const flags = view.getUint8(offset + 34);
+      const flags = view.getUint8(offset + 36);
       return {
         // The vertical velocity sits between the position and the view.
         pose: readPose(view, offset, offset + 16, flags),
@@ -202,6 +210,7 @@ export function decodeState(state: Uint8Array): State {
         alive: (flags & ALIVE_FLAG) !== 0,
         frags: view.getInt32(offset + 28, true),
         cooldown: view.getUint16(offset + 32, true),
+        banked: view.getUint16(offset + 34, true),
       };
     }),
     bullets: Array.from({ length: bulletCount }, (_, i) => {
@@ -244,6 +253,7 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
       health: view.getUint32(offset + 20, true),
       alive: (flags & ALIVE_FLAG) !== 0,
       zoneLive: (flags & ZONE_LIVE_FLAG) !== 0,
+      isBurst: (flags & BURST_FLAG) !== 0,
     };
     offset += TRACE_PLAYER_BYTES;
     return player;

@@ -9,8 +9,8 @@ import type {
   SliceMessage,
 } from "../../src/room/channel";
 import { feedLines, RoomDriver } from "../../src/room/driver";
-import { botRefusalText } from "../../src/room/lobby";
-import { instantiateSim, type Sim } from "../../src/sim";
+import { lobbyRefusalText, mapLabel } from "../../src/room/lobby";
+import { BOT_STYLES, instantiateSim, type Sim } from "../../src/sim";
 import { decodeState, encodePlan } from "../../src/wire";
 import { readPriv } from "../priv";
 
@@ -25,6 +25,7 @@ const PLAYBACK_MS = 2000;
 const PLANNING_MS = 10_000;
 // The second of two players.
 const USER = 1;
+const MAP_PATH = "/maps/arena01.json";
 
 type Push = {
   [R in keyof RoomRequests]: { request: R; payload: RoomRequests[R] };
@@ -68,7 +69,9 @@ let server: Sim;
 let state: Uint8Array;
 let channel: FakeChannel;
 let driver: RoomDriver;
-let botRefusals: string[];
+let refusals: string[];
+let loaded: string[];
+let loadMap: (path: string) => Promise<Uint8Array>;
 
 beforeEach(async () => {
   now = 5000;
@@ -76,21 +79,28 @@ beforeEach(async () => {
   server.init(config, map);
   state = server.initialState(2, 0n);
   channel = new FakeChannel();
-  botRefusals = [];
+  refusals = [];
+  loaded = [];
+  loadMap = async () => map;
   driver = await newDriver();
 });
 
 async function newDriver(): Promise<RoomDriver> {
   return new RoomDriver({
     sim: await instantiateSim(wasm),
-    map,
+    loadMap: (path) => {
+      loaded.push(path);
+      return loadMap(path);
+    },
     presentation: {
       playback_speed: 1,
       mouse_sensitivity_cdeg_per_px: 10,
-      zone_resize_step_m: 0.25,
+      zone_resize_step_m: 0.5,
+      grenade_distance_step_m: 0.5,
     },
     channel,
-    onBotRefused: (reason) => botRefusals.push(reason),
+    onLobbyRefused: (reason) => refusals.push(reason),
+    onLoadFailed: (error) => refusals.push(String(error)),
     now: () => now,
   });
 }
@@ -103,11 +113,18 @@ function lobby(ready: boolean): Lobby {
     ],
     min_players: 2,
     max_players: 6,
+    map: "office01",
+    maps: ["office01", "campus01"],
     last_result: null,
   };
 }
 
-function start(): void {
+/** Lets a level that is there already finish loading. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve));
+}
+
+async function start(): Promise<void> {
   channel.emit("started", {
     slot: USER,
     players: [
@@ -115,8 +132,10 @@ function start(): void {
       { slot: 1, name: "Bob", bot: null },
     ],
     config_b64: config.toBase64(),
+    map_path: MAP_PATH,
     playback_speed: 0.5,
   });
+  await settle();
 }
 
 function slice(message: Partial<SliceMessage> = {}): SliceMessage {
@@ -149,9 +168,9 @@ function resolve(
   });
 }
 
-function begin(): void {
+async function begin(): Promise<void> {
   channel.emit("lobby", lobby(true));
-  start();
+  await start();
   channel.emit("slice", slice());
   channel.emit("status", { ready: [], connected: [0, 1] });
 }
@@ -176,7 +195,7 @@ function planOf(pushes: Push[]): Uint8Array {
   return Uint8Array.fromBase64(push.payload.plan);
 }
 
-test("goes from the lobby through two slices", () => {
+test("goes from the lobby through two slices", async () => {
   channel.emit("lobby", lobby(false));
   expect(driver.match).toBeNull();
   driver.toggleReady();
@@ -184,7 +203,7 @@ test("goes from the lobby through two slices", () => {
     { request: "ready", payload: { ready: true } },
   ]);
 
-  begin();
+  await begin();
   expect(session().slice.index).toBe(0);
   expect(session().phase).toBe("planning");
   expect(driver.isPlanning).toBe(true);
@@ -222,19 +241,19 @@ test("bots are asked for in the lobby, and refusals are reported", () => {
     payload: { index: 1 },
   });
   add.reply();
-  expect(botRefusals).toEqual([]);
+  expect(refusals).toEqual([]);
   remove.reply("not_a_bot");
-  expect(botRefusals).toEqual(["not_a_bot"]);
+  expect(refusals).toEqual(["not_a_bot"]);
 });
 
-test("every reason to refuse a bot has its own words", () => {
-  const reasons = ["in_progress", "full", "bad_style", "not_a_bot"];
-  const texts = reasons.map(botRefusalText);
+test("every reason to refuse a change of the lobby has its own words", () => {
+  const reasons = ["in_progress", "full", "bad_style", "not_a_bot", "bad_map"];
+  const texts = reasons.map(lobbyRefusalText);
   expect(new Set(texts).size).toBe(reasons.length);
   for (const text of texts) expect(text).not.toContain("refused");
 });
 
-test("a match against a bot waits for nobody else", () => {
+test("a match against a bot waits for nobody else", async () => {
   channel.emit("started", {
     slot: 1,
     players: [
@@ -242,16 +261,18 @@ test("a match against a bot waits for nobody else", () => {
       { slot: 1, name: "Bob", bot: null },
     ],
     config_b64: config.toBase64(),
+    map_path: MAP_PATH,
     playback_speed: 0.5,
   });
+  await settle();
   channel.emit("slice", slice());
   channel.emit("status", { ready: [0], connected: [0, 1] });
   expect(driver.match?.names).toEqual(["Bot Camper", "Bob"]);
   expect(driver.waitingFor).toBe(0);
 });
 
-test("sends at most ten drafts per second, the last one complete", () => {
-  begin();
+test("sends at most ten drafts per second, the last one complete", async () => {
+  await begin();
   run(700, FORWARD);
   run(200);
   const drafts = channel.take();
@@ -264,8 +285,8 @@ test("sends at most ten drafts per second, the last one complete", () => {
   expect(channel.take()).toEqual([]);
 });
 
-test("Ready follows the latest draft", () => {
-  begin();
+test("Ready follows the latest draft", async () => {
+  await begin();
   run(20, FORWARD);
   const [early] = channel.take();
   run(20, FORWARD);
@@ -282,8 +303,8 @@ test("Ready follows the latest draft", () => {
   ]);
 });
 
-test("Ready can be taken back while planning lasts", () => {
-  begin();
+test("Ready can be taken back while planning lasts", async () => {
+  await begin();
   driver.toggleReady();
   channel.take()[0].reply();
   channel.take();
@@ -298,8 +319,8 @@ test("Ready can be taken back while planning lasts", () => {
   expect(session().isLocked).toBe(true);
 });
 
-test("Ready taken back before the draft arrived is never sent", () => {
-  begin();
+test("Ready taken back before the draft arrived is never sent", async () => {
+  await begin();
   driver.toggleReady();
   const [draft] = channel.take();
   driver.toggleReady();
@@ -308,11 +329,11 @@ test("Ready taken back before the draft arrived is never sent", () => {
   expect(channel.take()).toEqual([]);
 });
 
-test("a plan made early waits until the server is planning", () => {
-  begin();
+test("a plan made early waits until the server is planning", async () => {
+  await begin();
   // A player who reloads during playback has no slice to watch.
   driver.close();
-  start();
+  await start();
   channel.emit("slice", resolve(encodePlan([]), { playback_ms: 1000 }));
   expect(session().phase).toBe("planning");
   run(200, FORWARD);
@@ -326,8 +347,8 @@ test("a plan made early waits until the server is planning", () => {
   expect(channel.take()).toMatchObject([{ request: "ready" }]);
 });
 
-test("tries again when the server is not planning yet", () => {
-  begin();
+test("tries again when the server is not planning yet", async () => {
+  await begin();
   run(100, FORWARD);
   channel.take();
   driver.toggleReady();
@@ -341,8 +362,8 @@ test("tries again when the server is not planning yet", () => {
   expect(channel.take()).toMatchObject([{ request: "ready" }]);
 });
 
-test("time runs out: the last draft goes out and input locks", () => {
-  begin();
+test("time runs out: the last draft goes out and input locks", async () => {
+  await begin();
   run(9780);
   expect(session().isLocked).toBe(false);
   run(20, FORWARD);
@@ -361,16 +382,16 @@ test("time runs out: the last draft goes out and input locks", () => {
   expect(session().isLocked).toBe(false);
 });
 
-test("asks for a sign of life when the next slice is late", () => {
-  begin();
+test("asks for a sign of life when the next slice is late", async () => {
+  await begin();
   run(PLANNING_MS + 1500);
   expect(channel.take()).toEqual([]);
   run(500);
   expect(channel.take()).toHaveLength(1);
 });
 
-test("back in the same slice, the plan and Ready are sent again", () => {
-  begin();
+test("back in the same slice, the plan and Ready are sent again", async () => {
+  await begin();
   run(300, FORWARD);
   driver.toggleReady();
   const lost = channel.take().at(-1);
@@ -379,7 +400,7 @@ test("back in the same slice, the plan and Ready are sent again", () => {
   run(500);
   expect(channel.take()).toEqual([]);
 
-  start();
+  await start();
   channel.emit("slice", slice({ planning_ms: 5000 }));
   channel.emit("status", { ready: [], connected: [0, 1] });
   lost?.reply();
@@ -395,28 +416,28 @@ test("back in the same slice, the plan and Ready are sent again", () => {
   ]);
 });
 
-test("a slice that was shown while the user was gone is not played", () => {
-  begin();
+test("a slice that was shown while the user was gone is not played", async () => {
+  await begin();
   run(100, FORWARD);
   driver.connectionLost();
-  start();
+  await start();
   channel.emit("slice", resolve(encodePlan([]), { playback_ms: 0 }));
   expect(session().phase).toBe("planning");
   expect(session().slice).toMatchObject({ index: 1, kinds: [] });
   expect(driver.isPlanning).toBe(true);
 });
 
-test("a user who is back during playback joins it where it is", () => {
-  begin();
+test("a user who is back during playback joins it where it is", async () => {
+  await begin();
   driver.connectionLost();
-  start();
+  await start();
   channel.emit("slice", resolve(encodePlan([]), { playback_ms: 500 }));
   expect(session().phase).toBe("action");
   expect(session().playhead).toBeCloseTo(45);
 });
 
-test("a playback starts when it arrives, however late the next frame is", () => {
-  begin();
+test("a playback starts when it arrives, however late the next frame is", async () => {
+  await begin();
   now += 10_000;
   channel.emit("slice", resolve(encodePlan([])));
   run(500);
@@ -424,8 +445,8 @@ test("a playback starts when it arrives, however late the next frame is", () => 
   expect(session().playhead).toBeCloseTo(15);
 });
 
-test("a tab that was hidden for several slices is in the current one", () => {
-  begin();
+test("a tab that was hidden for several slices is in the current one", async () => {
+  await begin();
   for (let i = 0; i < 3; i++) {
     now += 10_000;
     channel.emit("slice", resolve(encodePlan([])));
@@ -438,8 +459,8 @@ test("a tab that was hidden for several slices is in the current one", () => {
   expect(driver.planningMsLeft).toBeLessThan(PLANNING_MS - 3000);
 });
 
-test("the last slice cannot be planned, and the result comes first", () => {
-  begin();
+test("the last slice cannot be planned, and the result comes first", async () => {
+  await begin();
   const last = resolve(encodePlan([]), { planning_ms: 0 });
   last.scores = [
     { slot: 0, frags: 1 },
@@ -470,7 +491,7 @@ test("the last slice cannot be planned, and the result comes first", () => {
   expect(driver).toMatchObject({ result: null, isReady: false });
 
   state = server.initialState(2, 1n);
-  begin();
+  await begin();
   expect(session().slice.index).toBe(0);
 });
 
@@ -484,8 +505,10 @@ test("players can be missing from the state and the trace", async () => {
       { slot: 1, name: "Bob", bot: null },
     ],
     config_b64: config.toBase64(),
+    map_path: MAP_PATH,
     playback_speed: 0.5,
   });
+  await settle();
   const both = server.initialState(2, 0n);
   channel.emit("slice", slice({ state_b64: both.toBase64() }));
   const { trace, state: next } = server.resolve(state, [encodePlan([])]);
@@ -542,4 +565,123 @@ test("the feed tells whose grenade hurt whom", () => {
     "you killed yourself with a grenade",
     "Ann hit themselves with a grenade for 43",
   ]);
+});
+
+test("a level is asked for in the lobby, and refusals are reported", () => {
+  driver.setMap("campus01");
+  expect(channel.take()).toEqual([]);
+
+  channel.emit("lobby", lobby(false));
+  driver.setMap("campus01");
+  const [request] = channel.take();
+  expect(request).toMatchObject({
+    request: "set_map",
+    payload: { map: "campus01" },
+  });
+  // Until the server says so, nothing changes.
+  expect(driver.lobby?.map).toBe("office01");
+  request.reply("bad_map");
+  expect(refusals).toEqual(["bad_map"]);
+  channel.emit("lobby", { ...lobby(false), map: "campus01" });
+  expect(driver.lobby?.map).toBe("campus01");
+});
+
+test("the levels of rooms have names of their own", () => {
+  const { maps } = lobby(false);
+  for (const name of maps) expect(mapLabel(name)).not.toBe(name);
+  expect(new Set(maps.map(mapLabel)).size).toBe(maps.length);
+  // One that only the server knows can still be chosen.
+  expect(mapLabel("cellar01")).toBe("cellar01");
+});
+
+test("a match is played on the level that the server names", async () => {
+  const campus = readPriv("static/maps/campus01.json");
+  loadMap = async () => campus;
+  server.init(config, campus);
+  state = server.initialState(2, 0n);
+  await begin();
+  expect(loaded).toEqual([MAP_PATH]);
+  expect(driver.match?.map).toBe(campus);
+  // Where the second player starts on the campus.
+  expect(session().pose).toMatchObject({ x: 31.5, z: -27.5 });
+  run(1000, FORWARD);
+  const { plan, pose } = session();
+  channel.emit("slice", resolve(plan));
+  run(PLAYBACK_MS);
+  expect(session().pose).toMatchObject({ x: pose.x, z: pose.z });
+
+  // A user who reloads has a new driver, which loads it again.
+  driver = await newDriver();
+  await start();
+  expect(loaded).toEqual([MAP_PATH, MAP_PATH]);
+});
+
+/** Makes the next level take until the returned function is called. */
+function slowMap(): (map: Uint8Array | Error) => Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<Uint8Array>();
+  loadMap = () => promise;
+  return async (map) => {
+    if (map instanceof Error) reject(map);
+    else resolve(map);
+    await settle();
+  };
+}
+
+test("messages wait for the level, and count from when they came", async () => {
+  const finish = slowMap();
+  await start();
+  channel.emit("slice", slice());
+  channel.emit("status", { ready: [0], connected: [0, 1] });
+  now += 400;
+  driver.update(() => IDLE);
+  expect(driver.match).toBeNull();
+
+  await finish(map);
+  expect(session().slice.index).toBe(0);
+  expect(driver.isPlayerReady(0)).toBe(true);
+  // 400 ms have passed, and the last 200 are not used.
+  expect(driver.planningMsLeft).toBe(PLANNING_MS - 600);
+});
+
+test("a slice that ends while the level loads is watched from there", async () => {
+  const finish = slowMap();
+  await start();
+  channel.emit("slice", slice());
+  channel.emit("slice", resolve(encodePlan([])));
+  now += 1000;
+  await finish(map);
+  driver.update(() => IDLE);
+  expect(session().phase).toBe("action");
+  expect(session().playhead).toBeCloseTo(30);
+});
+
+test("a level that comes too late does nothing", async () => {
+  const finish = slowMap();
+  await start();
+  channel.emit("slice", slice());
+  driver.connectionLost();
+  await finish(map);
+  expect(driver).toMatchObject({ match: null, isOnline: false });
+
+  loadMap = async () => map;
+  await begin();
+  expect(session().slice.index).toBe(0);
+});
+
+test("a level that does not load is reported", async () => {
+  const finish = slowMap();
+  await start();
+  channel.emit("slice", slice());
+  await finish(new Error("gone"));
+  expect(refusals).toEqual(["Error: gone"]);
+  expect(driver.match).toBeNull();
+});
+
+test("every style of bot can be asked for", () => {
+  channel.emit("lobby", lobby(false));
+  for (const style of BOT_STYLES) driver.addBot(style);
+  expect(channel.take().map(({ payload }) => payload)).toEqual(
+    BOT_STYLES.map((style) => ({ style })),
+  );
+  expect(BOT_STYLES).toContain("adaptive");
 });

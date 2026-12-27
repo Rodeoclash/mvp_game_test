@@ -35,8 +35,10 @@ test.each(
   const sim = await simWith(changes);
   const script = scriptFrames(kind, constants.tick_rate, sim.turnCap());
   const ticks = sim.ticksPerSlice();
+  // Nobody has banked anything at first, and neither does a dummy later on.
+  const state = sim.initialState(1, 0n);
   for (let slice = 0; slice < 10; slice++) {
-    sim.validatePlan(encodePlan(sliceOfScript(script, slice, ticks)));
+    sim.validatePlan(state, 0, encodePlan(sliceOfScript(script, slice, ticks)));
   }
 });
 

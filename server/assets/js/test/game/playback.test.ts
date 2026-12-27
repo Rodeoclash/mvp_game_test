@@ -41,7 +41,15 @@ const at = (x: number) => ({ x, y: 1, z: 0 });
 
 function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
   return {
-    players: [{ pose: pose(0), health: 100, alive: true, zoneLive: false }],
+    players: [
+      {
+        pose: pose(0),
+        health: 100,
+        alive: true,
+        zoneLive: false,
+        isBurst: false,
+      },
+    ],
     bullets: bullets.map(([id, x]) => ({ id, owner: 0, pos: at(x) })),
     grenades: [],
     events,

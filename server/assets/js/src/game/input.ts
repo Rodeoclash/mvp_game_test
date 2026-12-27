@@ -123,10 +123,10 @@ export function listen(
   canvas.addEventListener("click", () => {
     if (!isPointerLocked(canvas)) lockPointer(canvas);
   });
-  // The press that takes the lock comes before it, so it places no zone.
+  // The press that takes the lock comes before it, so it places nothing.
   canvas.addEventListener("mousedown", (event) => {
     if (!isPointerLocked(canvas)) return;
-    if (event.button === LEFT_BUTTON) report(session()?.placeZone());
+    if (event.button === LEFT_BUTTON) report(session()?.place());
     else if (event.button === RIGHT_BUTTON) session()?.removeAction();
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
@@ -139,7 +139,7 @@ export function listen(
       if (event.deltaY === 0) return;
       if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
       lastWheelStep = event.timeStamp;
-      report(session()?.resizeZone(event.deltaY < 0 ? 1 : -1));
+      report(session()?.adjust(event.deltaY < 0 ? 1 : -1));
     },
     { passive: false },
   );

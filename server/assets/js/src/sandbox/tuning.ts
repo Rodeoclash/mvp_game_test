@@ -18,7 +18,7 @@ type ConstantGroup = "sim" | "presentation";
 // Constants that match nothing here end up in a group of their own.
 const SIM_SECTIONS: [string, RegExp][] = [
   ["Time and level", /^(action_seconds|tick_rate|arena_scale)$/],
-  ["Movement", /^(turn|move|jump|gravity|step|max_slope)/],
+  ["Movement", /^(turn|move|burst|jump|gravity|step|max_slope)/],
   ["Player and view", /^(player|eye|fov)/],
   ["Zone", /^zone/],
   ["Weapon", /^(spread|fire|bullet)/],

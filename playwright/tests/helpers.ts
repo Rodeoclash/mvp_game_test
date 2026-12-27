@@ -103,6 +103,26 @@ export async function tapFor(
   );
 }
 
+/**
+ * Turns the wheel until the element `readout` says `text`: up is away from the
+ * user, for a larger zone or a farther throw.
+ */
+export async function wheelTo(
+  page: Page,
+  readout: string,
+  text: string,
+  direction: "up" | "down",
+): Promise<void> {
+  const element = page.getByTestId(readout);
+  await expect(async () => {
+    if ((await element.textContent()) !== text) {
+      await page.mouse.wheel(0, direction === "up" ? -100 : 100);
+      await waitForFrames(page, 2);
+    }
+    await expect(element).toHaveText(text, { timeout: 1 });
+  }).toPass({ intervals: [50], timeout: PHASE_TIMEOUT_MS });
+}
+
 /** Turns the view, in degrees. */
 export async function look(
   page: Page,

@@ -9,6 +9,7 @@ export type Presentation = {
   playback_speed: number;
   mouse_sensitivity_cdeg_per_px: number;
   zone_resize_step_m: number;
+  grenade_distance_step_m: number;
 };
 
 /** The options of a session for the player at index `player`. */
@@ -26,6 +27,7 @@ export function sessionOptions(
       maxRadius: constants.zone_max_radius,
       resizeStep: presentation.zone_resize_step_m,
     },
+    throwStep: presentation.grenade_distance_step_m,
     grenadeCooldownTicks: constants.grenade_cooldown_ticks,
   };
 }

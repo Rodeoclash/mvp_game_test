@@ -1,20 +1,20 @@
 import { byTestId, setText } from "../game/dom";
 import { Hud, PlayerRows } from "../game/hud";
 import { Keyboard, listen } from "../game/input";
+import { parseLevel } from "../game/level";
 import type { Session } from "../game/session";
 import { type Presentation, viewOptions } from "../game/settings";
 import { View } from "../game/view";
-import { fetchOk } from "../http";
+import { fetchBytes, fetchOk } from "../http";
 import { loadSim } from "../sim";
 import { RoomConnection } from "./channel";
 import { feedLines, RoomDriver } from "./driver";
 import { noteOf, RoomHud } from "./hud";
-import { botRefusalText, LobbyView, showResult } from "./lobby";
+import { LobbyView, lobbyRefusalText, showResult } from "./lobby";
 import { RoomStorage } from "./storage";
 
 interface RoomResponse {
   wasm_path: string;
-  map_path: string;
   presentation: Presentation;
 }
 
@@ -62,13 +62,8 @@ async function start(root: HTMLElement): Promise<void> {
   const { room: roomId, bootstrapUrl } = root.dataset;
   if (!roomId || !bootstrapUrl) throw new Error("the page names no room");
   const response = await fetchOk(bootstrapUrl);
-  const { wasm_path, map_path, presentation }: RoomResponse =
-    await response.json();
-  const [sim, mapBytes] = await Promise.all([
-    loadSim(wasm_path),
-    fetchOk(map_path).then((map) => map.arrayBuffer()),
-  ]);
-  const map = new Uint8Array(mapBytes);
+  const { wasm_path, presentation }: RoomResponse = await response.json();
+  const sim = await loadSim(wasm_path);
   const storage = new RoomStorage(roomId);
   const page = new Page(root);
 
@@ -101,11 +96,19 @@ async function start(root: HTMLElement): Promise<void> {
 
   const driver = new RoomDriver({
     sim,
-    map,
+    loadMap: fetchBytes,
     presentation,
     channel: connection,
     now: () => performance.now(),
-    onBotRefused: (reason) => page.notify(botRefusalText(reason)),
+    onLobbyRefused: (reason) => {
+      page.notify(lobbyRefusalText(reason));
+      if (driver.lobby) lobbyView.update(driver.lobby);
+    },
+    onLoadFailed: (error) => {
+      connection.close();
+      driver.close();
+      page.refuse(`The level failed to load: ${error}`);
+    },
     onChange: () => {
       const { match, result, lobby } = driver;
       if (match) {
@@ -124,6 +127,7 @@ async function start(root: HTMLElement): Promise<void> {
     onReady: () => driver.toggleReady(),
     onAddBot: (style) => driver.addBot(style),
     onRemoveBot: (index) => driver.removeBot(index),
+    onSetMap: (map) => driver.setMap(map),
     onLeave: () => {
       connection.push("leave", {});
       storage.forget();
@@ -134,7 +138,7 @@ async function start(root: HTMLElement): Promise<void> {
     driver.dismissResult();
   });
 
-  runMatches(byTestId(root, "room-game"), driver, presentation, map);
+  runMatches(byTestId(root, "room-game"), driver, presentation);
 
   const join = (name: string) => {
     page.say("Joining…");
@@ -165,10 +169,9 @@ function runMatches(
   root: HTMLElement,
   driver: RoomDriver,
   presentation: Presentation,
-  map: Uint8Array,
 ): void {
   const canvas = byTestId<HTMLCanvasElement>(root, "view");
-  const view = new View(canvas, JSON.parse(new TextDecoder().decode(map)));
+  const view = new View(canvas);
   const roomHud = new RoomHud(root, driver);
   const hud = new Hud(root, {
     feedLines: (events) => {
@@ -219,9 +222,9 @@ function runMatches(
       drawn = null;
       return;
     }
-    const { session, constants, names } = match;
+    const { session, constants, names, map } = match;
     if (session !== drawn) {
-      view.load(viewOptions(constants, session, names));
+      view.load(parseLevel(map), viewOptions(constants, session, names));
       drawn = session;
     }
     view.draw(session);

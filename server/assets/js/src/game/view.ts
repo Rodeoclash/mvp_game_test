@@ -55,7 +55,6 @@ export interface ViewOptions extends BodyOptions, GrenadeOptions {
 /** Draws the session in first person. */
 export class View {
   readonly #renderer: WebGLRenderer;
-  readonly #map: LevelMap;
   readonly #grid: Texture;
   readonly #scene = new Scene();
   readonly #camera = new PerspectiveCamera(60, 1, 0.05, 1000);
@@ -72,9 +71,8 @@ export class View {
   // The parts of the level without their edges.
   #solids: Mesh[] = [];
 
-  constructor(canvas: HTMLCanvasElement, map: LevelMap) {
+  constructor(canvas: HTMLCanvasElement) {
     this.#renderer = new WebGLRenderer({ canvas, antialias: true });
-    this.#map = map;
     this.#grid = gridTexture(this.#renderer.capabilities.getMaxAnisotropy());
     this.#camera.rotation.order = "YXZ";
     this.#scene.background = new Color(SKY_COLOR);
@@ -93,14 +91,14 @@ export class View {
     window.addEventListener("resize", () => this.#resize());
   }
 
-  /** Rebuilds the level and the players, for a new session. */
-  load(options: ViewOptions): void {
+  /** Builds the level of `map` and the players, for a new session. */
+  load(map: LevelMap, options: ViewOptions): void {
     if (this.#level) {
       this.#scene.remove(this.#level);
       disposeLevel(this.#level);
     }
     this.#options = options;
-    this.#level = buildLevel(this.#map, options.arenaScale, this.#grid);
+    this.#level = buildLevel(map, options.arenaScale, this.#grid);
     this.#scene.add(this.#level);
     this.#solids = this.#level.children.filter((part) => part instanceof Mesh);
     this.#grenades.load(options);

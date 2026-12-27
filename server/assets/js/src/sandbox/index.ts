@@ -1,10 +1,11 @@
 import { byTestId } from "../game/dom";
 import { Hud, PlayerRows } from "../game/hud";
 import { isPointerLocked, Keyboard, listen, lockPointer } from "../game/input";
+import { parseLevel } from "../game/level";
 import type { Session } from "../game/session";
 import { sessionOptions, viewOptions } from "../game/settings";
 import { View } from "../game/view";
-import { fetchOk } from "../http";
+import { fetchBytes, fetchOk } from "../http";
 import { loadSim } from "../sim";
 import { SandboxSession } from "./driver";
 import { feedLines, PLAYER } from "./dummies";
@@ -46,13 +47,13 @@ async function start(root: HTMLElement): Promise<void> {
   const response = await fetchOk("/api/sandbox");
   const { wasm_path, map_path, tuning }: SandboxResponse =
     await response.json();
-  const [sim, mapBytes] = await Promise.all([
+  const [sim, map] = await Promise.all([
     loadSim(wasm_path),
-    fetchOk(map_path).then((map) => map.arrayBuffer()),
+    fetchBytes(map_path),
   ]);
-  const map = new Uint8Array(mapBytes);
+  const level = parseLevel(map);
   const canvas = byTestId<HTMLCanvasElement>(root, "view");
-  const view = new View(canvas, JSON.parse(new TextDecoder().decode(map)));
+  const view = new View(canvas);
   const hud = new Hud(root, {
     feedLines,
     names: () => game.names,
@@ -86,7 +87,7 @@ async function start(root: HTMLElement): Promise<void> {
       throw error;
     }
     const names = ["You", ...dummies.map((_, i) => `Dummy ${i + 1}`)];
-    view.load(viewOptions(constants, session, names));
+    view.load(level, viewOptions(constants, session, names));
     return { session, names, tuning: current };
   };
 

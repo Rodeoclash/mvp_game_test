@@ -24,6 +24,20 @@ export type SegmentKind = TickKind | "unspent" | "reserved";
 export interface Segment {
   kind: SegmentKind;
   ticks: number;
+  /** Whether these are burst ticks. Unspent ones would be if they were used. */
+  isBurst: boolean;
+}
+
+/** What a slice is spent on. */
+export interface Spending {
+  /** What each tick so far went to. */
+  kinds: readonly TickKind[];
+  /** Whether each tick so far was a burst tick. */
+  bursts: readonly boolean[];
+  /** Burst ticks that are left. */
+  burstLeft: number;
+  /** Ticks at the end that belong to the zone or the throw. */
+  reserved: number;
 }
 
 /** Shortens `turn` to at most `cap`, in the same direction. */
@@ -79,23 +93,22 @@ export function resizeRadius(
   return Math.max(minRadius, Math.min(maxRadius, resized));
 }
 
-/**
- * The timeline of a slice of `ticksPerSlice` ticks, in order. The last
- * `reserved` of them belong to the zone or the throw.
- */
+/** The timeline of a slice of `ticksPerSlice` ticks, in order. */
 export function buildTimeline(
-  kinds: readonly TickKind[],
-  reserved: number,
+  { kinds, bursts, burstLeft, reserved }: Spending,
   ticksPerSlice: number,
 ): Segment[] {
   const segments: Segment[] = [];
-  for (const kind of kinds) {
+  const add = (kind: SegmentKind, ticks: number, isBurst: boolean) => {
     const last = segments.at(-1);
-    if (last?.kind === kind) last.ticks += 1;
-    else segments.push({ kind, ticks: 1 });
-  }
+    if (last?.kind === kind && last.isBurst === isBurst) last.ticks += ticks;
+    else if (ticks > 0) segments.push({ kind, ticks, isBurst });
+  };
+  for (const [tick, kind] of kinds.entries()) add(kind, 1, bursts[tick]);
   const unspent = ticksPerSlice - reserved - kinds.length;
-  if (unspent > 0) segments.push({ kind: "unspent", ticks: unspent });
-  if (reserved > 0) segments.push({ kind: "reserved", ticks: reserved });
+  const burst = Math.min(burstLeft, unspent);
+  add("unspent", burst, true);
+  add("unspent", unspent - burst, false);
+  add("reserved", reserved, false);
   return segments;
 }

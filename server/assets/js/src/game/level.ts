@@ -12,6 +12,7 @@ import {
   Vector3,
 } from "three";
 import { ConvexGeometry } from "three/addons/geometries/ConvexGeometry.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 type Vec3 = [number, number, number];
 
@@ -34,31 +35,51 @@ const BOX_TINTS = [
 const RAMP_TINT = 0xd9a441;
 const EDGE_COLOR = 0x10151c;
 
-/** Builds the level with every coordinate multiplied by `scale`. */
+/** Reads a map file. */
+export function parseLevel(map: Uint8Array): LevelMap {
+  return JSON.parse(new TextDecoder().decode(map));
+}
+
+/**
+ * Builds the level with every coordinate multiplied by `scale`. Everything of
+ * one tint is one mesh, as a level can have hundreds of parts.
+ */
 export function buildLevel(map: LevelMap, scale: number, grid: Texture): Group {
   const level = new Group();
-  map.boxes.forEach((box, index) => {
-    addSolid(level, boxGeometry(box), BOX_TINTS[index % BOX_TINTS.length]);
-  });
-  for (const ramp of map.ramps) {
-    addSolid(level, new ConvexGeometry(rampPoints(ramp)), RAMP_TINT);
-  }
-  return level;
-
-  function addSolid(group: Group, shape: BufferGeometry, tint: number): void {
+  const shapes = new Map<number, BufferGeometry[]>();
+  const add = (tint: number, shape: BufferGeometry) => {
     shape.scale(scale, scale, scale);
-    setMetreUvs(shape);
-    const solid = new MeshLambertMaterial({ color: tint, map: grid });
+    const alike = shapes.get(tint);
+    if (alike) alike.push(shape);
+    else shapes.set(tint, [shape]);
+  };
+  for (const [index, box] of map.boxes.entries()) {
+    add(BOX_TINTS[index % BOX_TINTS.length], boxGeometry(box));
+  }
+  for (const ramp of map.ramps) {
+    add(RAMP_TINT, new ConvexGeometry(rampPoints(ramp)));
+  }
+  for (const [tint, alike] of shapes) {
+    const solids = mergeGeometries(alike);
+    setMetreUvs(solids);
     // Pushes the faces back so that the edge lines are drawn over them.
-    solid.polygonOffset = true;
-    solid.polygonOffsetFactor = 1;
-    solid.polygonOffsetUnits = 1;
-    const edge = new LineBasicMaterial({ color: EDGE_COLOR });
-    group.add(
-      new Mesh(shape, solid),
-      new LineSegments(new EdgesGeometry(shape), edge),
+    const material = new MeshLambertMaterial({
+      color: tint,
+      map: grid,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    // Edges are where the faces of one part meet, so each part has its own.
+    const edges = mergeGeometries(
+      alike.map((shape) => new EdgesGeometry(shape)),
+    );
+    level.add(
+      new Mesh(solids, material),
+      new LineSegments(edges, new LineBasicMaterial({ color: EDGE_COLOR })),
     );
   }
+  return level;
 }
 
 /** Frees the GPU memory of a level. */

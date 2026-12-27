@@ -5,16 +5,28 @@ import type { Lobby, LobbyPlayer, Result } from "./channel";
 
 const NOTICE_MS = 2000;
 
-/** Why the bots did not change, by the reason that the server gives. */
-const BOT_REFUSALS: Record<string, string> = {
-  in_progress: "The match has started. Bots can only change in the lobby.",
+/** Why the lobby did not change, by the reason that the server gives. */
+const REFUSALS: Record<string, string> = {
+  in_progress:
+    "The match has started. Bots and the level only change in the lobby.",
   full: "This room is full. Remove a bot to make room for another.",
   bad_style: "The server does not know this style of bot.",
   not_a_bot: "That bot is no longer here.",
+  bad_map: "The server does not have this level.",
 };
 
-export function botRefusalText(reason: string): string {
-  return BOT_REFUSALS[reason] ?? `The server refused: ${reason}`;
+/** What to call a level, by its name on the server. */
+const MAP_LABELS: Record<string, string> = {
+  office01: "Office",
+  campus01: "Campus, two floors",
+};
+
+export function mapLabel(name: string): string {
+  return MAP_LABELS[name] ?? name;
+}
+
+export function lobbyRefusalText(reason: string): string {
+  return REFUSALS[reason] ?? `The server refused: ${reason}`;
 }
 
 export interface LobbyOptions {
@@ -24,24 +36,29 @@ export interface LobbyOptions {
   onAddBot(style: BotStyle): void;
   /** `index` is the position among the players. */
   onRemoveBot(index: number): void;
+  onSetMap(map: string): void;
   onLeave(): void;
 }
 
 /** Who is in the room, and the button that starts the match. */
 export class LobbyView {
   readonly #players: HTMLElement;
+  readonly #map: HTMLSelectElement;
   readonly #need: HTMLElement;
   readonly #ready: HTMLElement;
   readonly #lastResult: HTMLElement;
   readonly #link: HTMLInputElement;
   readonly #copy: HTMLElement;
   readonly #onRemoveBot: LobbyOptions["onRemoveBot"];
+  #maps = "";
   #copyTimer = 0;
 
   constructor(root: HTMLElement, options: LobbyOptions) {
-    const { link, onReady, onAddBot, onRemoveBot, onLeave } = options;
+    const { link, onReady, onAddBot, onRemoveBot, onSetMap, onLeave } = options;
     this.#onRemoveBot = onRemoveBot;
     this.#players = byTestId(root, "lobby-players");
+    this.#map = byTestId<HTMLSelectElement>(root, "lobby-map");
+    this.#map.addEventListener("change", () => onSetMap(this.#map.value));
     this.#need = byTestId(root, "lobby-need");
     this.#ready = byTestId(root, "lobby-ready");
     this.#lastResult = byTestId(root, "lobby-last-result");
@@ -62,10 +79,19 @@ export class LobbyView {
   }
 
   update(lobby: Lobby): void {
-    const { players, last_result } = lobby;
+    const { players, last_result, map, maps } = lobby;
     this.#players.replaceChildren(
       ...players.map((player, index) => this.#row(player, index)),
     );
+    // Replacing the options would close the list while the user has it open.
+    if (maps.join() !== this.#maps) {
+      this.#maps = maps.join();
+      this.#map.replaceChildren(
+        ...maps.map((name) => new Option(mapLabel(name), name)),
+      );
+    }
+    // Also undoes a choice that the server refused.
+    this.#map.value = map;
     setText(this.#need, needText(lobby));
     const isReady = players.some(({ you, ready }) => you && ready);
     setText(this.#ready, isReady ? "Cancel ready" : "Ready");
