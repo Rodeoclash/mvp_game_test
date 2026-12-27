@@ -4,10 +4,12 @@ import {
   decodeTrace,
   encodePlan,
   type Frame,
+  type Grenade,
   MAX_FRAME_TURN,
   MAX_PITCH,
   type Pose,
   type State,
+  type Throw,
   type Tick,
   type Turn,
   type Vec3,
@@ -28,7 +30,9 @@ import {
   bodiesAt,
   eventsUntil,
   finalVelocities,
+  grenadesAt,
   interpolate,
+  liveGrenades,
   type PastEvent,
   poseAt,
   type Snapshot,
@@ -43,13 +47,16 @@ const MAX_CATCH_UP_SECONDS = 0.25;
 
 export type Phase = "planning" | "action" | "replay";
 
-/** Why a zone was not placed or resized. */
-export type ZoneRefusal =
+/** Why a zone was not placed or resized, or a throw not armed. */
+export type Refusal =
   | "no_surface"
   | "no_budget"
   | "no_zone"
   | "no_previous"
-  | "not_visible";
+  | "not_visible"
+  | "no_grenade"
+  | "no_target"
+  | "no_throw_budget";
 
 export interface SessionOptions {
   /** The index of the user among the players. */
@@ -58,6 +65,8 @@ export interface SessionOptions {
   playbackSpeed: number;
   /** Metres. */
   zone: { minRadius: number; maxRadius: number; resizeStep: number };
+  /** Ticks from the blast of a grenade until its owner has the next one. */
+  grenadeCooldownTicks: number;
 }
 
 /** What a session tells the driver that owns it. */
@@ -71,14 +80,21 @@ export interface SessionListener {
   onCommit(plan: Uint8Array): void;
 }
 
+/** A throw with where it goes: a place for each tick, up to the blast. */
+export interface PlannedThrow extends Throw {
+  path: readonly Vec3[];
+}
+
 /** A slice as planned or as played: `path[n]` is the pose at tick `n`. */
 interface Slice {
   index: number;
   start: State;
   path: Pose[];
   kinds: TickKind[];
+  /** A slice has a zone or a throw or neither, but never both. */
   zone: Zone | null;
-  /** Ticks at the end that the zone takes from the plan. */
+  grenade: PlannedThrow | null;
+  /** Ticks at the end that the zone or the throw takes from the plan. */
   reserved: number;
 }
 
@@ -187,7 +203,8 @@ export class Session {
   /** The plan so far, encoded, as committing it now would leave it. */
   get plan(): Uint8Array {
     const frames = [...this.#frames, ...this.#owedFrames];
-    return encodePlan(frames, this.#planned.zone);
+    const { zone, grenade } = this.#planned;
+    return encodePlan(frames, zone ?? grenade);
   }
 
   get phase(): Phase {
@@ -253,6 +270,27 @@ export class Session {
     }));
   }
 
+  /** The grenades that are still to go off, where they are right now. */
+  get grenades(): readonly Grenade[] {
+    const watched = this.#watched;
+    return watched
+      ? grenadesAt(watched.snapshots, watched.ticks, this.#clock)
+      : liveGrenades(this.#start.state.grenades);
+  }
+
+  /**
+   * How many slices after the one on screen begins the first in which the user
+   * has a grenade. 0 if there is one to throw in the slice itself.
+   */
+  get grenadeWait(): number {
+    const last = this.slice.start.grenades.find(
+      ({ owner }) => owner === this.player,
+    );
+    if (!last) return 0;
+    const ticks = last.fuse + this.#options.grenadeCooldownTicks;
+    return Math.ceil(ticks / this.ticksPerSlice);
+  }
+
   /**
    * What has happened so far in the slice being watched. While planning,
    * everything that happened in the slice before.
@@ -295,22 +333,18 @@ export class Session {
   /**
    * Puts the zone on the point of the level under the crosshair. A zone that is
    * already there moves and keeps its size; a new one starts at the smallest.
+   * Like every way to get a zone, this takes the place of a throw.
    */
-  placeZone(): ZoneRefusal | null {
+  placeZone(): Refusal | null {
     if (!this.#isEditable) return null;
-    const { pose } = this;
-    const ghost = this.#ghost;
-    const anchor = this.#sim.aim(this.#ghostState, this.player, {
-      yaw: Math.round(yawBetween(ghost.yaw, pose.yaw)),
-      pitch: Math.round(pose.pitch - ghost.pitch),
-    });
+    const anchor = this.#aim(this.#ghostState, this.#ghost);
     if (!anchor) return "no_surface";
     const radius = this.#planned.zone?.radius ?? this.#options.zone.minRadius;
     return this.#setZone({ anchor, radius });
   }
 
   /** Grows the zone by `steps`, or shrinks it if they are negative. */
-  resizeZone(steps: number): ZoneRefusal | null {
+  resizeZone(steps: number): Refusal | null {
     if (!this.#isEditable) return null;
     const { zone } = this.#planned;
     if (!zone) return "no_zone";
@@ -319,7 +353,7 @@ export class Session {
   }
 
   /** Brings back the zone of the slice before, if its anchor is visible. */
-  reuseZone(): ZoneRefusal | null {
+  reuseZone(): Refusal | null {
     if (!this.#isEditable) return null;
     const zone = this.#played?.zone;
     if (!zone) return "no_previous";
@@ -329,11 +363,31 @@ export class Session {
     return this.#isLive(zone) ? this.#setZone(zone) : "not_visible";
   }
 
-  removeZone(): void {
-    if (!this.#isEditable) return;
-    this.#planned.zone = null;
-    this.#planned.reserved = 0;
-    this.#listener.onPlanChange?.();
+  /**
+   * Arms a throw in place of any zone, or takes back the one that is armed. A
+   * grenade leaves the eye as the slice begins, so it goes to what the current
+   * view had under the crosshair from there.
+   */
+  toggleThrow(): Refusal | null {
+    if (!this.#isEditable) return null;
+    if (this.#planned.grenade) {
+      this.removeAction();
+      return null;
+    }
+    if (this.grenadeWait > 0) return "no_grenade";
+    const { bytes, state } = this.#start;
+    const target = this.#aim(bytes, state.players[this.player].pose);
+    if (!target) return "no_target";
+    const reserved = this.#sim.grenadeReservedTicks();
+    if (!this.#fits(reserved)) return "no_throw_budget";
+    const path = this.#sim.grenadePath(bytes, this.player, target);
+    this.#setAction(null, { target, path }, reserved);
+    return null;
+  }
+
+  /** Takes the zone or the throw out of the plan. */
+  removeAction(): void {
+    if (this.#isEditable) this.#setAction(null, null, 0);
   }
 
   /** Lets wall-clock time pass. `poll` is called once per planning tick. */
@@ -353,8 +407,8 @@ export class Session {
   }
 
   /**
-   * Clears the whole plan, zone included, and puts the ghost back at the start
-   * of the slice.
+   * Clears the whole plan, with its zone or throw, and puts the ghost back at
+   * the start of the slice.
    */
   rewind(): void {
     if (!this.#isEditable) return;
@@ -416,19 +470,41 @@ export class Session {
       path: [start.state.players[this.player].pose],
       kinds: [],
       zone: null,
+      grenade: null,
       reserved: 0,
     };
     this.#enter("planning");
   }
 
-  #setZone(zone: Zone): ZoneRefusal | null {
+  /**
+   * The point of the level under the crosshair of the view on screen, from the
+   * eye of the user in `state`, who stands in `pose` there.
+   */
+  #aim(state: Uint8Array, pose: Pose): Vec3 | null {
+    const { yaw, pitch } = this.pose;
+    return this.#sim.aim(state, this.player, {
+      yaw: Math.round(yawBetween(pose.yaw, yaw)),
+      pitch: Math.round(pitch - pose.pitch),
+    });
+  }
+
+  #setZone(zone: Zone): Refusal | null {
     const reserved = this.#sim.zoneReservedTicks(zone.radius);
     if (!this.#fits(reserved)) return "no_budget";
+    this.#setAction(zone, null, reserved);
+    return null;
+  }
+
+  #setAction(
+    zone: Zone | null,
+    grenade: PlannedThrow | null,
+    reserved: number,
+  ): void {
     this.#planned.zone = zone;
+    this.#planned.grenade = grenade;
     this.#planned.reserved = reserved;
     this.#zoneLive = null;
     this.#listener.onPlanChange?.();
-    return null;
   }
 
   /**

@@ -9,7 +9,7 @@ import { loadSim } from "../sim";
 import { RoomConnection } from "./channel";
 import { feedLines, RoomDriver } from "./driver";
 import { noteOf, RoomHud } from "./hud";
-import { LobbyView, showResult } from "./lobby";
+import { botRefusalText, LobbyView, showResult } from "./lobby";
 import { RoomStorage } from "./storage";
 
 interface RoomResponse {
@@ -32,6 +32,8 @@ type Section = (typeof SECTIONS)[number];
 // How often the match goes on without frames. A browser draws none in a hidden
 // tab or a covered window, and slows timers down to about one per second.
 const BACKGROUND_INTERVAL_MS = 100;
+
+const NOTICE_MS = 4000;
 
 const BAD_NAME = "That name does not work. Use 1 to 20 letters or digits.";
 const OTHER_TAB =
@@ -103,6 +105,7 @@ async function start(root: HTMLElement): Promise<void> {
     presentation,
     channel: connection,
     now: () => performance.now(),
+    onBotRefused: (reason) => page.notify(botRefusalText(reason)),
     onChange: () => {
       const { match, result, lobby } = driver;
       if (match) {
@@ -119,6 +122,8 @@ async function start(root: HTMLElement): Promise<void> {
   const lobbyView = new LobbyView(byTestId(root, "room-lobby"), {
     link: location.href,
     onReady: () => driver.toggleReady(),
+    onAddBot: (style) => driver.addBot(style),
+    onRemoveBot: (index) => driver.removeBot(index),
     onLeave: () => {
       connection.push("leave", {});
       storage.forget();
@@ -170,6 +175,7 @@ function runMatches(
       const { match } = driver;
       return match ? feedLines(events, match.names, match.session.player) : [];
     },
+    names: () => driver.match?.names ?? [],
     parts: [
       roomHud,
       new PlayerRows(byTestId(root, "players"), {
@@ -244,6 +250,7 @@ function listenForScores(driver: RoomDriver, hud: RoomHud): void {
 class Page {
   readonly #root: HTMLElement;
   readonly #message: HTMLElement;
+  #noticeTimer = 0;
 
   constructor(root: HTMLElement) {
     this.#root = root;
@@ -252,8 +259,15 @@ class Page {
 
   /** Shows a line above everything else, or none if `text` is empty. */
   say(text: string): void {
+    window.clearTimeout(this.#noticeTimer);
     setText(this.#message, text);
     this.#message.hidden = text === "";
+  }
+
+  /** Shows a line for a moment. */
+  notify(text: string): void {
+    this.say(text);
+    this.#noticeTimer = window.setTimeout(() => this.say(""), NOTICE_MS);
   }
 
   show(shown: Section): void {

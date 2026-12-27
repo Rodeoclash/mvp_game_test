@@ -1,5 +1,8 @@
-import type { PastEvent } from "../game/playback";
+import { type PastEvent, weaponNote } from "../game/playback";
 import type { Frame } from "../wire";
+
+/** The index of the user. Every other player is a dummy. */
+export const PLAYER = 0;
 
 /** Hold some keys for a while, or turn left on the spot as fast as allowed. */
 type Step =
@@ -65,11 +68,12 @@ export function sliceOfScript(
   );
 }
 
-/** The hits among `events`, in words. Only the user shoots in the sandbox. */
+/** The hits among `events`, in words. Only the user attacks in the sandbox. */
 export function feedLines(events: readonly PastEvent[]): string[] {
-  return events.flatMap(({ event }) =>
-    event.kind === "hit"
-      ? [`${event.killed ? "killed" : "hit"} dummy ${event.victim}`]
-      : [],
-  );
+  return events.flatMap(({ event }) => {
+    if (event.kind !== "hit" && event.kind !== "blast_hit") return [];
+    const { victim, killed } = event;
+    const whom = victim === PLAYER ? "yourself" : `dummy ${victim}`;
+    return [`${killed ? "killed" : "hit"} ${whom}${weaponNote(event)}`];
+  });
 }

@@ -1,5 +1,6 @@
 import type {
   Bullet,
+  Grenade,
   Pose,
   Tick,
   TraceEvent,
@@ -23,6 +24,8 @@ export type Bodies = readonly (Body | undefined)[];
 export interface Snapshot {
   players: Bodies;
   bullets: readonly Bullet[];
+  /** Those that have gone off can still be listed. */
+  grenades: readonly Grenade[];
 }
 
 /** A bullet to draw. `heading` is where it flies, at no particular length. */
@@ -97,13 +100,43 @@ export function tracersAt(
   return snapshots[index].bullets.flatMap(({ id, owner, pos }) => {
     const next =
       bullets.find((bullet) => bullet.id === id)?.pos ??
-      events.find((event) => event.bullet === id)?.point;
+      events.find((event) => "bullet" in event && event.bullet === id)?.point;
     // One that leaves the level is just gone.
     if (!next) return [];
     return [
       { owner, pos: mix(pos, next, tick - index), heading: sub(next, pos) },
     ];
   });
+}
+
+/** The grenades among `grenades` that are still to go off. */
+export function liveGrenades(grenades: readonly Grenade[]): Grenade[] {
+  return grenades.filter(({ fuse }) => fuse > 0);
+}
+
+/**
+ * The grenades that are still to go off at a fractional tick before the end.
+ * `ticks[n]` leads from `snapshots[n]` to `snapshots[n + 1]`. One that is thrown
+ * shows up at the end of its first tick.
+ */
+export function grenadesAt(
+  snapshots: readonly Snapshot[],
+  ticks: readonly Tick[],
+  tick: number,
+): Grenade[] {
+  const index = Math.floor(tick);
+  const passed = tick - index;
+  const { grenades, events } = ticks[index];
+  return liveGrenades(snapshots[index].grenades).flatMap(
+    ({ owner, pos, fuse }) => {
+      const next =
+        grenades.find((grenade) => grenade.owner === owner)?.pos ??
+        events.find((event) => event.kind === "blast" && event.owner === owner)
+          ?.point;
+      if (!next) return [];
+      return [{ owner, pos: mix(pos, next, passed), fuse: fuse - passed }];
+    },
+  );
 }
 
 /** Everything that has happened by a fractional tick, oldest first. */
@@ -113,6 +146,14 @@ export function eventsUntil(ticks: readonly Tick[], tick: number): PastEvent[] {
     .flatMap(({ events }, index) =>
       events.map((event) => ({ event, age: tick - (index + 1) })),
     );
+}
+
+/** What to add to the words for a hit that was not one of a bullet. */
+export function weaponNote(event: TraceEvent): string {
+  if (event.kind !== "blast_hit") return "";
+  // The damage can be more than there was health left.
+  const damage = event.killed ? "" : ` for ${event.damage}`;
+  return ` with a grenade${damage}`;
 }
 
 /**

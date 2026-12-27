@@ -1,10 +1,8 @@
 import { Session, type SessionOptions } from "../game/session";
 import type { Sim } from "../sim";
 import { encodePlan, type Frame } from "../wire";
-import { type DummyKind, scriptFrames, sliceOfScript } from "./dummies";
+import { type DummyKind, PLAYER, scriptFrames, sliceOfScript } from "./dummies";
 
-/** The index of the user. Every other player is a dummy. */
-export const PLAYER = 0;
 // The same every time, so a change of constants is not mixed up with luck.
 const SEED = 0n;
 

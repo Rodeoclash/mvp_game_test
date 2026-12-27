@@ -22,6 +22,7 @@ const SIM_SECTIONS: [string, RegExp][] = [
   ["Player and view", /^(player|eye|fov)/],
   ["Zone", /^zone/],
   ["Weapon", /^(spread|fire|bullet)/],
+  ["Grenade", /^grenade/],
 ];
 
 /** A setting of the sandbox that cannot be used. `name` says which. */

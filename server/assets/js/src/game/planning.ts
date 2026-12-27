@@ -81,7 +81,7 @@ export function resizeRadius(
 
 /**
  * The timeline of a slice of `ticksPerSlice` ticks, in order. The last
- * `reserved` of them belong to the zone.
+ * `reserved` of them belong to the zone or the throw.
  */
 export function buildTimeline(
   kinds: readonly TickKind[],

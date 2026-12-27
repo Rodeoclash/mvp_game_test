@@ -10,8 +10,7 @@ import {
   Vector3,
 } from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
-import { LineGeometry } from "three/addons/lines/LineGeometry.js";
-import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { circleGeometry, overlayMaterial } from "./lines";
 import type { ShownZone } from "./session";
 
 const LIVE_COLOR = 0x35ff7a;
@@ -30,7 +29,9 @@ const FORWARD = new Vector3(0, 0, 1);
 export class ZoneCone {
   readonly group = new Group();
   readonly #ring = new Group();
-  readonly #ringMaterial = ringMaterial(LIVE_COLOR, 3);
+  // Seen from the eye, the ring is the edge of the cone at every distance, also
+  // where the circle itself is under the floor.
+  readonly #ringMaterial = overlayMaterial(LIVE_COLOR, 3);
   readonly #surface = new MeshBasicMaterial({
     side: DoubleSide,
     transparent: true,
@@ -52,15 +53,9 @@ export class ZoneCone {
   readonly #rotation = new Quaternion();
 
   constructor() {
-    const circle = new LineGeometry();
-    circle.setPositions(
-      Array.from({ length: SIDES + 1 }, (_, i) => {
-        const angle = (2 * Math.PI * i) / SIDES;
-        return [Math.cos(angle), Math.sin(angle), 0];
-      }).flat(),
-    );
+    const circle = circleGeometry(SIDES);
     this.#ring.add(
-      new Line2(circle, ringMaterial(OUTLINE_COLOR, 6)),
+      new Line2(circle, overlayMaterial(OUTLINE_COLOR, 6)),
       new Line2(circle, this.#ringMaterial),
     );
     for (const [order, line] of this.#ring.children.entries()) {
@@ -101,17 +96,6 @@ export class ZoneCone {
       .makeBasis(this.#right, this.#up, this.#axis)
       .setPosition(this.#tip);
   }
-}
-
-function ringMaterial(color: number, linewidth: number): LineMaterial {
-  // Drawn over everything: seen from the eye, the ring is the edge of the cone
-  // at every distance, also where the circle itself is under the floor.
-  return new LineMaterial({
-    color,
-    linewidth,
-    transparent: true,
-    depthTest: false,
-  });
 }
 
 /** The sides from a tip at the origin to a unit circle at z = 1. */

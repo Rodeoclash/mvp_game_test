@@ -17,16 +17,19 @@ import {
   PerspectiveCamera,
   Points,
   PointsMaterial,
+  Raycaster,
   RepeatWrapping,
   RingGeometry,
   Scene,
   SRGBColorSpace,
   type Texture,
+  Vector3,
   WebGLRenderer,
 } from "three";
-import type { Pose } from "../wire";
+import type { Pose, Vec3 } from "../wire";
 import { BodyModel, type BodyOptions } from "./bodies";
 import { Effects } from "./effects";
+import { type GrenadeOptions, Grenades } from "./grenades";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
 import type { Session } from "./session";
 import { ZoneCone } from "./zone";
@@ -38,7 +41,7 @@ const START_COLOR = 0x18c7ff;
 const PATH_LIFT = 0.04;
 const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 
-export interface ViewOptions extends BodyOptions {
+export interface ViewOptions extends BodyOptions, GrenadeOptions {
   arenaScale: number;
   /** Horizontal field of view in degrees. */
   fov: number;
@@ -60,10 +63,14 @@ export class View {
   readonly #marker = startMarker();
   readonly #zone = new ZoneCone();
   readonly #effects = new Effects();
+  readonly #grenades = new Grenades((point) => this.#groundBelow(point));
+  readonly #down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
   // By player index, without the user.
   readonly #bodies = new Map<number, BodyModel>();
   #options: ViewOptions | null = null;
   #level: Group | null = null;
+  // The parts of the level without their edges.
+  #solids: Mesh[] = [];
 
   constructor(canvas: HTMLCanvasElement, map: LevelMap) {
     this.#renderer = new WebGLRenderer({ canvas, antialias: true });
@@ -81,6 +88,7 @@ export class View {
       this.#marker,
       this.#zone.group,
       this.#effects.group,
+      this.#grenades.group,
     );
     window.addEventListener("resize", () => this.#resize());
   }
@@ -94,6 +102,8 @@ export class View {
     this.#options = options;
     this.#level = buildLevel(this.#map, options.arenaScale, this.#grid);
     this.#scene.add(this.#level);
+    this.#solids = this.#level.children.filter((part) => part instanceof Mesh);
+    this.#grenades.load(options);
     for (const model of this.#bodies.values()) {
       this.#scene.remove(model.group);
       model.dispose();
@@ -127,6 +137,7 @@ export class View {
     }
     this.#zone.update(this.#camera.position, zone);
     this.#effects.update(this.#camera, user, tracers, events, planning);
+    this.#grenades.update(this.#camera.position, session);
     this.#path.visible = planning;
     this.#marker.visible = planning;
     if (planning) {
@@ -135,6 +146,12 @@ export class View {
       this.#marker.position.set(path[0].x, path[0].y + PATH_LIFT, path[0].z);
     }
     this.#renderer.render(this.#scene, this.#camera);
+  }
+
+  /** The height of the level under `point`, or of itself if there is none. */
+  #groundBelow({ x, y, z }: Vec3): number {
+    this.#down.ray.origin.set(x, y, z);
+    return this.#down.intersectObjects(this.#solids)[0]?.point.y ?? y;
   }
 
   #resize(): void {

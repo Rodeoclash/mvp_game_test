@@ -1,13 +1,29 @@
 import { byTestId, setText } from "../game/dom";
 import { tintOf } from "../game/tint";
-import type { Lobby, Result } from "./channel";
+import { BOT_STYLES, type BotStyle } from "../sim";
+import type { Lobby, LobbyPlayer, Result } from "./channel";
 
 const NOTICE_MS = 2000;
+
+/** Why the bots did not change, by the reason that the server gives. */
+const BOT_REFUSALS: Record<string, string> = {
+  in_progress: "The match has started. Bots can only change in the lobby.",
+  full: "This room is full. Remove a bot to make room for another.",
+  bad_style: "The server does not know this style of bot.",
+  not_a_bot: "That bot is no longer here.",
+};
+
+export function botRefusalText(reason: string): string {
+  return BOT_REFUSALS[reason] ?? `The server refused: ${reason}`;
+}
 
 export interface LobbyOptions {
   /** The address of the room. */
   link: string;
   onReady(): void;
+  onAddBot(style: BotStyle): void;
+  /** `index` is the position among the players. */
+  onRemoveBot(index: number): void;
   onLeave(): void;
 }
 
@@ -19,9 +35,12 @@ export class LobbyView {
   readonly #lastResult: HTMLElement;
   readonly #link: HTMLInputElement;
   readonly #copy: HTMLElement;
+  readonly #onRemoveBot: LobbyOptions["onRemoveBot"];
   #copyTimer = 0;
 
-  constructor(root: HTMLElement, { link, onReady, onLeave }: LobbyOptions) {
+  constructor(root: HTMLElement, options: LobbyOptions) {
+    const { link, onReady, onAddBot, onRemoveBot, onLeave } = options;
+    this.#onRemoveBot = onRemoveBot;
     this.#players = byTestId(root, "lobby-players");
     this.#need = byTestId(root, "lobby-need");
     this.#ready = byTestId(root, "lobby-ready");
@@ -32,25 +51,20 @@ export class LobbyView {
     this.#link.addEventListener("focus", () => this.#link.select());
     this.#copy.addEventListener("click", () => this.#copyLink());
     this.#ready.addEventListener("click", onReady);
+    const style = byTestId<HTMLSelectElement>(root, "lobby-bot-style");
+    style.replaceChildren(
+      ...BOT_STYLES.map((name) => new Option(capitalize(name), name)),
+    );
+    byTestId(root, "lobby-add-bot").addEventListener("click", () => {
+      onAddBot(style.value as BotStyle);
+    });
     byTestId(root, "lobby-leave").addEventListener("click", onLeave);
   }
 
   update(lobby: Lobby): void {
     const { players, last_result } = lobby;
     this.#players.replaceChildren(
-      ...players.map(({ name, ready, you }, slot) => {
-        const item = document.createElement("li");
-        item.dataset.testid = "lobby-player";
-        item.dataset.ready = String(ready);
-        item.toggleAttribute("data-you", you);
-        item.style.setProperty("--tint", tintOf(slot));
-        const label = document.createElement("span");
-        label.textContent = you ? `${name} (you)` : name;
-        const mark = document.createElement("strong");
-        mark.textContent = ready ? "✓ Ready" : "Not ready";
-        item.append(label, mark);
-        return item;
-      }),
+      ...players.map((player, index) => this.#row(player, index)),
     );
     setText(this.#need, needText(lobby));
     const isReady = players.some(({ you, ready }) => you && ready);
@@ -58,6 +72,34 @@ export class LobbyView {
     this.#ready.dataset.ready = String(isReady);
     this.#lastResult.hidden = last_result === null;
     if (last_result) showResult(this.#lastResult, last_result);
+  }
+
+  #row({ name, bot, ready, you }: LobbyPlayer, index: number): HTMLElement {
+    const item = document.createElement("li");
+    item.dataset.testid = "lobby-player";
+    item.dataset.ready = String(ready);
+    item.toggleAttribute("data-you", you);
+    item.style.setProperty("--tint", tintOf(index));
+    const label = document.createElement("span");
+    label.textContent = you ? `${name} (you)` : name;
+    const mark = document.createElement("strong");
+    mark.textContent = ready ? "✓ Ready" : "Not ready";
+    item.append(label, mark);
+    if (bot !== null) {
+      item.dataset.bot = bot;
+      const tag = document.createElement("small");
+      tag.className = "room-bot";
+      tag.textContent = "Bot";
+      label.append(" ", tag);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.testid = "lobby-remove-bot";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", `Remove ${name}`);
+      remove.addEventListener("click", () => this.#onRemoveBot(index));
+      item.append(remove);
+    }
+    return item;
   }
 
   async #copyLink(): Promise<void> {
@@ -109,6 +151,10 @@ function needText({ players, min_players, max_players }: Lobby): string {
   const unready = players.filter(({ ready }) => !ready).length;
   const room = `${players.length} of at most ${max_players} players are here.`;
   return `${room} The match starts when all are ready: waiting for ${unready}.`;
+}
+
+function capitalize(text: string): string {
+  return text[0].toUpperCase() + text.slice(1);
 }
 
 /** Copies the text of `input`. Leaves it selected if that is not possible. */

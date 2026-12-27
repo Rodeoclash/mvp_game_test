@@ -22,6 +22,7 @@ const OPTIONS: SessionOptions = {
   tickRate: TICK_RATE,
   playbackSpeed: 0.5,
   zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
+  grenadeCooldownTicks: 240,
   dummies: [],
 };
 // Centidegrees down from the eye at spawn 0 to the body at spawn 2.
@@ -309,7 +310,7 @@ test("a zone cannot grow into time that is spent, but can shrink", () => {
   expect(session.zone).toEqual(zone);
   expect(session.resizeZone(-2)).toBeNull();
   expect(session.zone?.radius).toBe(1.5);
-  session.removeZone();
+  session.removeAction();
   expect(session.zone).toBeNull();
   plan(100, FORWARD);
   expect(session.slice.kinds).toHaveLength(60);
@@ -414,4 +415,25 @@ test("while planning, dummies are frozen and show where they were going", () => 
   expect(session.bodies[1]?.pose.x).toBeCloseTo(pose.x - 7, 0);
   // The test's clock runs at 64 ticks per second, the simulation at 60.
   expect(session.velocities?.[1].x).toBeCloseTo((-7 * TICK_RATE) / 60, 1);
+});
+
+test("a grenade in front of a dummy hurts it in the next slice", () => {
+  session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
+  // The floor 9 m ahead, and 5 m short of dummy 2.
+  session.turn(0, -1000);
+  plan(5, IDLE);
+  expect(session.toggleThrow()).toBeNull();
+  session.commit();
+  finishPlayback();
+  expect(session.events).toEqual([]);
+  expect(session.bodies[2]?.health).toBe(100);
+
+  session.commit();
+  finishPlayback();
+  const [blast, hit, ...rest] = session.events.map(({ event }) => event);
+  expect(blast).toMatchObject({ kind: "blast", owner: 0 });
+  expect(hit).toMatchObject({ kind: "blast_hit", owner: 0, victim: 2 });
+  expect(rest).toEqual([]);
+  if (hit.kind !== "blast_hit") throw new Error("not a blast hit");
+  expect(session.bodies[2]?.health).toBe(100 - hit.damage);
 });

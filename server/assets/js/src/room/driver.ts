@@ -1,16 +1,17 @@
 import { type Controls, IDLE } from "../game/planning";
-import type { PastEvent } from "../game/playback";
+import { type PastEvent, weaponNote } from "../game/playback";
 import { Session } from "../game/session";
 import {
   type Constants,
   type Presentation,
   sessionOptions,
 } from "../game/settings";
-import type { Sim } from "../sim";
+import type { BotStyle, Sim } from "../sim";
 import type {
   Lobby,
   Result,
   RoomChannel,
+  RoomRequests,
   Score,
   SliceMessage,
   Started,
@@ -41,6 +42,8 @@ export interface DriverOptions {
   channel: RoomChannel;
   /** The server said something, or the connection was lost. */
   onChange?(): void;
+  /** The server refused to add or remove a bot, for this reason. */
+  onBotRefused?(reason: string): void;
   /** Milliseconds on any clock. */
   now(): number;
 }
@@ -168,6 +171,16 @@ export class RoomDriver {
     }
   }
 
+  /** Asks for a bot in the lobby. The server says when it is there. */
+  addBot(style: BotStyle): void {
+    this.#changeBots("add_bot", { style });
+  }
+
+  /** Asks to remove the bot at `index` among the players of the lobby. */
+  removeBot(index: number): void {
+    this.#changeBots("remove_bot", { index });
+  }
+
   /** Goes on from the result to the lobby. */
   dismissResult(): void {
     this.result = null;
@@ -212,6 +225,17 @@ export class RoomDriver {
     ) {
       this.#sendDraft();
     }
+  }
+
+  #changeBots<R extends "add_bot" | "remove_bot">(
+    request: R,
+    payload: RoomRequests[R],
+  ): void {
+    if (!this.isOnline) return;
+    const { channel, onBotRefused } = this.#options;
+    channel.push(request, payload, (refusal) => {
+      if (refusal !== null) onBotRefused?.(refusal);
+    });
   }
 
   #onLobby(lobby: Lobby): void {
@@ -354,11 +378,14 @@ export function feedLines(
   names: readonly string[],
   slot: number,
 ): string[] {
+  const nameOf = (player: number) =>
+    player === slot ? "you" : (names[player] ?? "someone");
   return events.flatMap(({ event }) => {
-    if (event.kind !== "hit") return [];
-    const nameOf = (player: number) =>
-      player === slot ? "you" : (names[player] ?? "someone");
-    const verb = event.killed ? "killed" : "hit";
-    return [`${nameOf(event.owner)} ${verb} ${nameOf(event.victim)}`];
+    if (event.kind !== "hit" && event.kind !== "blast_hit") return [];
+    const { owner, victim, killed } = event;
+    const self = owner === slot ? "yourself" : "themselves";
+    const whom = owner === victim ? self : nameOf(victim);
+    const verb = killed ? "killed" : "hit";
+    return [`${nameOf(owner)} ${verb} ${whom}${weaponNote(event)}`];
   });
 }

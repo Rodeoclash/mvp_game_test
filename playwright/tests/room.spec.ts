@@ -26,18 +26,33 @@ async function distanceTo(page: Page, [x, y, z]: number[]): Promise<number> {
   return Math.hypot(ownX - x, ownY - y, ownZ - z);
 }
 
-/** Turns a quarter to the right, or to the left. */
-async function turn(page: Page, side: "right" | "left"): Promise<void> {
-  await look(page, side === "right" ? 90 : -90, 0);
+/** Turns a quarter to the right. */
+async function turnRight(page: Page): Promise<void> {
+  await look(page, 90, 0);
   // Walking before the turn is over would lead through a curve.
   await expect(page.getByTestId("ticks-used")).toHaveText("15");
 }
+
+// The second player to join and the third start 32 m apart with nothing in
+// between. Each has the other this far to the right of straight ahead.
+const DEGREES_TO_OPPONENT = 1.79;
 
 /** Walks for `ticks` ticks, and returns where that leads. */
 async function walk(page: Page, ticks: number): Promise<number[]> {
   await holdUntil(page, "w", ticks);
   await waitForFrames(page, 5);
   return position(page);
+}
+
+/** Adds a bot in the lobby, and waits until it is there. */
+async function addBot(page: Page, style: string): Promise<void> {
+  const bots = page.locator(
+    `[data-testid="lobby-player"][data-bot="${style}"]`,
+  );
+  const count = await bots.count();
+  await page.getByTestId("lobby-bot-style").selectOption(style);
+  await page.getByTestId("lobby-add-bot").click();
+  await expect(bots).toHaveCount(count + 1);
 }
 
 /**
@@ -84,8 +99,7 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
   await expect(ann.getByTestId("player")).toContainText("Bob");
   await expect(bob.getByTestId("player")).toContainText("Ann");
 
-  // Bob starts far to the right of Ann.
-  await turn(ann, "right");
+  await turnRight(ann);
   const annPlanned = await walk(ann, 30);
   const bobPlanned = await walk(bob, 20);
   await shoot(ann, "planning");
@@ -140,51 +154,100 @@ test("a player who reloads is back in the match", async ({ matchOf }) => {
 test("players who walk into each other stop", async ({ matchOf, request }) => {
   const { tuning } = await (await request.get("/api/sandbox")).json();
   const width = 2 * tuning.sim.player_radius;
-  const pages = await matchOf("Ann", "Bob");
-  const [ann, bob] = pages;
-  // They start 32 m apart, and get 7 m further with each slice.
-  await turn(ann, "right");
-  await turn(bob, "left");
+  const pages = await matchOf("Ann", "Bob", "Cid");
+  const [, bob, cid] = pages;
+  // They get 7 m further with each slice.
+  for (const page of [bob, cid]) await look(page, DEGREES_TO_OPPONENT, 0);
   for (let slice = 0; slice < 4; slice++) {
-    await Promise.all(pages.map((page) => walk(page, 60)));
+    await Promise.all([bob, cid].map((page) => walk(page, 60)));
     await playSlice(pages, slice);
   }
-  const [annX, , annZ] = await position(ann);
   const [bobX, , bobZ] = await position(bob);
-  expect(annX).toBeLessThan(bobX);
-  const distance = Math.hypot(bobX - annX, bobZ - annZ);
+  const [cidX, , cidZ] = await position(cid);
+  expect(cidX).toBeLessThan(bobX);
+  const distance = Math.hypot(bobX - cidX, bobZ - cidZ);
   expect(distance).toBeGreaterThan(width - 0.01);
   // Less than a step of each is left between them.
   expect(distance).toBeLessThan(width + 0.3);
 });
 
 test("a player in a zone is shot, and both see it", async ({ matchOf }) => {
-  const pages = await matchOf("Ann", "Bob");
-  const [ann, bob] = pages;
-  const seenByAnn = await trackHealth(ann.getByTestId("player"));
+  const pages = await matchOf("Ann", "Bob", "Cid");
+  const [, bob, cid] = pages;
+  const bobsRow = cid.locator('[data-testid="player"][data-player="1"]');
+  const seenByCid = await trackHealth(bobsRow);
   const seenByBob = await trackHealth(bob.getByTestId("health"));
-  const fullHealth = await seenByAnn();
+  const fullHealth = await seenByCid();
   expect(await seenByBob()).toBe(fullHealth);
-  await turn(ann, "right");
   // At the middle of Bob, 0.7 m below the eye and 32 m away.
-  await look(ann, 0, 1.25);
-  await placeZone(ann);
+  await look(cid, DEGREES_TO_OPPONENT, 1.25);
+  await placeZone(cid);
 
   // A shot can miss, but hardly all of them.
   for (let slice = 0; slice < 3; slice++) {
     await playSlice(pages, slice);
-    if ((await seenByAnn()) < fullHealth) break;
-    await ann.keyboard.press("e");
+    if ((await seenByCid()) < fullHealth) break;
+    await cid.keyboard.press("e");
   }
-  expect(await seenByAnn()).toBeLessThan(fullHealth);
+  expect(await seenByCid()).toBeLessThan(fullHealth);
   expect(await seenByBob()).toBeLessThan(fullHealth);
   const health = await bob.getByTestId("health").textContent();
-  await expect(ann.getByTestId("player")).toHaveAttribute(
-    "data-health",
-    String(health),
-  );
-  await expect(ann.getByTestId("events")).toContainText("you hit Bob");
-  await expect(bob.getByTestId("events")).toContainText("Ann hit you");
+  await expect(bobsRow).toHaveAttribute("data-health", String(health));
+  await expect(cid.getByTestId("events")).toContainText("you hit Bob");
+  await expect(bob.getByTestId("events")).toContainText("Cid hit you");
+});
+
+test("everyone in the lobby can add and remove bots", async ({
+  lobbyOf,
+}, testInfo) => {
+  const pages = await lobbyOf("Ann", "Bob");
+  const [ann, bob] = pages;
+  await addBot(ann, "rusher");
+  await addBot(bob, "rusher");
+  await addBot(bob, "camper");
+  for (const page of pages) {
+    const players = page.getByTestId("lobby-player");
+    await expect(players).toHaveCount(5);
+    const bots = page.locator('[data-testid="lobby-player"][data-bot]');
+    await expect(bots).toHaveCount(3);
+    await expect(bots.nth(0)).toContainText("Bot Rusher");
+    await expect(bots.nth(1)).toContainText("Bot Rusher 2");
+    await expect(bots.nth(2)).toContainText("Bot Camper");
+    await expect(bots.nth(2)).toHaveAttribute("data-ready", "true");
+    // Only bots can be removed.
+    await expect(page.getByTestId("lobby-remove-bot")).toHaveCount(3);
+  }
+  await ann.screenshot({
+    path: `test-results/room-bots-${testInfo.project.name}.png`,
+  });
+
+  await addBot(ann, "sieger");
+  await expect(ann.getByTestId("lobby-player")).toHaveCount(6);
+  await ann.getByTestId("lobby-add-bot").click();
+  await expect(ann.getByTestId("room-message")).toContainText("full");
+  await expect(ann.getByTestId("lobby-player")).toHaveCount(6);
+
+  // One that the other player added.
+  await ann.getByRole("button", { name: "Remove Bot Camper" }).click();
+  for (const page of pages) {
+    await expect(page.getByTestId("lobby-player")).toHaveCount(5);
+    await expect(page.getByTestId("lobby-players")).not.toContainText(
+      "Bot Camper",
+    );
+  }
+});
+
+test("one player and a bot play a match", async ({ lobbyOf }) => {
+  const pages = await lobbyOf("Ann");
+  const [ann] = pages;
+  await addBot(ann, "rusher");
+  await startMatch(pages);
+  const bot = ann.getByTestId("player");
+  await expect(bot).toHaveCount(1);
+  await expect(bot).toContainText("Bot Rusher");
+  await expect(bot).toContainText("ready");
+  await playSlice(pages, 0);
+  await playSlice(pages, 1);
 });
 
 test.describe("when the clocks run out", () => {

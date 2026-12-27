@@ -1,4 +1,5 @@
 import { type Channel, Socket } from "phoenix";
+import type { BotStyle } from "../sim";
 
 // Mirrors server/lib/fps_game/rooms.ex and
 // server/lib/fps_game_web/channels/room_json.ex. Change them together.
@@ -9,8 +10,17 @@ export interface Result {
   winners: number[];
 }
 
+export interface LobbyPlayer {
+  name: string;
+  /** How it plays, if it is a bot. */
+  bot: BotStyle | null;
+  ready: boolean;
+  connected: boolean;
+  you: boolean;
+}
+
 export interface Lobby {
-  players: { name: string; ready: boolean; connected: boolean; you: boolean }[];
+  players: LobbyPlayer[];
   min_players: number;
   max_players: number;
   last_result: Result | null;
@@ -19,7 +29,7 @@ export interface Lobby {
 export interface Started {
   /** The user's own. It is the player index in the simulation. */
   slot: number;
-  players: { slot: number; name: string }[];
+  players: { slot: number; name: string; bot: BotStyle | null }[];
   config_b64: string;
   playback_speed: number;
 }
@@ -63,6 +73,9 @@ export interface RoomEvents {
 export interface RoomRequests {
   ready: { ready: boolean };
   plan: { plan: string };
+  add_bot: { style: BotStyle };
+  /** The position among the players of the lobby. */
+  remove_bot: { index: number };
   leave: Record<string, never>;
 }
 

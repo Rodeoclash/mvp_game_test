@@ -17,10 +17,25 @@ const ERROR_NAMES: Record<number, string> = {
   11: "bad_player_index",
   12: "plan_bad_zone",
   13: "plan_over_budget",
+  14: "plan_bad_target",
+  15: "bad_bot_style",
 };
+
+/** How a bot can play. The simulation knows them by these positions. */
+export const BOT_STYLES = [
+  "camper",
+  "rusher",
+  "strafer",
+  "peeker",
+  "sieger",
+] as const;
+
+export type BotStyle = (typeof BOT_STYLES)[number];
 
 const HASH_BYTES = 8;
 const STATE_LEN_BYTES = 4;
+const PATH_HEADER_BYTES = 4;
+const PATH_POINT_BYTES = 12;
 
 interface SimExports {
   memory: WebAssembly.Memory;
@@ -36,6 +51,7 @@ interface SimExports {
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
   sim_zone_reserved_ticks(radius: number): number;
+  sim_grenade_reserved_ticks(): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
     statePtr: number,
@@ -43,6 +59,20 @@ interface SimExports {
     player: number,
     yawDelta: number,
     pitchDelta: number,
+  ): number;
+  sim_grenade_path(
+    statePtr: number,
+    stateLen: number,
+    player: number,
+    x: number,
+    y: number,
+    z: number,
+  ): number;
+  sim_bot_plan(
+    statePtr: number,
+    stateLen: number,
+    player: number,
+    style: number,
   ): number;
   sim_validate_plan(planPtr: number, planLen: number): number;
   sim_resolve(
@@ -135,6 +165,11 @@ export class Sim {
     return dataView(this.#outputView()).getUint32(0, true);
   }
 
+  /** Ticks that a throw takes from the frames of its plan. 0 before `init`. */
+  grenadeReservedTicks(): number {
+    return this.#exports.sim_grenade_reserved_ticks();
+  }
+
   /**
    * The state at match start, with player `i` standing at spawn `i`. All
    * randomness of the match follows from `seed`, an unsigned 64-bit integer.
@@ -166,6 +201,43 @@ export class Sim {
     check(code);
     const output = this.#outputView();
     return output.length === 0 ? null : readVec3(dataView(output), 0);
+  }
+
+  /**
+   * Where a grenade that the player at index `player` throws at `target` as the
+   * next slice begins is after each tick. It goes off at the last place. Does not
+   * ask whether the player has one.
+   */
+  grenadePath(state: Uint8Array, player: number, target: Vec3): Vec3[] {
+    const ptr = this.#copyIn(state);
+    const code = this.#exports.sim_grenade_path(
+      ptr,
+      state.length,
+      player,
+      target.x,
+      target.y,
+      target.z,
+    );
+    this.#exports.sim_free(ptr, state.length);
+    check(code);
+    const view = dataView(this.#outputView());
+    return Array.from({ length: view.getUint32(0, true) }, (_, i) =>
+      readVec3(view, PATH_HEADER_BYTES + PATH_POINT_BYTES * i),
+    );
+  }
+
+  /** The plan of a bot that plays the player at index `player`. */
+  botPlan(state: Uint8Array, player: number, style: BotStyle): Uint8Array {
+    const ptr = this.#copyIn(state);
+    const code = this.#exports.sim_bot_plan(
+      ptr,
+      state.length,
+      player,
+      BOT_STYLES.indexOf(style),
+    );
+    this.#exports.sim_free(ptr, state.length);
+    check(code);
+    return this.#outputView().slice();
   }
 
   /** Throws a `SimError` if one player's encoded plan breaks a rule. */

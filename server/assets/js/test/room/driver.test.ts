@@ -9,6 +9,7 @@ import type {
   SliceMessage,
 } from "../../src/room/channel";
 import { feedLines, RoomDriver } from "../../src/room/driver";
+import { botRefusalText } from "../../src/room/lobby";
 import { instantiateSim, type Sim } from "../../src/sim";
 import { decodeState, encodePlan } from "../../src/wire";
 import { readPriv } from "../priv";
@@ -67,6 +68,7 @@ let server: Sim;
 let state: Uint8Array;
 let channel: FakeChannel;
 let driver: RoomDriver;
+let botRefusals: string[];
 
 beforeEach(async () => {
   now = 5000;
@@ -74,6 +76,7 @@ beforeEach(async () => {
   server.init(config, map);
   state = server.initialState(2, 0n);
   channel = new FakeChannel();
+  botRefusals = [];
   driver = await newDriver();
 });
 
@@ -87,6 +90,7 @@ async function newDriver(): Promise<RoomDriver> {
       zone_resize_step_m: 0.25,
     },
     channel,
+    onBotRefused: (reason) => botRefusals.push(reason),
     now: () => now,
   });
 }
@@ -94,8 +98,8 @@ async function newDriver(): Promise<RoomDriver> {
 function lobby(ready: boolean): Lobby {
   return {
     players: [
-      { name: "Ann", ready: true, connected: true, you: false },
-      { name: "Bob", ready, connected: true, you: true },
+      { name: "Ann", bot: null, ready: true, connected: true, you: false },
+      { name: "Bob", bot: null, ready, connected: true, you: true },
     ],
     min_players: 2,
     max_players: 6,
@@ -107,8 +111,8 @@ function start(): void {
   channel.emit("started", {
     slot: USER,
     players: [
-      { slot: 0, name: "Ann" },
-      { slot: 1, name: "Bob" },
+      { slot: 0, name: "Ann", bot: null },
+      { slot: 1, name: "Bob", bot: null },
     ],
     config_b64: config.toBase64(),
     playback_speed: 0.5,
@@ -198,6 +202,52 @@ test("goes from the lobby through two slices", () => {
   expect(session().slice.index).toBe(1);
   expect(driver.isPlanning).toBe(true);
   expect(session().pose).toEqual(decodeState(state).players[USER].pose);
+});
+
+test("bots are asked for in the lobby, and refusals are reported", () => {
+  driver.addBot("rusher");
+  // Nobody is there to hear it yet.
+  expect(channel.take()).toEqual([]);
+
+  channel.emit("lobby", lobby(false));
+  driver.addBot("rusher");
+  driver.removeBot(1);
+  const [add, remove] = channel.take();
+  expect(add).toMatchObject({
+    request: "add_bot",
+    payload: { style: "rusher" },
+  });
+  expect(remove).toMatchObject({
+    request: "remove_bot",
+    payload: { index: 1 },
+  });
+  add.reply();
+  expect(botRefusals).toEqual([]);
+  remove.reply("not_a_bot");
+  expect(botRefusals).toEqual(["not_a_bot"]);
+});
+
+test("every reason to refuse a bot has its own words", () => {
+  const reasons = ["in_progress", "full", "bad_style", "not_a_bot"];
+  const texts = reasons.map(botRefusalText);
+  expect(new Set(texts).size).toBe(reasons.length);
+  for (const text of texts) expect(text).not.toContain("refused");
+});
+
+test("a match against a bot waits for nobody else", () => {
+  channel.emit("started", {
+    slot: 1,
+    players: [
+      { slot: 0, name: "Bot Camper", bot: "camper" },
+      { slot: 1, name: "Bob", bot: null },
+    ],
+    config_b64: config.toBase64(),
+    playback_speed: 0.5,
+  });
+  channel.emit("slice", slice());
+  channel.emit("status", { ready: [0], connected: [0, 1] });
+  expect(driver.match?.names).toEqual(["Bot Camper", "Bob"]);
+  expect(driver.waitingFor).toBe(0);
 });
 
 test("sends at most ten drafts per second, the last one complete", () => {
@@ -430,8 +480,8 @@ test("players can be missing from the state and the trace", async () => {
   channel.emit("started", {
     slot: 0,
     players: [
-      { slot: 0, name: "Ann" },
-      { slot: 1, name: "Bob" },
+      { slot: 0, name: "Ann", bot: null },
+      { slot: 1, name: "Bob", bot: null },
     ],
     config_b64: config.toBase64(),
     playback_speed: 0.5,
@@ -465,5 +515,31 @@ test("the feed names everyone, and the user is you", () => {
     "you hit Ann",
     "Ann killed you",
     "Ann hit someone",
+  ]);
+});
+
+test("the feed tells whose grenade hurt whom", () => {
+  const hurt = (owner: number, victim: number, killed: boolean) => ({
+    event: {
+      kind: "blast_hit" as const,
+      owner,
+      victim,
+      damage: 43,
+      killed,
+      point: { x: 0, y: 0, z: 0 },
+    },
+    age: 0,
+  });
+  const events = [
+    hurt(1, 0, false),
+    hurt(0, 1, true),
+    hurt(1, 1, true),
+    hurt(0, 0, false),
+  ];
+  expect(feedLines(events, ["Ann", "Bob"], 1)).toEqual([
+    "you hit Ann with a grenade for 43",
+    "Ann killed you with a grenade",
+    "you killed yourself with a grenade",
+    "Ann hit themselves with a grenade for 43",
   ]);
 });

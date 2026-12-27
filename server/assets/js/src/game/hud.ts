@@ -1,7 +1,7 @@
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { Session, ZoneRefusal } from "./session";
+import type { Refusal, Session } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
 
@@ -10,12 +10,15 @@ const NOTICE_MS = 2000;
 const HIT_MARKER_TICKS = 8;
 const FEED_LINES = 8;
 
-const REFUSALS: Record<ZoneRefusal, string> = {
+const REFUSALS: Record<Refusal, string> = {
   no_surface: "Nothing to anchor a zone to there",
   no_budget: "Not enough time left for that zone",
   no_zone: "Place a zone first",
   no_previous: "The last slice had no zone",
   not_visible: "The last zone is out of sight from here",
+  no_grenade: "Your next grenade is not ready yet",
+  no_target: "Nothing to throw a grenade at there",
+  no_throw_budget: "Not enough time left to throw a grenade",
 };
 
 /** Something else to show over the view, updated with every frame. */
@@ -26,6 +29,8 @@ export interface HudPart {
 export interface HudOptions {
   /** Puts what happened in a slice into words, a line for each. */
   feedLines(events: readonly PastEvent[]): string[];
+  /** The names of all players by index. A new match has a new array. */
+  names(): readonly string[];
   /** What only this kind of match shows. */
   parts: readonly HudPart[];
 }
@@ -49,6 +54,9 @@ export class Hud {
   readonly #zone: HTMLElement;
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
+  readonly #grenade: HTMLElement;
+  readonly #grenadeStatus: HTMLElement;
+  readonly #liveGrenades: HTMLElement;
   readonly #notice: HTMLElement;
   readonly #hitMarker: HTMLElement;
   readonly #health: HTMLElement;
@@ -78,6 +86,9 @@ export class Hud {
     this.#zone = byTestId(root, "zone");
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
+    this.#grenade = byTestId(root, "grenade");
+    this.#grenadeStatus = byTestId(root, "grenade-status");
+    this.#liveGrenades = byTestId(root, "live-grenades");
     this.#notice = byTestId(root, "zone-notice");
     this.#hitMarker = byTestId(root, "hit-marker");
     this.#health = byTestId(root, "health");
@@ -86,8 +97,8 @@ export class Hud {
     this.#events = byTestId(root, "events");
   }
 
-  /** Says for a moment why a zone was refused. */
-  refuse(refusal: ZoneRefusal): void {
+  /** Says for a moment why a zone or a throw was refused. */
+  refuse(refusal: Refusal): void {
     this.#notice.textContent = REFUSALS[refusal];
     this.#notice.hidden = false;
     window.clearTimeout(this.#noticeTimer);
@@ -110,6 +121,7 @@ export class Hud {
     }
 
     this.#updateZone(session);
+    this.#updateGrenades(session, constants);
     const { bodies, events } = session;
     setText(this.#health, String(bodies[player]?.health ?? ""));
     setText(this.#frags, String(slice.start.players[player].frags));
@@ -127,6 +139,30 @@ export class Hud {
     setText(this.#zoneRadius, zone ? `${zone.radius.toFixed(2)} m` : "");
   }
 
+  #updateGrenades(session: Session, constants: Constants): void {
+    const [state, text] = grenadeStatus(session);
+    this.#grenade.dataset.grenade = state;
+    setText(this.#grenadeStatus, text);
+
+    const { grenades, pose, player } = session;
+    const list = this.#liveGrenades;
+    while (list.children.length > grenades.length) list.lastChild?.remove();
+    while (list.children.length < grenades.length) {
+      const row = document.createElement("li");
+      row.dataset.testid = "live-grenade";
+      list.append(row);
+    }
+    const names = this.#options.names();
+    for (const [i, { owner, pos, fuse }] of grenades.entries()) {
+      const whose = owner === player ? "Your" : `${names[owner]}'s`;
+      const seconds = (fuse / constants.tick_rate).toFixed(1);
+      const { x, y, z } = pose;
+      const metres = Math.hypot(pos.x - x, pos.y - y, pos.z - z).toFixed(1);
+      const text = `${whose} grenade: ${seconds} s, ${metres} m away, reaches ${constants.grenade_radius} m`;
+      setText(list.children[i] as HTMLElement, text);
+    }
+  }
+
   #updateFeed(events: readonly PastEvent[]): void {
     const lines = this.#options.feedLines(events).slice(-FEED_LINES);
     setText(this.#events, lines.join("\n"));
@@ -135,12 +171,13 @@ export class Hud {
   #updateHitMarker(events: readonly PastEvent[], player: number): void {
     const hit = events.findLast(
       ({ event, age }) =>
-        event.kind === "hit" &&
+        (event.kind === "hit" || event.kind === "blast_hit") &&
         event.owner === player &&
+        event.victim !== player &&
         age < HIT_MARKER_TICKS,
     )?.event;
     this.#hitMarker.hidden = !hit;
-    if (hit?.kind === "hit") {
+    if (hit && "killed" in hit) {
       this.#hitMarker.dataset.hit = hit.killed ? "kill" : "hit";
     }
   }
@@ -179,6 +216,20 @@ export class Hud {
       ),
     );
   }
+}
+
+/** A keyword for the style, and the words. */
+function grenadeStatus({
+  slice,
+  phase,
+  grenadeWait,
+}: Session): [string, string] {
+  if (slice.grenade) {
+    return ["armed", phase === "planning" ? "armed" : "thrown"];
+  }
+  if (grenadeWait === 0) return ["ready", "ready"];
+  const slices = grenadeWait === 1 ? "slice" : "slices";
+  return ["waiting", `ready in ${grenadeWait} ${slices}`];
 }
 
 export interface PlayerRowsOptions {

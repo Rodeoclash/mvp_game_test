@@ -95,6 +95,15 @@ export async function placeZone(page: Page): Promise<void> {
   await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
+/** Arms a throw at the floor `degrees` below the horizon, ahead of the user. */
+export async function armThrow(page: Page, degrees: number): Promise<void> {
+  await look(page, 0, degrees);
+  // The view reaches further down only as the turn is spent.
+  await waitForFrames(page, 10);
+  await page.keyboard.press("g");
+  await expect(page.getByTestId("grenade-status")).toHaveText("armed");
+}
+
 export async function waitForFrames(page: Page, count: number): Promise<void> {
   await page.evaluate(async (frames) => {
     for (let i = 0; i < frames; i++) {

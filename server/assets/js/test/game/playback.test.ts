@@ -3,6 +3,7 @@ import {
   bodiesAt,
   eventsUntil,
   finalVelocities,
+  grenadesAt,
   interpolate,
   poseAt,
   tracersAt,
@@ -42,6 +43,7 @@ function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
   return {
     players: [{ pose: pose(0), health: 100, alive: true, zoneLive: false }],
     bullets: bullets.map(([id, x]) => ({ id, owner: 0, pos: at(x) })),
+    grenades: [],
     events,
   };
 }
@@ -67,6 +69,54 @@ test("bullets fly on from tick to tick, by id", () => {
   expect(tracersAt(snapshots, ticks, 1.5)).toEqual([
     { owner: 0, pos: at(1.25), heading: { x: 0.5, y: 0, z: 0 } },
     { owner: 0, pos: at(5.5), heading: { x: 1, y: 0, z: 0 } },
+  ]);
+});
+
+test("grenades fly on until their blast, by owner", () => {
+  const grenade = (owner: number, x: number, fuse: number) => ({
+    owner,
+    pos: at(x),
+    fuse,
+  });
+  const ticks: Tick[] = [
+    // Player 2 throws one.
+    { ...tick([]), grenades: [grenade(0, 1, 1), grenade(2, 5, 9)] },
+    {
+      ...tick([], [{ kind: "blast", owner: 0, point: at(2) }]),
+      grenades: [grenade(2, 6, 8)],
+    },
+    { ...tick([]), grenades: [grenade(2, 7, 7)] },
+  ];
+  // That of player 1 has gone off, and is only cooling down.
+  const start = {
+    ...tick([]),
+    grenades: [grenade(0, 0, 2), grenade(1, 3, 0)],
+  };
+  const snapshots = [start, ...ticks];
+  expect(grenadesAt(snapshots, ticks, 0.5)).toEqual([grenade(0, 0.5, 1.5)]);
+  expect(grenadesAt(snapshots, ticks, 1.5)).toEqual([
+    grenade(0, 1.5, 0.5),
+    grenade(2, 5.5, 8.5),
+  ]);
+  expect(grenadesAt(snapshots, ticks, 2)).toEqual([grenade(2, 6, 8)]);
+});
+
+test("the feed tells what a blast did", () => {
+  const hurt = (victim: number, killed: boolean) => ({
+    event: {
+      kind: "blast_hit" as const,
+      owner: 0,
+      point: at(0),
+      victim,
+      damage: 43,
+      killed,
+    },
+    age: 0,
+  });
+  expect(feedLines([hurt(2, false), hurt(3, true), hurt(0, false)])).toEqual([
+    "hit dummy 2 with a grenade for 43",
+    "killed dummy 3 with a grenade",
+    "hit yourself with a grenade for 43",
   ]);
 });
 
@@ -102,9 +152,9 @@ test("bodies move between ticks but lose health at the end of one", () => {
   const body = { pose: pose(0), health: 100, alive: true };
   const dead = { pose: pose(2), health: 0, alive: false };
   const snapshots = [
-    { players: [body], bullets: [] },
-    { players: [dead], bullets: [] },
-    { players: [dead], bullets: [] },
+    { players: [body], bullets: [], grenades: [] },
+    { players: [dead], bullets: [], grenades: [] },
+    { players: [dead], bullets: [], grenades: [] },
   ];
   expect(bodiesAt(snapshots, 0.5)).toEqual([{ ...body, pose: pose(1) }]);
   expect(bodiesAt(snapshots, 1)).toEqual([dead]);
@@ -118,6 +168,7 @@ test("the last tick shows how fast the living were moving", () => {
   const snapshots = [0, 5, 5.5].map((x) => ({
     players: players(x),
     bullets: [],
+    grenades: [],
   }));
   expect(finalVelocities(snapshots, 10)).toEqual([
     { x: 5, y: 0, z: -5 },

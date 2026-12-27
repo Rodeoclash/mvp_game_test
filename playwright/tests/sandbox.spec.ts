@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  armThrow,
   expectPhase,
   holdUntil,
   look,
@@ -364,4 +365,103 @@ test("combat screenshots", async ({ page }, testInfo) => {
   await waitForFrames(page, 30);
   expect(await bullets()).toBe(frozen);
   await shoot("frozen");
+});
+
+// Lands 9 m ahead of the user and rolls on, to within reach of dummy 2.
+const DEGREES_DOWN_TO_THROW = 10;
+
+test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
+  await retune(page, { presentation: { playback_speed: 2 } });
+  const status = page.getByTestId("grenade-status");
+  const live = page.getByTestId("live-grenade");
+  const events = page.getByTestId("events");
+  await expect(status).toHaveText("ready");
+  await armThrow(page, DEGREES_DOWN_TO_THROW);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("slice-index")).toHaveText("1", {
+    timeout: PHASE_TIMEOUT_MS,
+  });
+  await expectPhase(page, "PLANNING");
+  await expect(live).toHaveCount(1);
+  await expect(live).toContainText("Your grenade: 0.5 s");
+  await expect(events).not.toContainText("grenade");
+
+  await expect(status).toContainText("ready in");
+  await page.keyboard.press("g");
+  await expect(page.getByTestId("zone-notice")).toHaveText(
+    "Your next grenade is not ready yet",
+  );
+  await expect(page.getByTestId("ticks-reserved")).toHaveText("0");
+
+  await page.keyboard.press("Enter");
+  await expect(events).toContainText(/hit dummy 2 with a grenade for \d+/, {
+    timeout: PHASE_TIMEOUT_MS,
+  });
+  await expectPhase(page, "PLANNING");
+  await expect(live).toHaveCount(0);
+  const health = Number(
+    await page.locator(WATCHED).getAttribute("data-health"),
+  );
+  expect(health).toBeLessThan((await getTuning(page)).sim.player_health);
+});
+
+test("a throw and a zone take each other's place", async ({ page }) => {
+  const grenade = page.getByTestId("grenade-status");
+  const zone = page.getByTestId("zone-status");
+  const reserved = page.getByTestId("ticks-reserved");
+  await zoneDummy(page);
+  await page.keyboard.press("g");
+  await expect(grenade).toHaveText("armed");
+  await expect(zone).toHaveText("none");
+  await expect(reserved).not.toHaveText("0");
+  await expect(page.getByTestId("timeline-segment").last()).toHaveAttribute(
+    "data-kind",
+    "reserved",
+  );
+  await placeZone(page);
+  await expect(grenade).toHaveText("ready");
+  await expect(reserved).toHaveText("0");
+
+  for (const cancel of [
+    () => page.keyboard.press("g"),
+    async () => {
+      await page.mouse.down({ button: "right" });
+      await page.mouse.up({ button: "right" });
+    },
+    () => page.keyboard.press("r"),
+  ]) {
+    await page.keyboard.press("g");
+    await expect(grenade).toHaveText("armed");
+    await cancel();
+    await expect(grenade).toHaveText("ready");
+    await expect(reserved).toHaveText("0");
+  }
+});
+
+test("grenade screenshots", async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
+  const shoot = (name: string) =>
+    page.screenshot({
+      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
+    });
+  // Slow enough to catch the blast.
+  await retune(page, { presentation: { playback_speed: 0.1 } });
+  await armThrow(page, DEGREES_DOWN_TO_THROW);
+  // From the side, the arc is more than a line.
+  await holdUntil(page, "d", 15);
+  await waitForFrames(page, 5);
+  await shoot("throw");
+
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("slice-index")).toHaveText("1", {
+    timeout: 2 * PHASE_TIMEOUT_MS,
+  });
+  await expect(page.getByTestId("live-grenade")).toHaveCount(1);
+  await waitForFrames(page, 5);
+  await shoot("grenade");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("events")).toContainText("with a grenade", {
+    timeout: 2 * PHASE_TIMEOUT_MS,
+  });
+  await shoot("blast");
 });

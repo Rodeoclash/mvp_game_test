@@ -87,6 +87,37 @@
   color: var(--zone-dead);
 }
 
+.sandbox-grenade strong {
+  text-transform: uppercase;
+}
+
+.sandbox-grenade[data-grenade="ready"] {
+  color: var(--zone-live);
+}
+
+.sandbox-grenade[data-grenade="armed"] {
+  color: #ffa21f;
+}
+
+.sandbox-grenade[data-grenade="waiting"] {
+  color: var(--zone-dead);
+}
+
+.sandbox-live-grenades {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sandbox-live-grenades li {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #b30d0d;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
 .sandbox-help {
   top: 16px;
   left: 16px;

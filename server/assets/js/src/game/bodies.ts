@@ -1,6 +1,5 @@
 import {
   BoxGeometry,
-  CanvasTexture,
   CapsuleGeometry,
   CircleGeometry,
   ConeGeometry,
@@ -10,12 +9,11 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
-  Sprite,
-  SpriteMaterial,
-  SRGBColorSpace,
+  type Sprite,
   Vector3,
 } from "three";
 import type { Vec3 } from "../wire";
+import { Billboard } from "./billboard";
 import type { Body } from "./playback";
 import { tintOf } from "./tint";
 
@@ -139,11 +137,9 @@ class Arrow {
   }
 }
 
-/** The name and health of a body, the same size at any distance. */
+/** The name and health of a body. */
 class Label {
-  readonly sprite: Sprite;
-  readonly #texture: CanvasTexture;
-  readonly #context: CanvasRenderingContext2D;
+  readonly #billboard = new Billboard(LABEL_WIDTH, LABEL_HEIGHT, LABEL_SCALE);
   readonly #name: string;
   readonly #fullHealth: number;
   #drawnHealth: number | null = null;
@@ -151,52 +147,34 @@ class Label {
   constructor(name: string, fullHealth: number) {
     this.#name = name;
     this.#fullHealth = fullHealth;
-    const canvas = document.createElement("canvas");
-    canvas.width = LABEL_WIDTH;
-    canvas.height = LABEL_HEIGHT;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("no 2D canvas context");
-    this.#context = context;
-    this.#texture = new CanvasTexture(canvas);
-    this.#texture.colorSpace = SRGBColorSpace;
-    this.sprite = new Sprite(
-      new SpriteMaterial({
-        map: this.#texture,
-        sizeAttenuation: false,
-        depthWrite: false,
-      }),
-    );
-    this.sprite.center.set(0.5, 0);
-    this.sprite.scale.set(
-      LABEL_SCALE,
-      (LABEL_SCALE * LABEL_HEIGHT) / LABEL_WIDTH,
-      1,
-    );
+  }
+
+  get sprite(): Sprite {
+    return this.#billboard.sprite;
   }
 
   update(health: number): void {
     if (health === this.#drawnHealth) return;
     this.#drawnHealth = health;
-    const context = this.#context;
-    context.fillStyle = "#10151c";
-    context.fillRect(0, 0, LABEL_WIDTH, LABEL_HEIGHT);
-    context.fillStyle = "#ffffff";
-    context.font = "bold 36px sans-serif";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    const width = LABEL_WIDTH - 2 * LABEL_PADDING;
-    // Squeezes a long name.
-    context.fillText(this.#name, LABEL_WIDTH / 2, 25, width);
-    const share = health / this.#fullHealth;
-    context.fillStyle = "#5a2020";
-    context.fillRect(LABEL_PADDING, 48, width, 16);
-    context.fillStyle = share > 0.5 ? "#3fe06f" : "#ffb02e";
-    context.fillRect(LABEL_PADDING, 48, width * share, 16);
-    this.#texture.needsUpdate = true;
+    this.#billboard.draw((context) => {
+      context.fillStyle = "#10151c";
+      context.fillRect(0, 0, LABEL_WIDTH, LABEL_HEIGHT);
+      context.fillStyle = "#ffffff";
+      context.font = "bold 36px sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      const width = LABEL_WIDTH - 2 * LABEL_PADDING;
+      // Squeezes a long name.
+      context.fillText(this.#name, LABEL_WIDTH / 2, 25, width);
+      const share = health / this.#fullHealth;
+      context.fillStyle = "#5a2020";
+      context.fillRect(LABEL_PADDING, 48, width, 16);
+      context.fillStyle = share > 0.5 ? "#3fe06f" : "#ffb02e";
+      context.fillRect(LABEL_PADDING, 48, width * share, 16);
+    });
   }
 
   dispose(): void {
-    this.#texture.dispose();
-    this.sprite.material.dispose();
+    this.#billboard.dispose();
   }
 }

@@ -2,18 +2,22 @@
 // together.
 
 const PLAN_HEADER_BYTES = 3;
-const ZONE_BYTES = 16;
+const NO_ACTION = 0;
+const WATCH = 1;
+const THROW = 2;
 const FRAME_BYTES = 7;
 const JUMP_FLAG = 1;
 
-const STATE_HEADER_BYTES = 23;
+const STATE_HEADER_BYTES = 24;
 const STATE_PLAYER_BYTES = 35;
 const STATE_BULLET_BYTES = 29;
+const STATE_GRENADE_BYTES = 30;
 
 const TRACE_HEADER_BYTES = 3;
 const TRACE_PLAYER_BYTES = 25;
 const TRACE_BULLET_BYTES = 17;
-const EVENT_HEADER_BYTES = 18;
+const TRACE_GRENADE_BYTES = 17;
+const EVENT_HEADER_BYTES = 14;
 const COUNT_BYTES = 4;
 const VEC3_BYTES = 12;
 
@@ -24,6 +28,8 @@ const ZONE_LIVE_FLAG = 4;
 const SHOT = 1;
 const HIT = 2;
 const IMPACT = 3;
+const BLAST = 4;
+const BLAST_HIT = 5;
 
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
@@ -68,6 +74,14 @@ export interface Zone {
   radius: number;
 }
 
+/** A grenade thrown towards a place as the slice begins. */
+export interface Throw {
+  target: Vec3;
+}
+
+/** What a plan does besides moving. */
+export type Action = Zone | Throw;
+
 export interface Player {
   pose: Pose;
   health: number;
@@ -85,11 +99,25 @@ export interface Bullet {
   pos: Vec3;
 }
 
+/** A player has at most one, so the owner tells grenades apart. */
+export interface Grenade {
+  /** Index of the player who threw it. */
+  owner: number;
+  pos: Vec3;
+  /** Ticks until it goes off. */
+  fuse: number;
+}
+
 export interface State {
   sliceIndex: number;
   players: Player[];
   /** Frozen until the next slice. `vel` is in metres per second. */
   bullets: (Bullet & { vel: Vec3 })[];
+  /**
+   * Includes those that have gone off, whose fuse is not positive. Only a player
+   * who owns none can throw one.
+   */
+  grenades: Grenade[];
 }
 
 export interface TracePlayer {
@@ -99,34 +127,39 @@ export interface TracePlayer {
   zoneLive: boolean;
 }
 
-/** `point` is the muzzle of a shot, or where the bullet ended. */
-export type TraceEvent = { bullet: number; owner: number; point: Vec3 } & (
-  | { kind: "shot"; direction: Vec3 }
-  | { kind: "hit"; victim: number; killed: boolean }
-  | { kind: "impact" }
+/**
+ * `owner` fired the bullet or threw the grenade. `point` is the muzzle of a
+ * shot, where the bullet ended, or where the grenade went off.
+ */
+export type TraceEvent = { owner: number; point: Vec3 } & (
+  | { kind: "shot"; bullet: number; direction: Vec3 }
+  | { kind: "hit"; bullet: number; victim: number; killed: boolean }
+  | { kind: "impact"; bullet: number }
+  | { kind: "blast" }
+  | { kind: "blast_hit"; victim: number; damage: number; killed: boolean }
 );
 
 /** Everything at the end of one tick, and what happened during it. */
 export interface Tick {
   players: TracePlayer[];
   bullets: Bullet[];
+  /** Those that are still to go off. */
+  grenades: Grenade[];
   events: TraceEvent[];
 }
 
 export function encodePlan(
   frames: readonly Frame[],
-  zone: Zone | null = null,
+  action: Action | null = null,
 ): Uint8Array {
-  const framesStart = PLAN_HEADER_BYTES + (zone ? ZONE_BYTES : 0);
+  const [kind, values] = actionValues(action);
+  const framesStart = PLAN_HEADER_BYTES + 4 * values.length;
   const bytes = new Uint8Array(framesStart + FRAME_BYTES * frames.length);
   const view = dataView(bytes);
   view.setUint16(0, frames.length, true);
-  if (zone) {
-    const { anchor, radius } = zone;
-    view.setUint8(2, 1);
-    for (const [i, value] of [anchor.x, anchor.y, anchor.z, radius].entries()) {
-      view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
-    }
+  view.setUint8(2, kind);
+  for (const [i, value] of values.entries()) {
+    view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
   }
   let offset = framesStart;
   for (const frame of frames) {
@@ -140,11 +173,23 @@ export function encodePlan(
   return bytes;
 }
 
+function actionValues(action: Action | null): [number, number[]] {
+  if (!action) return [NO_ACTION, []];
+  if ("target" in action) {
+    const { x, y, z } = action.target;
+    return [THROW, [x, y, z]];
+  }
+  const { anchor, radius } = action;
+  return [WATCH, [anchor.x, anchor.y, anchor.z, radius]];
+}
+
 export function decodeState(state: Uint8Array): State {
   const view = dataView(state);
   const playerCount = view.getUint8(2);
   const bulletCount = view.getUint32(19, true);
+  const grenadeCount = view.getUint8(23);
   const bulletsStart = STATE_HEADER_BYTES + STATE_PLAYER_BYTES * playerCount;
+  const grenadesStart = bulletsStart + STATE_BULLET_BYTES * bulletCount;
   return {
     sliceIndex: view.getUint32(3, true),
     players: Array.from({ length: playerCount }, (_, i) => {
@@ -166,6 +211,15 @@ export function decodeState(state: Uint8Array): State {
         pos: readVec3(view, offset + 4),
         vel: readVec3(view, offset + 16),
         owner: view.getUint8(offset + 28),
+      };
+    }),
+    grenades: Array.from({ length: grenadeCount }, (_, i) => {
+      const offset = grenadesStart + STATE_GRENADE_BYTES * i;
+      return {
+        owner: view.getUint8(offset),
+        pos: readVec3(view, offset + 1),
+        // The velocity sits in between.
+        fuse: view.getInt32(offset + 25, true),
       };
     }),
   };
@@ -203,28 +257,52 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
     offset += TRACE_BULLET_BYTES;
     return bullet;
   };
+  const readGrenade = (): Grenade => {
+    const grenade = {
+      owner: view.getUint8(offset),
+      pos: readVec3(view, offset + 1),
+      fuse: view.getInt32(offset + 13, true),
+    };
+    offset += TRACE_GRENADE_BYTES;
+    return grenade;
+  };
+  const readBulletId = () => {
+    const id = view.getUint32(offset, true);
+    offset += 4;
+    return id;
+  };
   const readEvent = (): TraceEvent => {
     const kind = view.getUint8(offset);
     const common = {
-      bullet: view.getUint32(offset + 1, true),
-      owner: view.getUint8(offset + 5),
-      point: readVec3(view, offset + 6),
+      owner: view.getUint8(offset + 1),
+      point: readVec3(view, offset + 2),
     };
     offset += EVENT_HEADER_BYTES;
     switch (kind) {
       case SHOT: {
+        const bullet = readBulletId();
         const direction = readVec3(view, offset);
         offset += VEC3_BYTES;
-        return { ...common, kind: "shot", direction };
+        return { ...common, kind: "shot", bullet, direction };
       }
       case HIT: {
+        const bullet = readBulletId();
         const victim = view.getUint8(offset);
         const killed = view.getUint8(offset + 1) === 1;
         offset += 2;
-        return { ...common, kind: "hit", victim, killed };
+        return { ...common, kind: "hit", bullet, victim, killed };
       }
       case IMPACT:
-        return { ...common, kind: "impact" };
+        return { ...common, kind: "impact", bullet: readBulletId() };
+      case BLAST:
+        return { ...common, kind: "blast" };
+      case BLAST_HIT: {
+        const victim = view.getUint8(offset);
+        const damage = view.getUint32(offset + 1, true);
+        const killed = view.getUint8(offset + 5) === 1;
+        offset += 6;
+        return { ...common, kind: "blast_hit", victim, damage, killed };
+      }
       default:
         throw new Error(`unknown trace event ${kind}`);
     }
@@ -234,6 +312,7 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
     ticks.push({
       players: Array.from({ length: playerCount }, readPlayer),
       bullets: Array.from({ length: readCount() }, readBullet),
+      grenades: Array.from({ length: view.getUint8(offset++) }, readGrenade),
       events: Array.from({ length: readCount() }, readEvent),
     });
   }

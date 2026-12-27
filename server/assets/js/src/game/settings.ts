@@ -26,6 +26,7 @@ export function sessionOptions(
       maxRadius: constants.zone_max_radius,
       resizeStep: presentation.zone_resize_step_m,
     },
+    grenadeCooldownTicks: constants.grenade_cooldown_ticks,
   };
 }
 
@@ -42,6 +43,8 @@ export function viewOptions(
     playerRadius: constants.player_radius,
     playerHeight: constants.player_height,
     playerHealth: constants.player_health,
+    grenadeRadius: constants.grenade_radius,
+    tickRate: constants.tick_rate,
     ticksPerSlice: session.ticksPerSlice,
     player: session.player,
     names,

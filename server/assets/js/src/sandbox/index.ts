@@ -6,8 +6,8 @@ import { sessionOptions, viewOptions } from "../game/settings";
 import { View } from "../game/view";
 import { fetchOk } from "../http";
 import { loadSim } from "../sim";
-import { PLAYER, SandboxSession } from "./driver";
-import { feedLines } from "./dummies";
+import { SandboxSession } from "./driver";
+import { feedLines, PLAYER } from "./dummies";
 import {
   checkPresentation,
   clearTuning,
@@ -55,6 +55,7 @@ async function start(root: HTMLElement): Promise<void> {
   const view = new View(canvas, JSON.parse(new TextDecoder().decode(map)));
   const hud = new Hud(root, {
     feedLines,
+    names: () => game.names,
     parts: [
       new PlayerRows(byTestId(root, "dummies"), {
         testId: "dummy",

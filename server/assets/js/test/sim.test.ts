@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { instantiateSim, type Sim } from "../src/sim";
+import { BOT_STYLES, instantiateSim, type Sim } from "../src/sim";
 import {
   decodeState,
   decodeTrace,
@@ -12,6 +12,7 @@ import { readPriv } from "./priv";
 interface Golden {
   scenarios: {
     name: string;
+    map: string;
     player_count: number;
     seed: string;
     slices: { plans: string[]; hash: string }[];
@@ -54,7 +55,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(4);
+  expect(sim.abiVersion()).toBe(5);
 });
 
 test("reports the derived config", () => {
@@ -65,6 +66,7 @@ test("reports the derived config", () => {
 test.each(golden.scenarios)(
   "reproduces every golden hash of $name",
   (scenario) => {
+    sim.init(config, readPriv(`static/maps/${scenario.map}.json`));
     let state = sim.initialState(
       scenario.player_count,
       BigInt(`0x${scenario.seed}`),
@@ -91,8 +93,8 @@ test("preview equals resolve on the solo golden scenario", () => {
     const resolved = sim.resolve(state, plans);
     const preview = sim.preview(state, 0, padToSlice(plans[0]));
     // The header differs: only resolving moves on to the next slice.
-    expect(preview.state.slice(0, 23)).toEqual(state.slice(0, 23));
-    expect(preview.state.slice(23)).toEqual(resolved.state.slice(23));
+    expect(preview.state.slice(0, 24)).toEqual(state.slice(0, 24));
+    expect(preview.state.slice(24)).toEqual(resolved.state.slice(24));
     expect(preview.trace).toEqual(resolved.trace);
     state = resolved.state;
   }
@@ -210,6 +212,65 @@ test("bullets in flight are frozen between slices", () => {
   expect(players[0].cooldown).toBe(1);
 });
 
+test("a throw flies as foretold, goes off and hurts, and cools down", () => {
+  expect(sim.grenadeReservedTicks()).toBe(36);
+  // The floor 10 m ahead of spawn 0, and 4 m short of player 2.
+  const target = { x: -16, y: 0, z: 6 };
+  const start = sim.initialState(3, 0n);
+  const path = sim.grenadePath(start, 0, target);
+  expect(path).toHaveLength(90);
+
+  const throwing = encodePlan(Array(24).fill({ ...WALK, forward: 0 }), {
+    target,
+  });
+  sim.validatePlan(throwing);
+  const first = sim.resolve(start, [throwing, plan(), plan()]);
+  const firstTicks = decodeTrace(first.trace);
+  expect(firstTicks.map(({ grenades }) => grenades)).toEqual(
+    path.slice(0, 60).map((pos, i) => [{ owner: 0, pos, fuse: 89 - i }]),
+  );
+  const between = decodeState(first.state);
+  expect(between.grenades).toEqual([{ owner: 0, pos: path[59], fuse: 30 }]);
+  expect(between.players).toHaveLength(3);
+
+  const second = sim.resolve(first.state, [plan(), plan(), plan()]);
+  const ticks = decodeTrace(second.trace);
+  expect(ticks[28].grenades).toEqual([{ owner: 0, pos: path[88], fuse: 1 }]);
+  expect(ticks[29].grenades).toEqual([]);
+  const [blast, ...hits] = ticks[29].events;
+  expect(blast).toEqual({ kind: "blast", owner: 0, point: path[89] });
+  expect(hits).toMatchObject([
+    { kind: "blast_hit", owner: 0, victim: 2, killed: false },
+  ]);
+  const [hit] = hits;
+  if (hit.kind !== "blast_hit") throw new Error("not a blast hit");
+  expect(hit.damage).toBeGreaterThan(0);
+  expect(ticks[29].players[2].health).toBe(100 - hit.damage);
+  expect(ticks.flatMap(({ events }) => events)).toHaveLength(2);
+
+  const end = decodeState(second.state);
+  expect(end.grenades).toEqual([{ owner: 0, pos: path[89], fuse: -30 }]);
+});
+
+test.each(BOT_STYLES)("a %s makes a valid plan", (style) => {
+  const state = sim.initialState(3, 0n);
+  const botPlan = sim.botPlan(state, 1, style);
+  sim.validatePlan(botPlan);
+  expect(sim.botPlan(state, 1, style)).toEqual(botPlan);
+});
+
+test("bots of different styles plan differently", () => {
+  const state = sim.initialState(3, 0n);
+  // A camper never walks, a rusher runs.
+  const [camper, rusher] = (["camper", "rusher"] as const).map((style) => {
+    const plans = [plan(), sim.botPlan(state, 1, style), plan()];
+    return decodeState(sim.resolve(state, plans).state).players[1].pose;
+  });
+  const { x, z } = decodeState(state).players[1].pose;
+  expect(camper).toMatchObject({ x, z });
+  expect(Math.hypot(rusher.x - x, rusher.z - z)).toBeGreaterThan(1);
+});
+
 describe("errors", () => {
   const emptyObject = new TextEncoder().encode("{}");
 
@@ -252,6 +313,14 @@ describe("errors", () => {
       "plan_over_budget",
       13,
       () => sim.validatePlan(encodePlan(Array(13).fill(WALK), zone(4))),
+    ],
+    [
+      "plan_bad_target",
+      14,
+      () =>
+        sim.validatePlan(
+          encodePlan([], { target: { x: Number.NaN, y: 0, z: 0 } }),
+        ),
     ],
   ])("%s", (name, code, call) => {
     expect(call).toThrow(expect.objectContaining({ name, code }));

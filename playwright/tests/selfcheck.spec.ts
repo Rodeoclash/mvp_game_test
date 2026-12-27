@@ -21,7 +21,7 @@ test("this browser computes the server's hashes", async ({ page, request }) => {
   });
 
   const { scenarios } = await (await request.get("/api/selfcheck")).json();
-  expect(scenarios).toHaveLength(5);
+  expect(scenarios).toHaveLength(7);
   await expect(
     page.locator("[data-testid=selfcheck-scenario][data-status=pass]"),
   ).toHaveCount(scenarios.length);

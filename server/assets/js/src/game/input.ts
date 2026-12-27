@@ -1,5 +1,5 @@
 import type { Controls } from "./planning";
-import type { Session, ZoneRefusal } from "./session";
+import type { Refusal, Session } from "./session";
 
 // Trackpads send a stream of wheel events, a mouse one for each notch.
 const WHEEL_STEP_MS = 40;
@@ -67,7 +67,7 @@ export interface InputOptions {
   /** Centidegrees for each pixel that the mouse moves. */
   mouseSensitivity(): number;
   onEnter(): void;
-  onRefusal(refusal: ZoneRefusal): void;
+  onRefusal(refusal: Refusal): void;
 }
 
 /** Sends the mouse on `canvas` and the keys of the whole page to a session. */
@@ -77,7 +77,7 @@ export function listen(
   options: InputOptions,
 ): void {
   const { session } = options;
-  const report = (refusal: ZoneRefusal | null | undefined) => {
+  const report = (refusal: Refusal | null | undefined) => {
     if (refusal) options.onRefusal(refusal);
   };
 
@@ -89,13 +89,19 @@ export function listen(
     KeyV: () => session()?.replay(),
   };
 
+  // These leave the held keys alone, as the mouse buttons do.
+  const actions: Record<string, () => Refusal | null | undefined> = {
+    KeyE: () => session()?.reuseZone(),
+    KeyG: () => session()?.toggleThrow(),
+  };
+
   window.addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (options.isPaused()) return;
-    // Leaves the held keys alone, as the mouse buttons do.
-    if (event.code === "KeyE") {
+    const action = actions[event.code];
+    if (action) {
       event.preventDefault();
-      if (!event.repeat) report(session()?.reuseZone());
+      if (!event.repeat) report(action());
       return;
     }
     const command = commands[event.code];
@@ -121,7 +127,7 @@ export function listen(
   canvas.addEventListener("mousedown", (event) => {
     if (!isPointerLocked(canvas)) return;
     if (event.button === LEFT_BUTTON) report(session()?.placeZone());
-    else if (event.button === RIGHT_BUTTON) session()?.removeZone();
+    else if (event.button === RIGHT_BUTTON) session()?.removeAction();
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   let lastWheelStep = Number.NEGATIVE_INFINITY;

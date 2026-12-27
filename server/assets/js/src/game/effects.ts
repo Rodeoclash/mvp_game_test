@@ -3,14 +3,13 @@ import {
   type BufferGeometry,
   Group,
   IcosahedronGeometry,
-  Mesh,
   MeshBasicMaterial,
   type MeshBasicMaterialParameters,
   type PerspectiveCamera,
   Vector3,
 } from "three";
-import type { Vec3 } from "../wire";
 import type { PastEvent, Tracer } from "./playback";
+import { Pool, place } from "./pool";
 
 const TRACER_LENGTH = 1.5;
 // Bullets leave from the eye, where the user would look along them. Those of
@@ -89,7 +88,7 @@ export class Effects {
         const mark = place(this.#impacts.next(), event.point);
         const distance = mark.position.distanceTo(camera.position);
         mark.scale.setScalar(IMPACT_SIZE * distance);
-      } else if (age < BURST_TICKS) {
+      } else if (event.kind === "hit" && age < BURST_TICKS) {
         const pool = event.killed ? this.#kills : this.#hits;
         const burst = place(pool.next(), event.point);
         const size = event.killed ? 0.45 : 0.18;
@@ -131,51 +130,4 @@ export class Effects {
   #pool(geometry: BufferGeometry, material: MeshBasicMaterialParameters): Pool {
     return new Pool(this.group, geometry, new MeshBasicMaterial(material));
   }
-}
-
-/** Meshes that are kept from frame to frame, as many as were ever needed. */
-class Pool {
-  readonly #parent: Group;
-  readonly #geometry: BufferGeometry;
-  readonly #material: MeshBasicMaterial;
-  readonly #meshes: Mesh[] = [];
-  #used = 0;
-
-  constructor(
-    parent: Group,
-    geometry: BufferGeometry,
-    material: MeshBasicMaterial,
-  ) {
-    this.#parent = parent;
-    this.#geometry = geometry;
-    this.#material = material;
-  }
-
-  begin(): void {
-    this.#used = 0;
-  }
-
-  next(): Mesh {
-    let mesh = this.#meshes[this.#used];
-    if (!mesh) {
-      mesh = new Mesh(this.#geometry, this.#material);
-      this.#meshes.push(mesh);
-      this.#parent.add(mesh);
-    }
-    mesh.visible = true;
-    this.#used += 1;
-    return mesh;
-  }
-
-  /** Hides what was not asked for since `begin`. */
-  end(): void {
-    for (let i = this.#used; i < this.#meshes.length; i++) {
-      this.#meshes[i].visible = false;
-    }
-  }
-}
-
-function place(mesh: Mesh, { x, y, z }: Vec3): Mesh {
-  mesh.position.set(x, y, z);
-  return mesh;
 }
