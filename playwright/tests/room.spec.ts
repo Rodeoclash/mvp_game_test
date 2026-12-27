@@ -44,8 +44,9 @@ async function faceEachOther(bob: Page, cid: Page): Promise<void> {
   // doors are open from z = 12.5 to 14.5 and from 12 to 14. So 24 ticks of
   // 10.5 m/s north, which are 4.2 m, lead to a line through both.
   await Promise.all([tapFor(bob, "KeyD", 24), tapFor(cid, "KeyA", 24)]);
-  expect(await distanceTo(bob, [17, 0, 13.3])).toBeLessThan(0.05);
-  expect(await distanceTo(cid, [-17, 0, 13.3])).toBeLessThan(0.05);
+  // The shown position follows the ghost a frame or two later.
+  await expect.poll(() => distanceTo(bob, [17, 0, 13.3])).toBeLessThan(0.05);
+  await expect.poll(() => distanceTo(cid, [-17, 0, 13.3])).toBeLessThan(0.05);
 }
 
 /** Walks for `ticks` ticks, and returns where that leads. */
