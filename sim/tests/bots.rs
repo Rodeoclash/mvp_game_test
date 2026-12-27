@@ -200,3 +200,29 @@ fn every_bot_runs_from_a_grenade_that_would_reach_it() {
         }
     }
 }
+
+#[test]
+fn nobody_spawns_in_sight_of_another_spawn_in_the_office() {
+    let sim = sim_on(OFFICE);
+    let bytes = sim.initial_state(8, 0).unwrap();
+    let state = State::decode(&bytes).unwrap();
+    for (index, viewer) in state.players.iter().enumerate() {
+        let eye = [viewer.pos[0], viewer.pos[1] + 1.6, viewer.pos[2]];
+        for (other, target) in state.players.iter().enumerate() {
+            if other == index {
+                continue;
+            }
+            let center = [target.pos[0], target.pos[1] + 0.9, target.pos[2]];
+            let offset = [0, 1, 2].map(|axis| center[axis] - eye[axis]);
+            let yaw = (-offset[0]).atan2(-offset[2]).to_degrees() * 100.0;
+            let pitch = offset[1].atan2(offset[0].hypot(offset[2])).to_degrees() * 100.0;
+            let turn = (yaw as i32 - viewer.yaw, pitch as i32 - viewer.pitch);
+            let wall = sim.aim(&bytes, index as u32, turn.0, turn.1).unwrap();
+            let wall = wall.unwrap_or_else(|| panic!("spawn {index} looks out of the level"));
+            assert!(
+                distance(eye, wall) < distance(eye, center) - 0.5,
+                "spawn {index} sees spawn {other}"
+            );
+        }
+    }
+}
