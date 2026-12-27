@@ -310,7 +310,7 @@ defmodule FpsGame.RoomsTest do
 
     test "checks a draft against the time that its player has banked" do
       [ann, bob] = players = start_match(create(), 2)
-      fast_turn = encode_plan([frame(0, 900)])
+      fast_turn = encode_plan([frame(1, 900)])
       assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
 
       # Only the first player leaves time unused.
@@ -321,6 +321,31 @@ defmodule FpsGame.RoomsTest do
 
       slice = assert_message(ann, :slice, %{index: 2})
       assert slice.hash == resolve_hash(state, [fast_turn, @empty_plan])
+    end
+
+    test "takes a plan that turns and throws without spending time" do
+      [ann, bob] = players = start_match(create(), 2)
+      %{state: state} = assert_message(ann, :slice, %{index: 0})
+      walk = List.duplicate(frame(1, 0), 60)
+      plan = encode_plan([turn(-9000, 0), turn(0, 4500, 80) | walk])
+
+      assert put_plan(ann, encode_plan(walk ++ [turn(-9000, 0)])) == {:error, :plan_too_long}
+      assert put_plan(ann, encode_plan([turn(0, 0, 101)])) == {:error, :plan_bad_throw}
+      :ok = put_plan(ann, plan)
+      Enum.each(players, &set_ready/1)
+
+      slice = assert_message(bob, :slice, %{index: 1})
+      assert slice.hash == resolve_hash(state, [plan, @empty_plan])
+      assert grenade_count(slice.state) == 1
+    end
+
+    test "gives a thrower the next grenade two slices after the slice of the throw" do
+      players = start_match(create(), 2)
+      throw_plan = encode_plan([turn(0, 4500, 100), turn(0, -4500)])
+
+      # A throw in every slice. The grenade stays listed until its owner can throw again.
+      counts = for _ <- 1..6, do: grenade_count(play(players, [throw_plan, @empty_plan]).state)
+      assert counts == [1, 1, 0, 1, 1, 0]
     end
 
     test "takes neither plans nor ready marks during playback" do
@@ -888,5 +913,15 @@ defmodule FpsGame.RoomsTest do
 
   defp encode_plan(frames), do: IO.iodata_to_binary([<<length(frames)::little-16, 0>> | frames])
 
-  defp frame(forward, yaw), do: <<forward::signed-8, 0, 0, yaw::little-signed-16, 0::16>>
+  defp frame(forward, yaw), do: <<forward::signed-8, 0, 0, 0, yaw::little-signed-16, 0::16>>
+
+  # A frame that takes no tick.
+  defp turn(yaw, pitch, power \\ 0) do
+    <<0, 0, 0, power, yaw::little-signed-16, pitch::little-signed-16>>
+  end
+
+  defp grenade_count(state) do
+    <<_header::binary-size(23), count, _rest::binary>> = state
+    count
+  end
 end

@@ -22,9 +22,9 @@ just test-all    # every test suite
 3. Choose a level if you like. Anyone in the lobby can, and the room keeps it for later matches.
 4. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
-Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. Or throw a grenade instead. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
 
-Time that you leave unused is not lost. Every moment in which you neither move nor turn, and which no zone or throw takes, is banked for the next slice: for that long you run and turn one and a half times as fast. Banked time that you do not use then is gone.
+Time that you leave unused is not lost. Every moment in which you neither walk nor jump, and which no zone takes, is banked for the next slice: for that long you run one and a half times as fast, and turn faster while you do. Banked time that you do not use then is gone.
 
 | Level | What it is like |
 | --- | --- |
@@ -69,25 +69,26 @@ The page is served without encryption, so only do this on a network that you tru
 | Input | While planning |
 | --- | --- |
 | W A S D | Move |
-| Mouse | Turn (click the page first; Escape releases the mouse) |
+| Mouse | Turn, for free while you stand and at a limited rate while you move or are in the air (click the page first; Escape releases the mouse) |
 | Space | Jump |
 | F (hold) | Wait, which banks time for a burst in the next slice |
-| Left click | Place the zone on the point under the crosshair, or move it there. After G: aim the throw at that point |
-| Mouse wheel | Resize the zone; a larger one leaves less time to move. After G: move the target of the throw nearer or farther |
-| Right click | Remove the zone or the throw |
-| G | Throw a grenade instead of placing a zone; press it again to cancel the throw |
+| Left click | Place the zone on the point under the crosshair, or move it there. After G: throw at this point of the plan |
+| Mouse wheel | Resize the zone; a larger one leaves less time to move. After G: change the power of the throw, by 10% per step |
+| Right click | Remove the throw, or else the zone |
+| G | Get a throw ready, which follows your view; press it again to take the throw back |
 | E | Use the last slice's zone again, if its anchor is in view and there is time left for its size |
-| R | Rewind to the start of the slice and clear the plan, with its zone or throw |
+| R | Rewind to the start of the slice and clear the plan, with its zone and throw |
 | Enter | Ready; press it again to change the plan while there is time. In the sandbox: play the slice |
 | V | Watch the last slice again |
+| H | Show or hide the list of keys |
 | Tab (hold) | Scoreboard, in a match only |
 | ` (backquote) | Open or close the tuning panel, in the sandbox only |
 
-Time in the slice passes only while you give input or while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
+Time in the slice passes only while you walk, jump, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
 The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
 
-A grenade leaves your hand as the slice begins, from where you stand then, however far you have walked in your plan. The game shows its whole path. It goes off half a second into the next slice, and hurts everyone near it who is not behind something, you included. A throw takes more than half of the time you have to move. The next grenade comes four seconds of game time after the blast.
+A grenade flies where you look: look up for a lob, and set the power with the mouse wheel. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan. It leaves from where you are then, and costs no time. It goes off one and a half seconds of game time after the throw, so always in a later slice, and hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
 
 ## Sandbox
 

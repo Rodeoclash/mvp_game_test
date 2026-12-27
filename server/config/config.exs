@@ -116,8 +116,8 @@ config :fps_game, FpsGameWeb.Presentation,
   mouse_sensitivity_cdeg_per_px: 10.0,
   # Metres that one step of the mouse wheel adds to the radius of a zone
   zone_resize_step_m: 0.5,
-  # Metres that one step of the mouse wheel moves the target of a throw
-  grenade_distance_step_m: 0.5
+  # Percent that one step of the mouse wheel adds to the power of a throw
+  grenade_power_step: 10
 
 config :fps_game, FpsGameWeb.SandboxController,
   # The players to shoot at, in spawn order after the user's. The kinds are in

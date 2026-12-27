@@ -24,12 +24,15 @@ defmodule FpsGame.Sim do
     11 => :bad_player_index,
     12 => :plan_bad_zone,
     13 => :plan_over_budget,
-    14 => :plan_bad_target,
+    14 => :plan_bad_throw,
     15 => :bad_bot_style
   }
 
   # In the order of their numbers in the compiled module.
   @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger, :adaptive]
+
+  # Stands for the lack of a turn cap.
+  @no_cap 0xFFFF_FFFF
 
   @enforce_keys [:pid, :store, :memory]
   defstruct @enforce_keys
@@ -54,7 +57,7 @@ defmodule FpsGame.Sim do
           | :bad_player_index
           | :plan_bad_zone
           | :plan_over_budget
-          | :plan_bad_target
+          | :plan_bad_throw
           | :bad_bot_style
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
@@ -86,13 +89,18 @@ defmodule FpsGame.Sim do
   @type bot_memory :: binary()
 
   @typedoc """
-  What a plan so far makes of the time that its player has banked: the banked ticks it has not
-  spent, the largest view delta of its next frame in hundredths of a degree, and the ticks it would
-  bank for the next slice if nothing were added.
+  What a plan so far makes of the time that its player has banked, and how far its next frame may
+  turn, in hundredths of a degree.
+
+    * `left`, the banked ticks that it has not spent
+    * `turn_cap`, for a next frame that walks or jumps
+    * `standing_turn_cap`, for one that does neither, which only has a cap in the air
+    * `banks`, the ticks it would bank for the next slice if nothing were added
   """
   @type burst :: %{
           left: non_neg_integer(),
           turn_cap: non_neg_integer(),
+          standing_turn_cap: non_neg_integer() | :infinity,
           banks: non_neg_integer()
         }
 
@@ -140,12 +148,16 @@ defmodule FpsGame.Sim do
   @spec abi_version(t()) :: non_neg_integer()
   def abi_version(%__MODULE__{} = sim), do: call_returning!(sim, "sim_abi_version", [])
 
-  @doc "Ticks in one slice, and so the most frames a plan can have."
+  @doc """
+  Ticks in one slice.
+
+  A plan can have more frames than that, as those that only turn or throw take no tick.
+  """
   @spec ticks_per_slice(t()) :: pos_integer()
   def ticks_per_slice(%__MODULE__{} = sim), do: call_returning!(sim, "sim_ticks_per_slice", [])
 
   @doc """
-  Largest view delta per tick outside a burst, in hundredths of a degree.
+  Largest view delta of a frame that walks or jumps outside a burst, in hundredths of a degree.
 
   `burst/4` tells the one of a certain frame.
   """
@@ -205,8 +217,11 @@ defmodule FpsGame.Sim do
           {:ok, burst()} | {:error, error()}
   def burst(%__MODULE__{} = sim, state, player, plan) when is_binary(state) and is_integer(player) and is_binary(plan) do
     with :ok <- call_with_inputs(sim, "sim_burst", [state, player, plan]) do
-      <<left::little-32, turn_cap::little-32, banks::little-32>> = read_output(sim)
-      {:ok, %{left: left, turn_cap: turn_cap, banks: banks}}
+      <<left::little-32, turn_cap::little-32, standing_turn_cap::little-32, banks::little-32>> =
+        read_output(sim)
+
+      standing_turn_cap = if standing_turn_cap == @no_cap, do: :infinity, else: standing_turn_cap
+      {:ok, %{left: left, turn_cap: turn_cap, standing_turn_cap: standing_turn_cap, banks: banks}}
     end
   end
 
@@ -246,19 +261,17 @@ defmodule FpsGame.Sim do
   end
 
   @doc """
-  Where a grenade would be after each tick, if a player threw it at `target` as the next slice
-  begins.
+  Where the grenade that an encoded plan throws would be after each tick.
 
-  `player` is the player's index. The first place is one tick after the throw, the last is that of
-  the blast. It does not matter whether the player has a grenade.
+  `player` is the player's index. The plan can be one in progress: only what it does up to the
+  throw counts. The first place is one tick after the throw, the last is that of the blast. There
+  are none if the plan has no throw. It does not matter whether the player has a grenade.
   """
-  @spec grenade_path(t(), state :: binary(), player :: non_neg_integer(), target :: point()) ::
+  @spec grenade_path(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, [point()]} | {:error, error()}
-  def grenade_path(%__MODULE__{} = sim, state, player, target)
-      when is_binary(state) and is_integer(player) and is_tuple(target) do
-    {x, y, z} = target
-
-    with :ok <- call_with_inputs(sim, "sim_grenade_path", [state, player, x, y, z]) do
+  def grenade_path(%__MODULE__{} = sim, state, player, plan)
+      when is_binary(state) and is_integer(player) and is_binary(plan) do
+    with :ok <- call_with_inputs(sim, "sim_grenade_path", [state, player, plan]) do
       <<_count::little-32, positions::binary>> = read_output(sim)
 
       path =

@@ -17,8 +17,9 @@ defmodule FpsGameWeb.RoomControllerTest do
   @hud_testids ~w(phase slice-index ticks-used ticks-usable ticks-reserved ticks-per-slice
                   seconds-used seconds-usable seconds-reserved ghost-position timeline-segments
                   playhead zone zone-status zone-radius zone-notice hit-marker health frags
-                  bullet-count events grenade grenade-status grenade-distance live-grenades
-                  burst-left burst-banks)
+                  bullet-count events grenade grenade-status grenade-power live-grenades
+                  burst-left burst-banks health-bar help help-hint hud hud-info hud-status
+                  hud-combat hud-health hud-budget hud-loadout)
 
   test "POST /r opens a room and goes to it", %{conn: conn} do
     "/r/" <> room_id = conn |> post(~p"/r") |> redirected_to()
@@ -79,7 +80,7 @@ defmodule FpsGameWeb.RoomControllerTest do
     assert conn |> get(body["wasm_path"]) |> response(200)
 
     assert body["presentation"] |> Map.keys() |> Enum.sort() ==
-             ~w(grenade_distance_step_m mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)
+             ~w(grenade_power_step mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)
   end
 
   defp assert_create_button(html) do
