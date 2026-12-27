@@ -1,13 +1,13 @@
 //! Grenades with the fixture constants: thrown at 18 m/s from the eye, 1.6 m
-//! above the feet, under a gravity of 20 m/s², keeping 0.4 of their speed when
-//! they bounce. They go off after 90 ticks, 1.5 s, reach 6 m, and are back 240
-//! ticks later. They keep 5 cm from every surface.
+//! above the feet, under a gravity of 20 m/s². They are balls of 5 cm in radius with
+//! a restitution of 0.4 and a friction of 0.6. They go off after 90 ticks, 1.5 s,
+//! reach 6 m, and are back 240 ticks later.
 
 mod common;
 
 use common::{
-    ARENA, EAST, FORWARD, NORTH, OFFICE, Plan, TICKS, Tick, WEST, bullet, distance, forward, idle,
-    length, map, match_of, play, player, sim, sim_on, sim_with,
+    ARENA, EAST, FORWARD, NORTH, OFFICE, Plan, TICKS, Tick, bullet, distance, forward, idle,
+    length, map, match_of, play, player, sim, sim_on, sim_on_with, sim_with,
 };
 use fps_sim::state::{Grenade, Player, State};
 use fps_sim::trace::EventKind;
@@ -15,7 +15,12 @@ use fps_sim::{Sim, SimError};
 use proptest::prelude::*;
 use serde_json::Value;
 
-const GAP: f32 = 0.05;
+const RADIUS: f32 = 0.05;
+/// How far Rapier lets the ball sink into a surface.
+const SINKING: f32 = 0.01;
+/// Of a slice that is one tick long, so that everything goes through the encoded
+/// state after every tick.
+const ONE_TICK: (&str, f64) = ("action_seconds", 1.0 / 60.0);
 
 /// A grenade that lies still.
 fn lying(owner: u8, pos: [f32; 3], fuse: i32) -> Grenade {
@@ -23,21 +28,40 @@ fn lying(owner: u8, pos: [f32; 3], fuse: i32) -> Grenade {
         owner,
         pos,
         vel: [0.0; 3],
+        angvel: [0.0; 3],
         fuse,
         at_rest: true,
     }
 }
 
+/// A grenade that moves, with a second to go.
+fn moving(pos: [f32; 3], vel: [f32; 3]) -> Grenade {
+    Grenade {
+        vel,
+        at_rest: false,
+        ..lying(0, pos, 60)
+    }
+}
+
+/// The grenade before and after each of `ticks` ticks, everyone far away.
+fn follow(map: &str, constants: &[(&str, f64)], grenade: Grenade, ticks: usize) -> Vec<Grenade> {
+    let sim = sim_on_with(map, &[constants, &[ONE_TICK]].concat());
+    let mut state = match_of(&[player([19.0, 0.0, 19.0], NORTH)]);
+    state.grenades = vec![Grenade {
+        fuse: 1000,
+        ..grenade
+    }];
+    let mut states = vec![state.grenades[0]];
+    for _ in 0..ticks {
+        state = play(&sim, &state, &[idle()]).0;
+        states.push(state.grenades[0]);
+    }
+    states
+}
+
 fn path(sim: &Sim, thrower: Player, target: [f32; 3]) -> Vec<[f32; 3]> {
     let state = match_of(&[thrower]).encode();
     sim.grenade_path(&state, 0, target).unwrap()
-}
-
-/// Metres per second from tick to tick.
-fn speeds(path: &[[f32; 3]]) -> Vec<f32> {
-    path.windows(2)
-        .map(|pair| distance(pair[0], pair[1]) * 60.0)
-        .collect()
 }
 
 /// Tick, owner, victim, damage and whether it killed, of everyone hurt by a
@@ -108,8 +132,8 @@ fn the_arc_passes_through_a_target_within_reach() {
                 )
             })
             .fold(f32::MAX, f32::min);
-        // It turns back above the floor, between two positions.
-        let allowed = if target[1] == 0.0 { 0.15 } else { 0.01 };
+        // On the floor, the ball touches before its centre gets there.
+        let allowed = if target[1] == 0.0 { 0.2 } else { 0.01 };
         assert!(nearest <= allowed, "{target:?} missed by {nearest}");
     }
 }
@@ -131,63 +155,152 @@ fn a_target_out_of_reach_gets_the_45_degree_throw() {
 }
 
 #[test]
-fn bouncing_costs_speed_and_mirrors_the_direction() {
-    // Level at the west wall, 4 m away. 1.95 m high after 13 ticks at most.
-    let from = [-16.0, 0.0, 16.0];
-    let path_to = |target| path(&sim(), player(from, WEST), target);
-    let wall = path_to([-20.0, 1.6, 16.0]);
-    let hit = (0..wall.len() - 1)
-        .find(|tick| wall[tick + 1][0] > wall[*tick][0])
-        .unwrap();
-    assert!((wall[hit][0] + 20.0).abs() < 18.0 / 60.0, "{:?}", wall[hit]);
-    let across = |tick: usize| (wall[tick + 1][0] - wall[tick][0]) * 60.0;
-    // Nothing but the bounce changes the speed across.
-    assert!((across(hit + 1) + 0.4 * across(hit - 2)).abs() < 0.01);
-
-    // Straight down: 18 m/s and the fall of 1.55 m make sqrt(18^2 + 62) = 19.65,
-    // of which 7.86 are left, for a height of 7.86^2 / 40 = 1.54 m.
-    let floor = path_to([-16.0, 0.0, 16.0]);
-    let top = floor[10..].iter().map(|pos| pos[1]).fold(0.0, f32::max);
-    assert!((top - (GAP + 1.544)).abs() < 0.01, "{top}");
+fn a_drop_rebounds_to_restitution_squared_of_its_height() {
+    for restitution in [0.4, 0.8] {
+        let constants = [("grenade_restitution", restitution)];
+        let drop = moving([0.0, 2.05, 0.0], [0.0; 3]);
+        let fall = follow(ARENA, &constants, drop, 70);
+        let floor = fall.iter().position(|ball| ball.vel[1] > 0.0).unwrap();
+        // 2 m take sqrt(2 * 2 / 20) s = 27 ticks.
+        assert!((26..=29).contains(&floor), "{floor}");
+        let top = fall[floor..]
+            .iter()
+            .map(|ball| ball.pos[1])
+            .fold(0.0, f32::max);
+        let expected = 2.0 * (restitution * restitution) as f32;
+        let height = top - RADIUS;
+        assert!(
+            (height / expected - 1.0).abs() < 0.12,
+            "{height} {expected}"
+        );
+    }
 }
 
 #[test]
-fn it_comes_to_rest_on_the_floor_and_stays_there() {
-    let state = match_of(&[player([-16.0, 0.0, 16.0], NORTH)]);
-    let (end, ticks) = play(&sim(), &state, &[idle().throw([-16.0, 0.0, 8.0])]);
-    // Each bounce leaves 0.4 of the speed: 18.9, 7.6, 3.0, 1.2, 0.5.
-    let long_fuse = sim_with(&[("grenade_fuse_ticks", 200.0)]);
-    let path = path(&long_fuse, state.players[0], [-16.0, 0.0, 8.0]);
+fn it_slides_then_rolls_and_friction_stops_it() {
+    // Along the open west lane at 4 m/s, without spin.
+    let start = moving([-12.0, RADIUS, 14.0], [0.0, 0.0, -4.0]);
+    let slide = follow(ARENA, &[], start, 120);
+    let speed = |ball: &Grenade| length(ball.vel);
+    // Friction takes 0.6 * 20 m/s2 as long as the surface slips over the floor.
+    let taken = speed(&slide[2]) - speed(&slide[7]);
+    assert!((taken - 12.0 * 5.0 / 60.0).abs() < 0.15, "{taken}");
+    assert!(
+        slide
+            .windows(2)
+            .all(|pair| speed(&pair[1]) <= speed(&pair[0]) + 0.01)
+    );
+    let rest = slide.iter().position(|ball| ball.at_rest).unwrap();
+    assert!(rest < 45, "{rest}");
+    let end = slide[rest];
+    assert_eq!((end.vel, end.angvel), ([0.0; 3], [0.0; 3]));
+    assert!((end.pos[1] - RADIUS).abs() < SINKING, "{end:?}");
+    assert!((12.0..13.7).contains(&end.pos[2]), "{end:?}");
+    assert!(
+        slide[rest..]
+            .iter()
+            .all(|ball| ball.pos == end.pos && ball.at_rest)
+    );
+
+    // Without damping it ends up rolling: the point at the bottom stands still.
+    let roll = follow(ARENA, &[("grenade_roll_damping", 0.0)], start, 40)[40];
+    let slip = roll.vel[2] - roll.angvel[0] * RADIUS;
+    assert!(slip.abs() < 0.01, "{roll:?}");
+    // A ball that starts to roll keeps 5/7 of its speed.
+    assert!((speed(&roll) - 4.0 * 5.0 / 7.0).abs() < 0.1, "{roll:?}");
+}
+
+#[test]
+fn a_thrown_grenade_stops_in_the_open() {
+    // From 10 m in front of the thrower. It never stops in mid-air.
+    let sim = sim_with(&[("grenade_fuse_ticks", 200.0)]);
+    let path = path(&sim, player([-12.0, 0.0, 16.0], NORTH), [-12.0, 0.0, 6.0]);
     let rest = path[199];
-    assert!((rest[1] - GAP).abs() < 1e-3, "{rest:?}");
+    assert!((rest[1] - RADIUS).abs() < SINKING, "{rest:?}");
     let still = path.iter().position(|pos| *pos == rest).unwrap();
-    assert!(still < 120, "{still}");
+    assert!(still < 150, "{still}");
     assert!(path[still..].iter().all(|pos| *pos == rest));
-    // It slows down in steps, and never stops in mid-air.
-    assert!(speeds(&path[..still]).iter().all(|speed| *speed > 0.0));
-    assert_eq!(end.grenades[0].fuse, 30);
-    assert_eq!(ticks[59].grenades[0].pos, end.grenades[0].pos);
 }
 
 #[test]
-fn it_never_rests_on_a_steep_slope() {
-    // The west ramp rises 3 m over 8 m, which is 20.6 degrees.
-    let state = |sim: &Sim| {
-        let grenade = Grenade {
-            vel: [0.0, -1.0, 0.0],
-            at_rest: false,
-            ..lying(0, [-16.0, 2.0, -8.0], 3000)
-        };
-        let mut state = match_of(&[player([16.0, 0.0, 16.0], NORTH)]);
-        state.grenades = vec![grenade];
-        play(sim, &state, &[idle()]).0.grenades[0]
-    };
-    let walkable = state(&sim());
-    assert!(walkable.at_rest);
-    // The surface is 1.5 m high in the middle of the ramp.
-    assert!((walkable.pos[1] - 1.55).abs() < 0.1, "{walkable:?}");
-    let steep = state(&sim_with(&[("max_slope_deg", 15.0)]));
-    assert!(!steep.at_rest && steep.pos[2] > walkable.pos[2]);
+fn a_wall_takes_more_of_the_speed_into_it_than_of_that_along_it() {
+    // At 45 degrees into the west wall, high up.
+    let start = moving([-19.0, 5.0, 10.0], [-10.0, 0.0, -10.0]);
+    let bounce = follow(ARENA, &[], start, 15)[15];
+    // Restitution leaves 0.4 of the speed into the wall. Friction would take 0.6 *
+    // 1.4 of it from the speed along the wall, but stops once the ball rolls on it
+    // with 5/7 of its speed.
+    assert!((bounce.vel[0] - 4.0).abs() < 0.2, "{bounce:?}");
+    assert!((bounce.vel[2] + 10.0 * 5.0 / 7.0).abs() < 0.3, "{bounce:?}");
+    let spin = follow(ARENA, &[("grenade_roll_damping", 0.0)], start, 15)[15].angvel;
+    assert!(length(spin) > 100.0, "{spin:?}");
+
+    let smooth = follow(ARENA, &[("grenade_friction", 0.0)], start, 15)[15];
+    assert!((smooth.vel[2] + 10.0).abs() < 1e-3, "{smooth:?}");
+    assert_eq!(smooth.angvel, [0.0; 3]);
+}
+
+#[test]
+fn it_rests_on_walkable_slopes_only() {
+    // The west ramp rises 3 m over 8 m, which is 20.6 degrees, and is 1.5 m high in
+    // its middle. The ball comes down on it slowly.
+    let start = moving([-16.0, 1.56, -8.0], [0.0; 3]);
+    let walkable = follow(ARENA, &[], start, 60)[60];
+    assert!(walkable.at_rest, "{walkable:?}");
+    assert!((walkable.pos[2] + 8.0).abs() < 0.1, "{walkable:?}");
+    let steep = follow(ARENA, &[("max_slope_deg", 15.0)], start, 60)[60];
+    assert!(!steep.at_rest && steep.pos[2] > -7.7, "{steep:?}");
+}
+
+/// Throws that bounce off walls and furniture, or roll far.
+fn eventful_throws() -> Vec<(&'static str, Player, [f32; 3])> {
+    let mut throws = vec![
+        (ARENA, player([-12.0, 0.0, 16.0], NORTH), [-12.0, 0.0, 6.0]),
+        (ARENA, player([-12.0, 0.0, 4.0], NORTH), [-8.0, 2.0, 4.5]),
+        (ARENA, player([-16.0, 0.0, 2.0], NORTH), [-15.5, 1.0, -7.0]),
+        (OFFICE, player([-9.0, 0.0, 0.0], NORTH), [-7.0, 1.0, 0.3]),
+        (
+            OFFICE,
+            player([-16.0, 0.0, 13.0], NORTH),
+            [-20.0, 0.0, 16.0],
+        ),
+        (OFFICE, player([5.0, 0.0, 9.5], NORTH), [6.0, 0.5, 7.0]),
+    ];
+    for step in 0..12 {
+        let angle = step as f32 * std::f32::consts::TAU / 12.0;
+        let target = [angle.sin() * 6.0 - 4.0, 0.0, angle.cos() * 6.0 + 3.0];
+        throws.push((OFFICE, player([-4.0, 0.0, 3.0], NORTH), target));
+        throws.push((ARENA, player([-4.0, 0.0, 3.0], NORTH), target));
+    }
+    throws
+}
+
+#[test]
+fn a_tick_depends_on_nothing_but_the_encoded_state() {
+    for (map, thrower, target) in eventful_throws() {
+        let throw = [idle().throw(target)];
+        let start = match_of(&[thrower]);
+        let path = sim_on(map)
+            .grenade_path(&start.encode(), 0, target)
+            .unwrap();
+        // All ticks in slices of 60, and with the state encoded and decoded after
+        // each one.
+        for (constants, slices) in [(&[][..], 2), (&[ONE_TICK][..], 90)] {
+            let sim = sim_on_with(map, constants);
+            let mut state = start.clone();
+            let mut positions = Vec::new();
+            let mut ends = Vec::new();
+            for slice in 0..slices {
+                let plan = if slice == 0 { &throw } else { &[idle()] };
+                let (next, ticks) = play(&sim, &state, plan);
+                positions.extend(ticks.iter().flat_map(|tick| &tick.grenades).map(|g| g.pos));
+                ends.extend(blasts(&ticks).iter().map(|(_, _, point)| *point));
+                state = next;
+            }
+            assert_eq!(positions, path[..89], "{map} {target:?} {constants:?}");
+            assert_eq!(ends, path[89..], "{map} {target:?} {constants:?}");
+        }
+    }
 }
 
 #[test]
@@ -255,21 +368,22 @@ proptest! {
         yaw in 0f32..std::f32::consts::TAU,
         slope in -3f32..3.0,
         speed in prop_oneof![Just(18.0), Just(200.0)],
-        bounce in prop_oneof![Just(0.4), Just(1.0)],
+        restitution in prop_oneof![Just(0.4), Just(1.0)],
     ) {
         let map_name = if is_office { OFFICE } else { ARENA };
-        let sim = common::sim_on_with(
+        let sim = sim_on_with(
             map_name,
-            &[("grenade_speed", speed), ("grenade_bounce", bounce)],
+            &[("grenade_speed", speed), ("grenade_restitution", restitution)],
         );
         let state = sim.initial_state(8, 0).unwrap();
         let [x, y, z] = State::decode(&state).unwrap().players[spawn as usize].pos;
         let target = [x + yaw.sin(), y + 1.6 + slope, z + yaw.cos()];
         let level: Value = serde_json::from_slice(map(map_name)).unwrap();
         for pos in sim.grenade_path(&state, spawn, target).unwrap() {
+            prop_assert!(pos.iter().all(|value| value.is_finite()));
             for cuboid in level["boxes"].as_array().unwrap() {
                 let distance = distance_to_box(pos, cuboid);
-                prop_assert!(distance > GAP - 1e-3, "{:?} {:?} {}", pos, cuboid, distance);
+                prop_assert!(distance > RADIUS - SINKING, "{:?} {:?} {}", pos, cuboid, distance);
             }
             for ramp in level["ramps"].as_array().unwrap() {
                 // Both rise by 3 m over 8 m towards negative z.
@@ -288,14 +402,37 @@ proptest! {
 }
 
 #[test]
+fn it_never_gets_through_a_partition() {
+    // 0.3 m thick at x = -7, 1.4 m high, from z = -2 to z = 2. The ball flies 0.3 m
+    // per tick.
+    for step in 0..60 {
+        let from = -7.0 - 0.5 - step as f32 * 0.01;
+        for slant in [-1.0f32, -0.4, 0.0, 0.2, 0.9] {
+            for (height, rise) in [(0.3, 0.1f32), (0.8, 0.0), (1.2, -0.2), (0.1, 0.0)] {
+                let length = (1.0 + slant * slant + rise * rise).sqrt();
+                let vel = [1.0, rise, slant].map(|value| value / length * 18.0);
+                let start = moving([from, height, 0.0], vel);
+                for ball in follow(OFFICE, &[], start, 12) {
+                    assert!(ball.pos[0] < -7.15 - RADIUS + SINKING, "{start:?} {ball:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_corner_holds_it() {
-    // Into the south-west corner of the arena, on the floor, at ten times the
-    // usual speed.
-    let sim = sim_with(&[("grenade_speed", 180.0)]);
-    let path = path(&sim, player([-19.0, 0.0, 19.0], NORTH), [-20.0, 0.0, 20.0]);
-    for pos in &path {
-        assert!(pos[0] >= -20.0 + GAP - 1e-3 && pos[2] <= 20.0 - GAP + 1e-3);
-        assert!(pos[1] >= GAP - 1e-3, "{pos:?}");
+    // Into the south-west corner of the arena, on the floor.
+    for speed in [18.0, 180.0] {
+        let sim = sim_with(&[("grenade_speed", speed)]);
+        for aside in [-0.5, 0.0, 0.3] {
+            let thrower = player([-19.0, 0.0, 19.0], NORTH);
+            for pos in path(&sim, thrower, [-20.0, 0.0, 20.0 + aside]) {
+                let least = RADIUS - SINKING;
+                assert!(pos[0] > -20.0 + least && pos[2] < 20.0 - least, "{pos:?}");
+                assert!(pos[1] > least, "{pos:?}");
+            }
+        }
     }
 }
 

@@ -11,7 +11,7 @@ const JUMP_FLAG = 1;
 const STATE_HEADER_BYTES = 24;
 const STATE_PLAYER_BYTES = 35;
 const STATE_BULLET_BYTES = 29;
-const STATE_GRENADE_BYTES = 30;
+const STATE_GRENADE_BYTES = 42;
 
 const TRACE_HEADER_BYTES = 3;
 const TRACE_PLAYER_BYTES = 25;
@@ -218,8 +218,8 @@ export function decodeState(state: Uint8Array): State {
       return {
         owner: view.getUint8(offset),
         pos: readVec3(view, offset + 1),
-        // The velocity sits in between.
-        fuse: view.getInt32(offset + 25, true),
+        // The velocity and the spin sit in between.
+        fuse: view.getInt32(offset + 37, true),
       };
     }),
   };

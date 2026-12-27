@@ -70,8 +70,15 @@ config :fps_game, FpsGame.Sim,
     player_health: 100,
     # Metres per second at which a grenade leaves the hand
     grenade_speed: 18.0,
-    # Share of its speed that a grenade keeps when it bounces
-    grenade_bounce: 0.4,
+    # Radius of the ball that a grenade is, in metres
+    grenade_body_radius: 0.05,
+    # Share of its speed into a surface with which a grenade bounces off it
+    grenade_restitution: 0.4,
+    # Friction between a grenade and the level
+    grenade_friction: 0.6,
+    # How fast a grenade loses its spin, per second, which stops it from rolling on
+    # forever
+    grenade_roll_damping: 20.0,
     # A blast does nothing beyond this many metres
     grenade_radius: 6.0,
     # Damage at the grenade itself, falling evenly to none at the radius

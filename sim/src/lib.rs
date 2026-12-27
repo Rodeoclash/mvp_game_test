@@ -16,6 +16,7 @@ mod level;
 pub mod map;
 mod movement;
 mod nav;
+mod physics;
 pub mod plan;
 pub mod resolve;
 pub mod rng;

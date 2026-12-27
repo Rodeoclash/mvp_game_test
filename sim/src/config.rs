@@ -14,6 +14,9 @@ const TICK_RATES: RangeInclusive<u32> = 1..=240;
 /// plus gap is the configured size.
 pub const SKIN: f32 = 0.02;
 
+/// Rapier works to 5 mm, so anything smaller could slip into the level.
+const MIN_BODY_RADIUS: f32 = 0.01;
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -53,8 +56,15 @@ pub struct Config {
     pub player_health: u32,
     /// At which a grenade leaves the thrower's eye.
     pub grenade_speed: f32,
-    /// Share of its speed that a grenade keeps when it bounces.
-    pub grenade_bounce: f32,
+    /// Of the ball that a grenade is.
+    pub grenade_body_radius: f32,
+    /// Share of its speed into a surface with which a grenade leaves it again.
+    pub grenade_restitution: f32,
+    /// Coulomb friction between a grenade and the level.
+    pub grenade_friction: f32,
+    /// How fast a grenade loses its spin, per second. Friction then slows a rolling
+    /// grenade down, which nothing else does.
+    pub grenade_roll_damping: f32,
     /// A blast does nothing at this distance from the grenade and beyond.
     pub grenade_radius: f32,
     /// At the grenade itself, falling evenly to none at the radius.
@@ -98,6 +108,7 @@ impl Config {
             config.bullet_speed,
             config.grenade_speed,
             config.grenade_radius,
+            config.grenade_body_radius,
         ];
         let not_negative = [
             config.zone_max_reserve_fraction,
@@ -106,7 +117,9 @@ impl Config {
             config.spread_self_speed_deg,
             config.spread_off_centre_deg,
             config.spread_zone_radius_deg,
-            config.grenade_bounce,
+            config.grenade_restitution,
+            config.grenade_friction,
+            config.grenade_roll_damping,
             config.grenade_reserve_fraction,
         ];
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
@@ -125,7 +138,9 @@ impl Config {
             || config.fire_interval_ticks == 0
             || config.bullet_damage == 0
             || config.player_health == 0
-            || config.grenade_bounce > 1.0
+            || config.grenade_restitution > 1.0
+            || config.grenade_body_radius < MIN_BODY_RADIUS
+            || config.grenade_body_radius > config.player_radius
             || config.grenade_damage == 0
             || config.grenade_fuse_ticks == 0
             || config.grenade_reserve_fraction > 1.0
@@ -253,6 +268,7 @@ mod tests {
             "bullet_speed",
             "grenade_speed",
             "grenade_radius",
+            "grenade_body_radius",
         ] {
             // 1e39 overflows f32 to infinity.
             for value in [0.0, -1.0, 1e39] {
@@ -274,7 +290,9 @@ mod tests {
             "spread_self_speed_deg",
             "spread_off_centre_deg",
             "spread_zone_radius_deg",
-            "grenade_bounce",
+            "grenade_restitution",
+            "grenade_friction",
+            "grenade_roll_damping",
             "grenade_reserve_fraction",
         ] {
             assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
@@ -327,7 +345,8 @@ mod tests {
             ("fov_deg", 179.0, 180.0),
             ("zone_min_radius", 3.9, 4.0),
             ("zone_max_reserve_fraction", 1.0, 1.01),
-            ("grenade_bounce", 1.0, 1.01),
+            ("grenade_restitution", 1.0, 1.01),
+            ("grenade_body_radius", 0.4, 0.41),
             ("grenade_reserve_fraction", 1.0, 1.01),
             ("spread_base_deg", 180.0, 181.0),
         ] {
@@ -393,7 +412,7 @@ mod tests {
             parse_with("player_radius", json!(SKIN)),
             Err(SimError::BadConfig)
         );
-        assert!(parse_with("player_radius", json!(0.03)).is_ok());
+        assert!(parse_with("player_radius", json!(0.05)).is_ok());
     }
 
     #[test]

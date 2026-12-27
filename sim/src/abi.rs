@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 5;
+const ABI_VERSION: u32 = 6;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };

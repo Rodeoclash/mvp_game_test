@@ -53,7 +53,7 @@ Architectural rules that must hold:
 ```
 docker/                 Development images: sim.dev.Dockerfile, server.dev.Dockerfile
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
-  src/                  ABI, formats, movement, zones, combat, grenades, bots, slice resolve
+  src/                  ABI, formats, movement, zones, combat, grenades and their physics, bots, slice resolve
   tests/                Movement, combat, grenade, bot, preview, property, golden demo, and WASM import tests
 server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
@@ -167,8 +167,9 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - No `HashMap` or `HashSet` in simulation paths; use ordered containers or sorted indices.
 - Fixed timestep only. Never scale by a variable delta.
 - Every transcendental function goes through `libm` (`libm::sinf`, `libm::cosf`, `libm::sqrtf`), never `f32::sin` and the like.
-- Use Rapier for collision, character movement, and ray casts. Keep `enhanced-determinism` on, and never enable `parallel`, `simd8`, or `profiler`.
+- Use Rapier for collision, character movement, ray casts, and the rigid bodies of grenades. Keep `enhanced-determinism` on, and never enable `parallel`, `simd8`, or `profiler`.
 - Rapier's character controller moves the players, but its capsule shape casts go through `sim/src/cast.rs`. Parry's own `f32` cast misses the 40 m floor at the 0.02 m gap the controller keeps. Do not switch back to the default query dispatcher.
+- `sim/src/physics.rs` steps a grenade in a new Rapier world every tick. Never keep one from tick to tick: Rapier remembers contacts, impulses, and sleep, which the encoded state does not hold, so grenades would move differently after a slice boundary and `sim_grenade_path` would be wrong.
 - The collision capsule is the configured player size shrunk on every side by the 0.02 m skin (`SKIN` in `sim/src/config.rs`), so that resting positions match the configured dimensions.
 - Players block each other in `sim/src/blocking.rs`. Other players are obstacles of the full configured size, like the level.
 - `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
@@ -209,7 +210,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | `server/lib/fps_game_web/channels/room_channel.ex` | Channel protocol of a room |
 | `sim/src/lib.rs` | Rust API of the simulation core |
 | `sim/src/abi.rs` | WASM entry points of the simulation core |
-| `sim/src/grenade.rs` | Flight, bounces, and blast of grenades |
+| `sim/src/grenade.rs`, `sim/src/physics.rs` | Throw and blast of grenades, and how they fly, bounce, and roll |
 | `sim/src/bot.rs`, `sim/src/nav.rs` | Plans of the bots, and how they find their way |
 | `server/assets/js/src/app.ts` | Client entry point |
 | `server/assets/js/src/sim.ts` | Browser wrapper around the WASM module |

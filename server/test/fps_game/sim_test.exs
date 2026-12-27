@@ -12,7 +12,7 @@ defmodule FpsGame.SimTest do
   @state_header_bytes 24
   @player_bytes 35
   @bullet_bytes 29
-  @grenade_bytes 30
+  @grenade_bytes 42
   @trace_player_bytes 25
 
   # From the throw to the blast, with the configured fuse.
@@ -53,7 +53,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 5
+      assert Sim.abi_version(sim) == 6
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
       assert Sim.grenade_reserved_ticks(sim) == 36
@@ -98,7 +98,7 @@ defmodule FpsGame.SimTest do
       seed = 0xFEDC_BA98_7654_3210
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
-      assert <<3::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert <<4::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
@@ -230,7 +230,7 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan([frame(forward: 1)]), plan([])])
-      assert <<3::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
+      assert <<4::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
       assert byte_size(resolved.state) == @state_header_bytes + 2 * @player_bytes
 
       # Each tick ends with the counts of bullets, grenades and events.

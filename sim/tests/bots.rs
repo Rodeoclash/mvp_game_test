@@ -23,6 +23,7 @@ fn grenade(owner: u8, pos: [f32; 3]) -> Grenade {
         owner,
         pos,
         vel: [0.0; 3],
+        angvel: [0.0; 3],
         fuse: 30,
         at_rest: true,
     }
@@ -75,7 +76,10 @@ fn plans_are_valid_whatever_the_constants() {
         &[("turn_rate_deg_per_s", 1e9)],
         &[("zone_min_radius", 3.0), ("zone_max_radius", 3.5)],
         &[("zone_max_radius", 0.7)],
-        &[("grenade_reserve_fraction", 1.0), ("grenade_bounce", 0.0)],
+        &[
+            ("grenade_reserve_fraction", 1.0),
+            ("grenade_restitution", 0.0),
+        ],
         &[("arena_scale", 20.0)],
         &[("arena_scale", 0.05)],
         &[("action_seconds", 0.02)],

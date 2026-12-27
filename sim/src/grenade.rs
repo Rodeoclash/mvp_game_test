@@ -1,4 +1,5 @@
-//! Grenades: the throw, the flight, and the blast.
+//! Grenades: the throw, the flight, and the blast. How they bounce and roll is in
+//! [`crate::physics`].
 
 use std::f32::consts::PI;
 use std::iter;
@@ -8,20 +9,14 @@ use rapier3d::prelude::Vector;
 use crate::combat::body_center;
 use crate::config::Config;
 use crate::level::Level;
+use crate::physics::{self, Ball};
 use crate::state::{Grenade, Player, State};
 use crate::trace::{Event, EventKind};
 use crate::zone::eye;
 
-/// Metres that a grenade keeps between itself and the level. It flies like a
-/// point, but bounces and rests this far from the surface, so that rounding never
-/// puts it inside.
-const GAP: f32 = 0.05;
-/// A grenade that a bounce leaves slower than this comes to rest, in metres per
-/// second.
-const REST_SPEED: f32 = 1.0;
-/// A grenade that still bounces after this many bounces in one tick, wedged into
-/// a corner, waits there for the next tick.
-const MAX_BOUNCES: usize = 8;
+/// A grenade that touches a walkable surface comes to rest when it is slower than
+/// this, in metres per second, and its own surface turns slower than this, too.
+const REST_SPEED: f32 = 0.3;
 /// Metres above the grenade from which its blast spreads, so that nothing low
 /// and flat next to it is a shelter.
 const BLAST_RISE: f32 = 0.3;
@@ -63,10 +58,14 @@ fn launch_velocity(from: Vector, target: Vector, config: &Config) -> Vector {
 /// The grenade that `thrower` throws at `target`, as it leaves the hand.
 fn thrown(owner: u8, thrower: &Player, target: [f32; 3], config: &Config) -> Grenade {
     let eye = eye(thrower, config);
+    // Rapier applies all of a tick's gravity before it moves a body. Half a tick of it
+    // on top puts every position on the parabola.
+    let lead = Vector::Y * (config.gravity * config.dt / 2.0);
     Grenade {
         owner,
         pos: eye.into(),
-        vel: launch_velocity(eye, target.into(), config).into(),
+        vel: (launch_velocity(eye, target.into(), config) + lead).into(),
+        angvel: [0.0; 3],
         fuse: config.grenade_fuse_ticks.into(),
         at_rest: false,
     }
@@ -81,36 +80,29 @@ pub fn throw(thrower: usize, target: [f32; 3], state: &mut State, config: &Confi
     }
 }
 
-/// Moves a grenade by one tick. Between bounces it follows its parabola exactly
-/// from tick to tick, and the straight line in between.
+/// Moves a grenade by one tick, unless it is at rest.
 fn fly(grenade: &mut Grenade, config: &Config, level: &Level) {
     if grenade.at_rest {
         return;
     }
-    let (mut pos, mut vel) = (Vector::from(grenade.pos), Vector::from(grenade.vel));
-    let fall = Vector::new(0.0, -config.gravity, 0.0);
-    let mut left = config.dt;
-    for _ in 0..MAX_BOUNCES {
-        let mean = vel + fall * (left / 2.0);
-        let Some((time, normal)) = level.cast_ball(pos, mean, GAP, left) else {
-            pos += mean * left;
-            vel += fall * left;
-            break;
-        };
-        pos += mean * time;
-        vel += fall * time;
-        left -= time;
-        // Mirrored, unless it already leaves the surface at the end of its fall.
-        vel = (vel - normal * (2.0 * vel.dot(normal).min(0.0))) * config.grenade_bounce;
-        let walkable = normal.y >= libm::cosf(config.max_slope_deg * (PI / 180.0));
-        if walkable && vel.length() < REST_SPEED {
-            vel = Vector::ZERO;
-            grenade.at_rest = true;
-            break;
-        }
+    let mut ball = Ball {
+        pos: grenade.pos.into(),
+        vel: grenade.vel.into(),
+        angvel: grenade.angvel.into(),
+    };
+    let normal = physics::step(&mut ball, config, level);
+    let walkable = libm::cosf(config.max_slope_deg * (PI / 180.0));
+    if normal.is_some_and(|normal| normal.y >= walkable)
+        && ball.vel.length() < REST_SPEED
+        && ball.angvel.length() * config.grenade_body_radius < REST_SPEED
+    {
+        ball.vel = Vector::ZERO;
+        ball.angvel = Vector::ZERO;
+        grenade.at_rest = true;
     }
-    grenade.pos = pos.into();
-    grenade.vel = vel.into();
+    grenade.pos = ball.pos.into();
+    grenade.vel = ball.vel.into();
+    grenade.angvel = ball.angvel.into();
 }
 
 /// Where a live grenade is after each tick that is left until its blast.
