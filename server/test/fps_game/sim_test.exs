@@ -9,10 +9,14 @@ defmodule FpsGame.SimTest do
   @ticks_per_slice 60
   @max_i16 32_767
 
-  @state_header_bytes 23
+  @state_header_bytes 24
   @player_bytes 35
   @bullet_bytes 29
+  @grenade_bytes 30
   @trace_player_bytes 25
+
+  # From the throw to the blast, with the configured fuse.
+  @fuse_ticks 90
 
   describe "the compiled module" do
     test "imports nothing and exports the ABI" do
@@ -31,6 +35,9 @@ defmodule FpsGame.SimTest do
                "sim_ticks_per_slice" => {:fn, [], [:i32]},
                "sim_turn_cap" => {:fn, [], [:i32]},
                "sim_zone_reserved_ticks" => {:fn, [:f32], [:i32]},
+               "sim_grenade_reserved_ticks" => {:fn, [], [:i32]},
+               "sim_grenade_path" => {:fn, [:i32, :i32, :i32, :f32, :f32, :f32], [:i32]},
+               "sim_bot_plan" => {:fn, [:i32, :i32, :i32, :i32], [:i32]},
                "sim_initial_state" => {:fn, [:i32, :i64], [:i32]},
                "sim_aim" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_validate_plan" => {:fn, [:i32, :i32], [:i32]},
@@ -46,9 +53,10 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 4
+      assert Sim.abi_version(sim) == 5
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
+      assert Sim.grenade_reserved_ticks(sim) == 36
     end
 
     test "compiles the module only once" do
@@ -90,7 +98,7 @@ defmodule FpsGame.SimTest do
       seed = 0xFEDC_BA98_7654_3210
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
-      assert <<2::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert <<3::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
@@ -149,6 +157,7 @@ defmodule FpsGame.SimTest do
       assert Sim.validate_plan(sim, plan([frame(forward: 1, strafe: -1, jump: 1)])) == :ok
       assert Sim.validate_plan(sim, plan([frame(yaw: -360, pitch: 480)])) == :ok
       assert Sim.validate_plan(sim, plan(List.duplicate(frame([]), 12), zone(4.0))) == :ok
+      assert Sim.validate_plan(sim, plan(List.duplicate(frame([]), 24), throw_at({0.0, 0.0, 0.0}))) == :ok
     end
 
     test "rejects a length that disagrees with the frame count", %{sim: sim} do
@@ -169,6 +178,16 @@ defmodule FpsGame.SimTest do
     test "rejects frames in the time that the zone reserves", %{sim: sim} do
       plan = plan(List.duplicate(frame([]), 13), zone(4.0))
       assert Sim.validate_plan(sim, plan) == {:error, :plan_over_budget}
+    end
+
+    test "rejects frames in the time that a throw reserves", %{sim: sim} do
+      plan = plan(List.duplicate(frame([]), 25), throw_at({0.0, 0.0, 0.0}))
+      assert Sim.validate_plan(sim, plan) == {:error, :plan_over_budget}
+    end
+
+    test "rejects a throw at no real point", %{sim: sim} do
+      infinity = <<0x7F80_0000::little-32>>
+      assert Sim.validate_plan(sim, plan([], <<2, 0::64, infinity::binary>>)) == {:error, :plan_bad_target}
     end
 
     test "rejects a move outside the unit range", %{sim: sim} do
@@ -211,12 +230,12 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan([frame(forward: 1)]), plan([])])
-      assert <<2::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
+      assert <<3::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
       assert byte_size(resolved.state) == @state_header_bytes + 2 * @player_bytes
 
-      # Each tick ends with the counts of bullets and events.
+      # Each tick ends with the counts of bullets, grenades and events.
       assert <<2, @ticks_per_slice::little-16, records::binary>> = resolved.trace
-      assert byte_size(records) == (2 * @trace_player_bytes + 8) * @ticks_per_slice
+      assert byte_size(records) == (2 * @trace_player_bytes + 9) * @ticks_per_slice
 
       assert resolved.hash == fnv1a_hex(resolved.state)
     end
@@ -239,10 +258,10 @@ defmodule FpsGame.SimTest do
 
     test "agrees with the native build on every golden slice" do
       %{"scenarios" => scenarios} = JSON.decode!(read_priv!("sim_fixtures/golden.json"))
-      {:ok, sim} = Sim.open(read_priv!("sim_fixtures/config.json"), arena())
-      assert scenarios != []
+      assert scenarios |> Enum.map(& &1["map"]) |> Enum.uniq() |> Enum.sort() == ~w(arena01 office01)
 
       for scenario <- scenarios do
+        {:ok, sim} = Sim.open(read_priv!("sim_fixtures/config.json"), map(scenario["map"]))
         seed = String.to_integer(scenario["seed"], 16)
         {:ok, state} = Sim.initial_state(sim, scenario["player_count"], seed)
 
@@ -306,9 +325,83 @@ defmodule FpsGame.SimTest do
         assert Enum.all?(plans, &(Sim.validate_plan(sim, &1) == :ok))
         assert {:ok, resolved} = Sim.resolve(sim, state, plans)
 
-        <<_header::binary-size(19), bullet_count::little-32, _rest::binary>> = resolved.state
-        assert byte_size(resolved.state) == byte_size(state) + bullet_count * @bullet_bytes
+        <<_header::binary-size(19), bullet_count::little-32, grenade_count, _rest::binary>> =
+          resolved.state
+
+        assert byte_size(resolved.state) ==
+                 byte_size(state) + bullet_count * @bullet_bytes + grenade_count * @grenade_bytes
       end
+    end
+  end
+
+  describe "grenade_path/4" do
+    setup :open_sim
+
+    test "is the path that a thrown grenade takes", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 1, 0)
+      target = {-16.0, 0.0, 6.0}
+
+      assert {:ok, path} = Sim.grenade_path(sim, state, 0, target)
+      assert length(path) == @fuse_ticks
+
+      {:ok, first} = Sim.resolve(sim, state, [plan([], throw_at(target))])
+      {:ok, second} = Sim.resolve(sim, first.state, [plan([])])
+
+      {flying, [last]} = Enum.split(path, -1)
+
+      expected =
+        for {place, tick} <- Enum.with_index(flying, 1), do: {:grenade, place, @fuse_ticks - tick}
+
+      {thrown, rest} =
+        Enum.split(grenade_trace(first.trace) ++ grenade_trace(second.trace), @fuse_ticks)
+
+      assert thrown == expected ++ [{:blast, last}]
+      assert Enum.uniq(rest) == [nil]
+    end
+
+    test "rejects bad input", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 1, 0)
+      assert Sim.grenade_path(sim, state, 1, {0.0, 0.0, 0.0}) == {:error, :bad_player_index}
+      assert Sim.grenade_path(sim, <<>>, 0, {0.0, 0.0, 0.0}) == {:error, :bad_state}
+    end
+  end
+
+  describe "bot_plan/4" do
+    setup :open_sim
+
+    # The scenario was recorded with one bot of each style, in the order of `bot_styles/0`.
+    test "gives the plans of the golden bots" do
+      %{"scenarios" => scenarios} = JSON.decode!(read_priv!("sim_fixtures/golden.json"))
+      %{"slices" => slices} = scenario = Enum.find(scenarios, &(&1["name"] == "bots"))
+      {:ok, sim} = Sim.open(read_priv!("sim_fixtures/config.json"), map(scenario["map"]))
+      {:ok, state} = Sim.initial_state(sim, scenario["player_count"], String.to_integer(scenario["seed"], 16))
+
+      Enum.reduce(slices, state, fn slice, state ->
+        plans =
+          for {style, player} <- Enum.with_index(Sim.bot_styles()) do
+            assert {:ok, plan} = Sim.bot_plan(sim, state, player, style)
+            plan
+          end
+
+        assert Enum.map(plans, &Base.encode16(&1, case: :lower)) == slice["plans"]
+        {:ok, resolved} = Sim.resolve(sim, state, plans)
+        resolved.state
+      end)
+    end
+
+    test "is valid on a map with ramps", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 5, 0)
+
+      for {style, player} <- Enum.with_index(Sim.bot_styles()) do
+        assert {:ok, plan} = Sim.bot_plan(sim, state, player, style)
+        assert Sim.validate_plan(sim, plan) == :ok
+      end
+    end
+
+    test "rejects bad input", %{sim: sim} do
+      {:ok, state} = Sim.initial_state(sim, 1, 0)
+      assert Sim.bot_plan(sim, state, 1, :camper) == {:error, :bad_player_index}
+      assert Sim.bot_plan(sim, <<>>, 0, :camper) == {:error, :bad_state}
     end
   end
 
@@ -349,7 +442,7 @@ defmodule FpsGame.SimTest do
 
       assert moved != player
 
-      assert <<1, 1::little-16, _record::binary-size(@trace_player_bytes), 0::64>> =
+      assert <<1, 1::little-16, _record::binary-size(@trace_player_bytes), 0::72>> =
                preview.trace
     end
 
@@ -399,19 +492,58 @@ defmodule FpsGame.SimTest do
     %{sim: sim}
   end
 
-  defp arena, do: read_priv!("static/maps/arena01.json")
+  defp arena, do: map("arena01")
+
+  defp map(name), do: read_priv!("static/maps/#{name}.json")
 
   defp read_priv!(path) do
     :fps_game |> Application.app_dir(Path.join("priv", path)) |> File.read!()
   end
 
-  defp plan(frames, zone \\ <<0>>) do
-    IO.iodata_to_binary([<<length(frames)::little-16>>, zone | frames])
+  defp plan(frames, action \\ <<0>>) do
+    IO.iodata_to_binary([<<length(frames)::little-16>>, action | frames])
+  end
+
+  defp throw_at(target) do
+    {x, y, z} = target
+    <<2, x::little-float-32, y::little-float-32, z::little-float-32>>
   end
 
   # A zone around the place 14 m in front of spawn 0 where player 2 starts.
   defp zone(radius) do
     <<1, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, radius::little-float-32>>
+  end
+
+  # What happens to the only grenade of a slice in each tick: where it is and its ticks left, where
+  # it goes off, or nil. Expects one player and no other events.
+  defp grenade_trace(trace) do
+    <<1, @ticks_per_slice::little-16, records::binary>> = trace
+    grenade_ticks(records)
+  end
+
+  defp grenade_ticks(<<>>), do: []
+
+  defp grenade_ticks(records) do
+    <<_player::binary-size(@trace_player_bytes), 0::little-32, records::binary>> = records
+
+    {grenade, records} =
+      case records do
+        <<1, 0, place::binary-size(12), fuse::little-signed-32, 0::little-32, rest::binary>> ->
+          {{:grenade, point(place), fuse}, rest}
+
+        <<0, 1::little-32, 4, 0, place::binary-size(12), rest::binary>> ->
+          {{:blast, point(place)}, rest}
+
+        <<0, 0::little-32, rest::binary>> ->
+          {nil, rest}
+      end
+
+    [grenade | grenade_ticks(records)]
+  end
+
+  defp point(bytes) do
+    <<x::little-float-32, y::little-float-32, z::little-float-32>> = bytes
+    {x, y, z}
   end
 
   # Adds the idle frames that resolving plays after a short plan.
@@ -439,9 +571,17 @@ defmodule FpsGame.SimTest do
   end
 
   defp valid_plan do
-    gen all frames <- list_of(valid_frame(), max_length: @ticks_per_slice) do
-      plan(frames)
-    end
+    one_of([
+      gen all frames <- list_of(valid_frame(), max_length: @ticks_per_slice) do
+        plan(frames)
+      end,
+      gen all frames <- list_of(valid_frame(), max_length: 24),
+              x <- float(min: -20.0, max: 20.0),
+              y <- float(min: 0.0, max: 5.0),
+              z <- float(min: -20.0, max: 20.0) do
+        plan(frames, throw_at({x, y, z}))
+      end
+    ])
   end
 
   defp valid_frame do

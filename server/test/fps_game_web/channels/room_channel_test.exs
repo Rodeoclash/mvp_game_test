@@ -70,6 +70,7 @@ defmodule FpsGameWeb.RoomChannelTest do
       for {client, slot} <- Enum.with_index(clients) do
         started = assert_event(client, "started", %{slot: ^slot})
         assert Base.decode64!(started.config_b64) == Sim.config_json()
+        assert started.map == "office01"
       end
 
       %{state_b64: before} = assert_event(ann, "slice", %{index: 0, trace_b64: nil, hash: nil})
@@ -148,6 +149,44 @@ defmodule FpsGameWeb.RoomChannelTest do
       assert_event(bob, "slice", %{index: 1, planning_ms: 0})
       result = assert_event(bob, "finished", %{winners: [0, 1]})
       assert_event(bob, "lobby", %{last_result: ^result})
+    end
+  end
+
+  describe "bots" do
+    test "are added and removed in the lobby" do
+      ann = join_room!(create_room(max_players: 2), "Ann")
+
+      assert_ok(push(ann, "add_bot", %{style: "peeker"}))
+      %{players: players} = assert_event(ann, "lobby", %{players: [_ann, _bot]})
+
+      assert players == [
+               %{name: "Ann", bot: nil, ready: false, connected: true, you: true},
+               %{name: "Bot Peeker", bot: :peeker, ready: true, connected: true, you: false}
+             ]
+
+      assert_error(push(ann, "add_bot", %{style: "rusher"}), :full)
+      assert_error(push(ann, "remove_bot", %{index: 0}), :not_a_bot)
+      assert_ok(push(ann, "remove_bot", %{index: 1}))
+      assert_error(push(ann, "add_bot", %{style: "sleeper"}), :bad_style)
+    end
+
+    test "play against a single client" do
+      ann = join_room!(create_room(), "Ann")
+      assert_ok(push(ann, "add_bot", %{style: "rusher"}))
+      ready(ann)
+
+      %{players: players} = assert_event(ann, "started", %{slot: 0})
+
+      assert players == [
+               %{slot: 0, name: "Ann", bot: nil},
+               %{slot: 1, name: "Bot Rusher", bot: :rusher}
+             ]
+
+      assert_event(ann, "status", %{ready: [1], connected: [0, 1]})
+      assert_error(push(ann, "add_bot", %{style: "rusher"}), :in_progress)
+      assert_error(push(ann, "remove_bot", %{index: 1}), :in_progress)
+      ready(ann)
+      assert_event(ann, "slice", %{index: 1})
     end
   end
 
@@ -231,7 +270,7 @@ defmodule FpsGameWeb.RoomChannelTest do
   ## Simulation
 
   defp open_sim do
-    path = Application.app_dir(:fps_game, "priv/static/maps/arena01.json")
+    path = Application.app_dir(:fps_game, "priv/static/maps/office01.json")
     {:ok, sim} = Sim.open(Sim.config_json(), File.read!(path))
     sim
   end

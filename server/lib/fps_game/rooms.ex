@@ -4,9 +4,13 @@ defmodule FpsGame.Rooms do
 
   A room starts in the lobby. The match starts once every player in it is ready, and when it ends
   the room is back in the lobby. Nobody can join during a match, but a player whose connection was
-  lost can return to it. A room closes itself after a while without a connected player.
+  lost can return to it. A room closes itself after a while without a connected human.
 
-  A player is connected for as long as the process it joined with lives. The room sends that process
+  Bots take the place of players. They are always connected and ready, and stay in the room when a
+  match ends. A match needs at least one connected human to start, and planning never waits for a
+  bot.
+
+  A human is connected for as long as the process it joined with lives. The room sends that process
   its messages, see `t:message/0`.
   """
 
@@ -17,7 +21,7 @@ defmodule FpsGame.Rooms do
   @typedoc "A version 4 UUID."
   @type room_id :: String.t()
 
-  @typedoc "Identifies a player to its room. Only that player may know it."
+  @typedoc "Identifies a human player to its room. Only that player may know it."
   @type token :: String.t()
 
   @typedoc """
@@ -32,9 +36,14 @@ defmodule FpsGame.Rooms do
           winners: [slot()]
         }
 
+  @typedoc "The style of a bot, or `nil` for a human."
+  @type bot :: Sim.bot_style() | nil
+
   @type lobby :: %{
           phase: :lobby,
-          players: [%{name: String.t(), ready: boolean(), connected: boolean(), you: boolean()}],
+          players: [
+            %{name: String.t(), bot: bot(), ready: boolean(), connected: boolean(), you: boolean()}
+          ],
           min_players: pos_integer(),
           max_players: pos_integer(),
           last_result: result() | nil
@@ -43,7 +52,7 @@ defmodule FpsGame.Rooms do
   @typedoc "`slot` is the receiver's own. `map` is the name of the level."
   @type started :: %{
           slot: slot(),
-          players: [%{slot: slot(), name: String.t()}],
+          players: [%{slot: slot(), name: String.t(), bot: bot()}],
           config_json: binary(),
           map: String.t(),
           playback_speed: number(),
@@ -127,6 +136,25 @@ defmodule FpsGame.Rooms do
   def join(room_id, name, token, pid)
       when is_binary(room_id) and is_binary(name) and (is_binary(token) or is_nil(token)) and is_pid(pid) do
     call(room_id, {:join, name, token, pid})
+  end
+
+  @doc """
+  Adds a bot to the lobby, on behalf of a player.
+
+  `style` is the name of one of `t:FpsGame.Sim.bot_style/0`. The match starts if everyone was only
+  waiting for one more player.
+  """
+  @spec add_bot(room_id(), token(), style :: String.t()) ::
+          :ok | {:error, :not_found | :unknown_player | :in_progress | :full | :bad_style}
+  def add_bot(room_id, token, style) when is_binary(room_id) and is_binary(token) and is_binary(style) do
+    call(room_id, {:add_bot, token, style})
+  end
+
+  @doc "Removes the bot at `index` in the lobby's list of players, on behalf of a player."
+  @spec remove_bot(room_id(), token(), index :: integer()) ::
+          :ok | {:error, :not_found | :unknown_player | :in_progress | :not_a_bot}
+  def remove_bot(room_id, token, index) when is_binary(room_id) and is_binary(token) and is_integer(index) do
+    call(room_id, {:remove_bot, token, index})
   end
 
   @doc """

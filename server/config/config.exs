@@ -22,7 +22,7 @@ config :fps_game, FpsGame.Rooms,
   # Upper bound on the planning phase
   planning_seconds: 10,
   match_seconds: 600,
-  # The arena has a spawn point for each player
+  # The map has a spawn point for each player
   max_players: 6,
   min_players: 2,
   # Speed of action-phase playback, 1.0 being real time
@@ -30,7 +30,7 @@ config :fps_game, FpsGame.Rooms,
   # How long a room stays open with nobody connected
   empty_room_ttl_seconds: 300,
   # A file in priv/static/maps
-  map: "arena01"
+  map: "office01"
 
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
 config :fps_game, FpsGame.Sim,

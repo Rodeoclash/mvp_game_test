@@ -9,9 +9,9 @@ defmodule FpsGameWeb.RoomJSONTest do
   test "started" do
     payload = %{
       slot: 1,
-      players: [%{slot: 0, name: "Ann"}, %{slot: 1, name: "Bob"}],
+      players: [%{slot: 0, name: "Ann", bot: nil}, %{slot: 1, name: "Bot Camper", bot: :camper}],
       config_json: ~s({"tick_rate":60}),
-      map: "arena01",
+      map: "office01",
       playback_speed: 0.5,
       planning_seconds: 10,
       match_seconds: 600
@@ -19,9 +19,12 @@ defmodule FpsGameWeb.RoomJSONTest do
 
     assert encode(:started, payload) == %{
              "slot" => 1,
-             "players" => [%{"slot" => 0, "name" => "Ann"}, %{"slot" => 1, "name" => "Bob"}],
+             "players" => [
+               %{"slot" => 0, "name" => "Ann", "bot" => nil},
+               %{"slot" => 1, "name" => "Bot Camper", "bot" => "camper"}
+             ],
              "config_b64" => Base.encode64(~s({"tick_rate":60})),
-             "map" => "arena01",
+             "map" => "office01",
              "playback_speed" => 0.5,
              "planning_seconds" => 10,
              "match_seconds" => 600
@@ -60,7 +63,10 @@ defmodule FpsGameWeb.RoomJSONTest do
   test "lobby" do
     payload = %{
       phase: :lobby,
-      players: [%{name: "Ann", ready: true, connected: true, you: false}],
+      players: [
+        %{name: "Ann", bot: nil, ready: true, connected: true, you: false},
+        %{name: "Bot Camper", bot: :camper, ready: true, connected: true, you: false}
+      ],
       min_players: 2,
       max_players: 6,
       last_result: nil
@@ -68,7 +74,10 @@ defmodule FpsGameWeb.RoomJSONTest do
 
     encoded = %{
       "phase" => "lobby",
-      "players" => [%{"name" => "Ann", "ready" => true, "connected" => true, "you" => false}],
+      "players" => [
+        %{"name" => "Ann", "bot" => nil, "ready" => true, "connected" => true, "you" => false},
+        %{"name" => "Bot Camper", "bot" => "camper", "ready" => true, "connected" => true, "you" => false}
+      ],
       "min_players" => 2,
       "max_players" => 6,
       "last_result" => nil

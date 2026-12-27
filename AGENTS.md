@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **State of the repo:** the simulation core (movement, blocking, the world-anchored overwatch zone, bullets, damage, respawn), its Elixir and browser wrappers, a self-check page, a single-player sandbox (`/sandbox`), multiplayer rooms (`/r/<uuid>`: lobby, networked slice loop, scoreboard, reconnect), the test suites, and the production image exist. The other zone variants, trace filtering, the player model, and match demos do not: for now every client receives the full state and trace. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
+> **State of the repo:** the simulation core (movement, blocking, the world-anchored overwatch zone, bullets, grenades, damage, respawn, the plans of bots), its Elixir and browser wrappers, a self-check page, a single-player sandbox (`/sandbox`), multiplayer rooms (`/r/<uuid>`: lobby, bots, networked slice loop, scoreboard, reconnect), two maps (rooms play `office01`; the sandbox plays `arena01`), the test suites, and the production image exist. The other zone variants, trace filtering, the player model, and match demos do not: for now every client receives the full state and trace. Text below about those parts is the agreed target, taken from `SPEC.md`. Update this file when reality differs.
 
 ## Project Overview
 
@@ -14,7 +14,7 @@ Three parts, one authority:
 
 | Part | Tech | Role |
 | --- | --- | --- |
-| Simulation core | Rust with Rapier, compiled to one WASM module | All game rules: movement, zones, bullets, damage, respawn. Pure and deterministic |
+| Simulation core | Rust with Rapier, compiled to one WASM module | All game rules: movement, zones, bullets, grenades, damage, respawn. Also plans for bots. Pure and deterministic |
 | Server | Elixir, Phoenix Channels, Wasmex | Rooms, phase timers, plan validation, authoritative resolve, per-player trace filtering, demo recording |
 | Client | TypeScript, Three.js, the same WASM module | Rendering, input, ghost-walk preview, trace playback, demo viewer |
 
@@ -40,7 +40,8 @@ Architectural rules that must hold:
 - **One binary.** The server and the browser load the same `.wasm` file. Never reimplement a game rule in Elixir or TypeScript; add it to the Rust core and call it.
 - **Determinism.** The core takes no wall-clock time and no host randomness. Fixed timestep (`TICK_RATE`). All randomness comes from one generator seeded per match. Trigonometry comes from `libm`, compiled into the module, not from the host. Iterate collections in a defined order.
 - **Server authority.** Clients send plans and nothing else. The server validates each plan (budget, turn rate) before resolving. No client ever receives another player's plan. Traces are to include an enemy only for ticks where it was in line of sight; that filter belongs in `payload_for/2` in `server/lib/fps_game/rooms/room.ex`, which today returns everything. Room messages go to each player separately, never over PubSub, and the client looks players up by slot and tolerates missing ones, so that the filter can be added.
-- **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
+- **Plans, not positions.** A plan is one input frame per tick (move direction, view delta, jump, wait) plus the zone or the throw of a grenade. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash.
+- **Bots are the core's.** The core computes a bot's plan from the state its slice starts from and the bot's style (`FpsGame.Sim.bot_plan/4`). The room only passes it on, and keeps nothing about a bot but its style and name. The same state, player, and style always give the same plan.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`), is passed into the core at match start, and is stored in the demo. Never hardcode one in Rust, Elixir, or TypeScript.
 - **One wire contract.** The ABI, with the layout of every output, lives in `sim/src/abi.rs`, and the binary formats in `sim/src/plan.rs`, `sim/src/state.rs`, and `sim/src/trace.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`.
 - **One channel protocol.** The events of a room are documented in `server/lib/fps_game_web/channels/room_channel.ex` and `room_json.ex`, and their payloads in the types of `server/lib/fps_game/rooms.ex`. Change them together with `server/assets/js/src/room/channel.ts`.
@@ -52,8 +53,8 @@ Architectural rules that must hold:
 ```
 docker/                 Development images: sim.dev.Dockerfile, server.dev.Dockerfile
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
-  src/                  ABI, formats, movement, zones, combat, slice resolve
-  tests/                Movement, combat, preview, property, golden demo, and WASM import tests
+  src/                  ABI, formats, movement, zones, combat, grenades, bots, slice resolve
+  tests/                Movement, combat, grenade, bot, preview, property, golden demo, and WASM import tests
 server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, channels, components
@@ -63,7 +64,7 @@ server/                 Mix project (Phoenix)
     src/sandbox/        Single-player sandbox: driver, dummies, tuning
   config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
   priv/sim_fixtures/    Test config and golden demos, shared by every test suite
-  priv/static/maps/     Level data files
+  priv/static/maps/     Level data files: arena01 and office01
   priv/static/sim/      Built .wasm module (gitignored)
   rel/                  Release scripts
   test/                 Mirrors lib/; shared helpers in test/support/
@@ -208,13 +209,16 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 | `server/lib/fps_game_web/channels/room_channel.ex` | Channel protocol of a room |
 | `sim/src/lib.rs` | Rust API of the simulation core |
 | `sim/src/abi.rs` | WASM entry points of the simulation core |
+| `sim/src/grenade.rs` | Flight, bounces, and blast of grenades |
+| `sim/src/bot.rs`, `sim/src/nav.rs` | Plans of the bots, and how they find their way |
 | `server/assets/js/src/app.ts` | Client entry point |
 | `server/assets/js/src/sim.ts` | Browser wrapper around the WASM module |
 | `server/assets/js/src/wire.ts` | Browser encoding of plans and decoding of states and traces |
 | `server/assets/js/src/game/session.ts` | Planning and playback of one user, without DOM, rendering, or resolving |
 | `server/assets/js/src/room/driver.ts` | The client's side of a match: follows the server, sends plans |
 | `server/priv/sim_fixtures/golden.json` | Golden demos; written only by `just sim-bless` |
-| `server/priv/static/maps/arena01.json` | The arena |
+| `server/priv/static/maps/office01.json` | The office, which rooms play: key `map` of `FpsGame.Rooms` |
+| `server/priv/static/maps/arena01.json` | The arena, for the sandbox and most tests |
 | `server/priv/static/robots.txt` | Must disallow everything; rooms are found by link only |
 
 ## Runtime/Tooling Preferences
@@ -255,8 +259,9 @@ Rules:
 
 Determinism is the property most worth testing here:
 
-- **Golden demos.** `server/priv/sim_fixtures/golden.json` holds seeds, plans, and per-slice state hashes. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
+- **Golden demos.** `server/priv/sim_fixtures/golden.json` holds seeds, plans, and per-slice state hashes. Each scenario names its `map` and must be replayed on it; `GET /api/selfcheck` gives the browser the path of each in `map_paths`. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
 - **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
-- **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position.
+- **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position. A grenade follows the path that `sim_grenade_path` gave for its throw.
+- **Bots.** Their plans are always valid, on every map. The golden scenario `bots` has one bot of each style, in the order of the style numbers, and the server's tests compute its plans again.
 - **Plan validation.** Property tests that plans exceeding the time budget or the turn-rate cap are rejected.
 - **Trace filtering**, once it exists. An enemy never in line of sight never appears in a player's trace.

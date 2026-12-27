@@ -13,7 +13,7 @@ defmodule FpsGame.Rooms.Room do
 
   require Logger
 
-  # `players` is in slot order. `match` is nil in the lobby. `empty_timer` runs while nobody is
+  # `players` is in slot order. `match` is nil in the lobby. `empty_timer` runs while no human is
   # connected.
   @enforce_keys [:config, :config_json, :map_json, :playback_ms]
   defstruct @enforce_keys ++
@@ -101,6 +101,28 @@ defmodule FpsGame.Rooms.Room do
     end
   end
 
+  def handle_call({:add_bot, token, style}, _from, room) do
+    with {:ok, _slot} <- fetch_slot(room, token),
+         {:ok, room, _slot} <- add_player(room, &Player.new_bot(style, &1)) do
+      broadcast_change(room)
+      {:reply, :ok, advance_if_ready(room)}
+    else
+      {:error, error} -> {:reply, {:error, error}, room}
+    end
+  end
+
+  def handle_call({:remove_bot, token, index}, _from, room) do
+    with {:ok, _slot} <- fetch_slot(room, token),
+         :ok <- check_lobby(room),
+         :ok <- check_bot(room, index) do
+      room = %{room | players: List.delete_at(room.players, index)}
+      broadcast_change(room)
+      {:reply, :ok, room}
+    else
+      {:error, error} -> {:reply, {:error, error}, room}
+    end
+  end
+
   def handle_call({:leave, token}, _from, room) do
     case fetch_slot(room, token) do
       {:ok, slot} -> {:reply, :ok, disconnect(room, slot)}
@@ -139,11 +161,12 @@ defmodule FpsGame.Rooms.Room do
   defp admit(room, name, token) do
     case fetch_slot(room, token) do
       {:ok, slot} -> {:ok, room, slot}
-      {:error, :unknown_player} -> add_player(room, name)
+      {:error, :unknown_player} -> add_player(room, &Player.new(name, &1))
     end
   end
 
-  defp add_player(room, name) do
+  # `new` gets the names that are taken.
+  defp add_player(room, new) do
     slot = length(room.players)
 
     cond do
@@ -154,7 +177,7 @@ defmodule FpsGame.Rooms.Room do
         {:error, :full}
 
       true ->
-        with {:ok, player} <- Player.new(name, Enum.map(room.players, & &1.name)) do
+        with {:ok, player} <- new.(Enum.map(room.players, & &1.name)) do
           {:ok, %{room | players: room.players ++ [player]}, slot}
         end
     end
@@ -173,6 +196,9 @@ defmodule FpsGame.Rooms.Room do
     room |> watch_occupancy() |> advance_if_ready()
   end
 
+  # A newcomer has no token, and neither has a bot.
+  defp fetch_slot(_room, nil), do: {:error, :unknown_player}
+
   defp fetch_slot(room, token) do
     case Enum.find_index(room.players, &(&1.token == token)) do
       nil -> {:error, :unknown_player}
@@ -185,7 +211,7 @@ defmodule FpsGame.Rooms.Room do
   end
 
   defp watch_occupancy(room) do
-    occupied? = Enum.any?(room.players, &Player.connected?/1)
+    occupied? = Enum.any?(room.players, &Player.present?/1)
 
     cond do
       occupied? and room.empty_timer != nil ->
@@ -205,7 +231,7 @@ defmodule FpsGame.Rooms.Room do
 
   defp advance_if_ready(room) do
     connected = Enum.filter(room.players, &Player.connected?/1)
-    all_ready? = connected != [] and Enum.all?(connected, & &1.ready)
+    all_ready? = Enum.any?(connected, &Player.present?/1) and Enum.all?(connected, & &1.ready)
 
     cond do
       not all_ready? -> room
@@ -257,7 +283,7 @@ defmodule FpsGame.Rooms.Room do
 
   defp resolve(room) do
     match = room.match
-    plans = Enum.map(room.players, &(&1.plan || Sim.empty_plan()))
+    plans = for {player, slot} <- Enum.with_index(room.players), do: plan(match, player, slot)
     room = %{room | players: Enum.map(room.players, &Player.reset/1)}
 
     case Sim.resolve(match.sim, match.resolved.state, plans) do
@@ -279,6 +305,15 @@ defmodule FpsGame.Rooms.Room do
       {:error, error} ->
         Logger.error("Match ended early, slice #{match.index} did not resolve: #{inspect(error)}")
         finish_match(room)
+    end
+  end
+
+  defp plan(match, player, slot) do
+    if player.bot do
+      {:ok, plan} = Sim.bot_plan(match.sim, match.resolved.state, slot, player.bot)
+      plan
+    else
+      player.plan || Sim.empty_plan()
     end
   end
 
@@ -310,6 +345,16 @@ defmodule FpsGame.Rooms.Room do
       end
 
     %{scores: scores, winners: for(%{slot: slot, frags: ^top_frags} <- scores, do: slot)}
+  end
+
+  defp check_lobby(room) do
+    if room.phase == :lobby, do: :ok, else: {:error, :in_progress}
+  end
+
+  defp check_bot(room, index) do
+    players = Enum.with_index(room.players)
+    bot? = Enum.any?(players, &match?({%{bot: bot}, ^index} when bot != nil, &1))
+    if bot?, do: :ok, else: {:error, :not_a_bot}
   end
 
   defp check_planning(room) do
@@ -350,6 +395,7 @@ defmodule FpsGame.Rooms.Room do
       for {player, index} <- Enum.with_index(room.players) do
         %{
           name: player.name,
+          bot: player.bot,
           ready: player.ready,
           connected: Player.connected?(player),
           you: index == slot
@@ -411,7 +457,9 @@ defmodule FpsGame.Rooms.Room do
   end
 
   defp roster(room) do
-    for {player, slot} <- Enum.with_index(room.players), do: %{slot: slot, name: player.name}
+    for {player, slot} <- Enum.with_index(room.players) do
+      %{slot: slot, name: player.name, bot: player.bot}
+    end
   end
 
   ## Time

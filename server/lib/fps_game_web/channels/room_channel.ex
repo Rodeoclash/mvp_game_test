@@ -21,6 +21,10 @@ defmodule FpsGameWeb.RoomChannel do
 
     * `ready`, `{"ready": boolean}`
     * `plan`, `{"plan": string}`, an encoded plan in Base64
+    * `add_bot`, `{"style": "camper" | "rusher" | "strafer" | "peeker" | "sieger"}`, which adds a bot
+      to the lobby. Its errors are `in_progress`, `full` and `bad_style`
+    * `remove_bot`, `{"index": integer}`, the bot's position in the lobby's `players`. Its errors are
+      `in_progress` and `not_a_bot`
     * `leave`, which disconnects the player and closes the channel
 
   Each is answered with `ok`, or with an error whose `reason` is the name of an error of
@@ -62,6 +66,16 @@ defmodule FpsGameWeb.RoomChannel do
       end
 
     {:reply, to_reply(result), socket}
+  end
+
+  def handle_in("add_bot", params, socket) do
+    %{"style" => style} = params
+    {:reply, to_reply(Rooms.add_bot(socket.assigns.room_id, socket.assigns.token, style)), socket}
+  end
+
+  def handle_in("remove_bot", params, socket) do
+    %{"index" => index} = params
+    {:reply, to_reply(Rooms.remove_bot(socket.assigns.room_id, socket.assigns.token, index)), socket}
   end
 
   def handle_in("leave", _params, socket) do

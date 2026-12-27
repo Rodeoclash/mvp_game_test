@@ -40,6 +40,10 @@ defmodule FpsGameWeb.GameComponents do
         Zone <span data-testid="zone-radius"></span>
         <strong data-testid="zone-status"></strong>
       </div>
+      <div class="sandbox-grenade" data-testid="grenade">
+        Grenade <strong data-testid="grenade-status"></strong>
+      </div>
+      <ul class="sandbox-live-grenades" data-testid="live-grenades"></ul>
     </div>
 
     <dl class="sandbox-help">
@@ -56,7 +60,9 @@ defmodule FpsGameWeb.GameComponents do
       <dt>Wheel</dt>
       <dd>Resize the zone</dd>
       <dt>Right click</dt>
-      <dd>Remove the zone</dd>
+      <dd>Remove the zone or the throw</dd>
+      <dt>G</dt>
+      <dd>Throw a grenade instead of a zone, or cancel it</dd>
       <dt>E</dt>
       <dd>Use the last slice's zone again</dd>
       <dt>R</dt>
@@ -86,7 +92,7 @@ defmodule FpsGameWeb.GameComponents do
           <span><i data-kind="waiting"></i>Waiting</span>
           <span><i data-kind="airborne"></i>Airborne</span>
           <span><i data-kind="unspent"></i>Unspent</span>
-          <span><i data-kind="reserved"></i>Zone</span>
+          <span><i data-kind="reserved"></i>Zone or throw</span>
         </div>
         <div>
           <span data-testid="ticks-used"></span>

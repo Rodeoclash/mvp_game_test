@@ -29,7 +29,7 @@ defmodule FpsGameWeb.SandboxControllerTest do
       body = conn |> get(~p"/api/sandbox") |> json_response(200)
 
       assert conn |> get(body["wasm_path"]) |> response(200)
-      assert conn |> get(body["map_path"]) |> response(200)
+      assert %{"name" => "arena01"} = conn |> get(body["map_path"]) |> response(200) |> JSON.decode!()
     end
   end
 end

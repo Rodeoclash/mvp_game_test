@@ -33,6 +33,10 @@ defmodule FpsGame.RoomPlayer do
 
   def put_plan(player, plan), do: Rooms.put_plan(player.room_id, player.token, plan)
 
+  def add_bot(player, style), do: Rooms.add_bot(player.room_id, player.token, style)
+
+  def remove_bot(player, index), do: Rooms.remove_bot(player.room_id, player.token, index)
+
   def leave(player), do: Rooms.leave(player.room_id, player.token)
 
   defp start_connection do

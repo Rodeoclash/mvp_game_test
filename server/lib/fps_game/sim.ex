@@ -23,8 +23,13 @@ defmodule FpsGame.Sim do
     10 => :plan_turn_rate,
     11 => :bad_player_index,
     12 => :plan_bad_zone,
-    13 => :plan_over_budget
+    13 => :plan_over_budget,
+    14 => :plan_bad_target,
+    15 => :bad_bot_style
   }
+
+  # In the order of their numbers in the compiled module.
+  @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger]
 
   @enforce_keys [:pid, :store, :memory]
   defstruct @enforce_keys
@@ -49,6 +54,8 @@ defmodule FpsGame.Sim do
           | :bad_player_index
           | :plan_bad_zone
           | :plan_over_budget
+          | :plan_bad_target
+          | :bad_bot_style
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
@@ -67,6 +74,9 @@ defmodule FpsGame.Sim do
 
   @typedoc "A place in the world, as x, y and z in metres. Y is up."
   @type point :: {float(), float(), float()}
+
+  @typedoc "How a bot plays."
+  @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
   @spec wasm_path() :: Path.t()
@@ -129,6 +139,12 @@ defmodule FpsGame.Sim do
     end
   end
 
+  @doc "Ticks that throwing a grenade takes from the frames of its plan."
+  @spec grenade_reserved_ticks(t()) :: non_neg_integer()
+  def grenade_reserved_ticks(%__MODULE__{} = sim) do
+    call_returning!(sim, "sim_grenade_reserved_ticks", [])
+  end
+
   @doc "The state at match start, with each player standing at the spawn of the same index."
   @spec initial_state(t(), player_count :: pos_integer(), seed()) ::
           {:ok, binary()} | {:error, error()}
@@ -142,7 +158,7 @@ defmodule FpsGame.Sim do
     end
   end
 
-  @doc "The encoded plan of a player who stands still for the whole slice and has no zone."
+  @doc "The encoded plan of a player who does nothing for the whole slice."
   @spec empty_plan() :: binary()
   def empty_plan, do: <<0::little-16, 0>>
 
@@ -188,6 +204,51 @@ defmodule FpsGame.Sim do
   end
 
   @doc """
+  Where a grenade would be after each tick, if a player threw it at `target` as the next slice
+  begins.
+
+  `player` is the player's index. The first place is one tick after the throw, the last is that of
+  the blast. It does not matter whether the player has a grenade.
+  """
+  @spec grenade_path(t(), state :: binary(), player :: non_neg_integer(), target :: point()) ::
+          {:ok, [point()]} | {:error, error()}
+  def grenade_path(%__MODULE__{} = sim, state, player, target)
+      when is_binary(state) and is_integer(player) and is_tuple(target) do
+    {x, y, z} = target
+
+    with :ok <- call_with_inputs(sim, "sim_grenade_path", [state, player, x, y, z]) do
+      <<_count::little-32, positions::binary>> = read_output(sim)
+
+      path =
+        for <<x::little-float-32, y::little-float-32, z::little-float-32 <- positions>>,
+          do: {x, y, z}
+
+      {:ok, path}
+    end
+  end
+
+  @doc "Every style that a bot can have."
+  @spec bot_styles() :: [bot_style()]
+  def bot_styles, do: @bot_styles
+
+  @doc """
+  The encoded plan of a bot that plays the player at index `player`, for the slice that starts from
+  `state`.
+
+  It is always valid, and the same for the same arguments.
+  """
+  @spec bot_plan(t(), state :: binary(), player :: non_neg_integer(), bot_style()) ::
+          {:ok, binary()} | {:error, error()}
+  def bot_plan(%__MODULE__{} = sim, state, player, style)
+      when is_binary(state) and is_integer(player) and style in @bot_styles do
+    number = Enum.find_index(@bot_styles, &(&1 == style))
+
+    with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, player, number]) do
+      {:ok, read_output(sim)}
+    end
+  end
+
+  @doc """
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
   `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
@@ -220,7 +281,7 @@ defmodule FpsGame.Sim do
   end
 
   # Calls a function returning a status code. It takes a pointer and length per binary input;
-  # integers are passed as they are.
+  # numbers are passed as they are.
   defp call_with_inputs(sim, name, inputs) do
     params = Enum.map(inputs, &to_params(sim, &1))
     status = call_returning!(sim, name, Enum.concat(params))
@@ -228,7 +289,7 @@ defmodule FpsGame.Sim do
     to_result(status)
   end
 
-  defp to_params(_sim, input) when is_integer(input), do: [input]
+  defp to_params(_sim, input) when is_number(input), do: [input]
 
   defp to_params(sim, input) when is_binary(input) do
     len = byte_size(input)

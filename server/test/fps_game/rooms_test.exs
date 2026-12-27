@@ -66,6 +66,8 @@ defmodule FpsGame.RoomsTest do
       assert Rooms.join(room_id, "Ann", nil, self()) == {:error, :not_found}
       assert Rooms.set_ready(room_id, "token", true) == {:error, :not_found}
       assert Rooms.put_plan(room_id, "token", @empty_plan) == {:error, :not_found}
+      assert Rooms.add_bot(room_id, "token", "camper") == {:error, :not_found}
+      assert Rooms.remove_bot(room_id, "token", 0) == {:error, :not_found}
       assert Rooms.leave(room_id, "token") == :ok
     end
   end
@@ -80,8 +82,8 @@ defmodule FpsGame.RoomsTest do
       assert bob.slot == 1
       assert ann.token != bob.token
 
-      ann_line = %{name: "Ann", ready: false, connected: true, you: false}
-      bob_line = %{name: "Bob", ready: false, connected: true, you: false}
+      ann_line = %{name: "Ann", bot: nil, ready: false, connected: true, you: false}
+      bob_line = %{name: "Bob", bot: nil, ready: false, connected: true, you: false}
 
       assert_message(ann, :lobby, %{players: [%{name: "Ann"}]})
       lobby = assert_message(ann, :lobby, %{players: [_ann, _bob]})
@@ -175,7 +177,7 @@ defmodule FpsGame.RoomsTest do
 
       for {player, slot} <- [{ann, 0}, {bob, 1}] do
         started = assert_message(player, :started, %{slot: ^slot})
-        assert started.players == [%{slot: 0, name: "Ann"}, %{slot: 1, name: "Bob"}]
+        assert started.players == [%{slot: 0, name: "Ann", bot: nil}, %{slot: 1, name: "Bob", bot: nil}]
         assert started.config_json == Sim.config_json()
         assert Map.take(started, [:map, :playback_speed]) == Map.new(Keyword.take(@opts, [:map, :playback_speed]))
         assert %{planning_seconds: 60, match_seconds: 600} = started
@@ -440,8 +442,8 @@ defmodule FpsGame.RoomsTest do
       assert lobby.last_result == result
 
       assert lobby.players == [
-               %{name: "Player 0", ready: false, connected: true, you: false},
-               %{name: "Player 2", ready: false, connected: true, you: true}
+               %{name: "Player 0", bot: nil, ready: false, connected: true, you: false},
+               %{name: "Player 2", bot: nil, ready: false, connected: true, you: true}
              ]
 
       # The room is open to newcomers and can play again.
@@ -462,6 +464,179 @@ defmodule FpsGame.RoomsTest do
       assert_receive {:DOWN, ^monitor, :process, _pid, :normal}, @timeout
       assert_message(ann, :finished, %{})
       assert Rooms.exists?(room_id)
+    end
+  end
+
+  describe "bots in the lobby" do
+    test "are listed as connected and ready" do
+      room_id = create()
+      ann = join!(room_id, "Ann")
+      join!(room_id, "Bot Sieger")
+
+      for style <- ~w(camper rusher strafer camper), do: assert(add_bot(ann, style) == :ok)
+      lobby = assert_message(ann, :lobby, %{players: [_, _, _, _, _, _]})
+
+      assert Enum.map(lobby.players, &{&1.name, &1.bot}) == [
+               {"Ann", nil},
+               {"Bot Sieger", nil},
+               {"Bot Camper", :camper},
+               {"Bot Rusher", :rusher},
+               {"Bot Strafer", :strafer},
+               {"Bot Camper 2", :camper}
+             ]
+
+      for %{bot: bot} = player when bot != nil <- lobby.players do
+        assert %{ready: true, connected: true, you: false} = player
+      end
+
+      assert add_bot(ann, "peeker") == {:error, :full}
+      assert Rooms.join(room_id, "Cid", nil, self()) == {:error, :full}
+    end
+
+    test "number their names past those of humans" do
+      room_id = create()
+      ann = join!(room_id, "Bot Sieger")
+      :ok = add_bot(ann, "sieger")
+      assert_message(ann, :lobby, %{players: [%{name: "Bot Sieger"}, %{name: "Bot Sieger 2"}]})
+    end
+
+    test "are not mistaken for a newcomer without a token" do
+      room_id = create()
+      :ok = room_id |> join!("Ann") |> add_bot("camper")
+      assert %{slot: 2} = join!(room_id, "Bob")
+    end
+
+    test "are only added in a known style" do
+      ann = join!(create(), "Ann")
+      for style <- ["", "Camper", "sleeper"], do: assert(add_bot(ann, style) == {:error, :bad_style})
+    end
+
+    test "are removed by their place in the list" do
+      room_id = create()
+      ann = join!(room_id, "Ann")
+      :ok = add_bot(ann, "camper")
+      :ok = add_bot(ann, "rusher")
+      bob = join!(room_id, "Bob")
+
+      for index <- [-1, 0, 3, 4], do: assert(remove_bot(ann, index) == {:error, :not_a_bot})
+      assert remove_bot(bob, 1) == :ok
+      assert_message(bob, :lobby, %{players: [%{name: "Ann"}, %{name: "Bot Rusher"}, %{name: "Bob", you: true}]})
+    end
+
+    test "are the business of the room's players only" do
+      room_id = create()
+      ann = join!(room_id, "Ann")
+      :ok = add_bot(ann, "camper")
+      :ok = leave(ann)
+
+      assert add_bot(ann, "camper") == {:error, :unknown_player}
+      assert remove_bot(ann, 0) == {:error, :unknown_player}
+      assert %{slot: 1, snapshot: [{:room, :lobby, lobby}]} = join!(room_id, "Bob")
+      assert [%{name: "Bot Camper"}, %{name: "Bob"}] = lobby.players
+    end
+
+    test "start no match without a human" do
+      room_id = create()
+      ann = join!(room_id, "Ann")
+      bob = join!(room_id, "Bob")
+      for _ <- 1..2, do: :ok = add_bot(ann, "camper")
+      :ok = leave(ann)
+      :ok = leave(bob)
+
+      assert %{snapshot: [{:room, :lobby, _lobby}]} = join!(room_id, "Cid")
+    end
+
+    test "do not keep an empty room open" do
+      room_id = create(empty_room_ttl_seconds: 0.02)
+      ann = join!(room_id, "Ann")
+      room = Process.monitor(Room.whereis(room_id))
+      :ok = add_bot(ann, "camper")
+      :ok = leave(ann)
+      assert_receive {:DOWN, ^room, :process, _pid, :normal}, @timeout
+    end
+  end
+
+  describe "a match with bots" do
+    test "starts with one human who is ready" do
+      ann = join!(create(map: "office01"), "Ann")
+      :ok = add_bot(ann, "rusher")
+      :ok = set_ready(ann)
+
+      started = assert_message(ann, :started, %{slot: 0})
+      assert started.players == [%{slot: 0, name: "Ann", bot: nil}, %{slot: 1, name: "Bot Rusher", bot: :rusher}]
+      status = assert_message(ann, :status, %{})
+      assert status == %{ready: [1], connected: [0, 1]}
+
+      assert add_bot(ann, "camper") == {:error, :in_progress}
+      assert remove_bot(ann, 1) == {:error, :in_progress}
+    end
+
+    test "starts when a bot is the last one missing" do
+      ann = join!(create(), "Ann")
+      :ok = set_ready(ann)
+      :ok = add_bot(ann, "camper")
+      assert_message(ann, :started, %{slot: 0})
+    end
+
+    test "resolves with the plans of the core once the humans are ready" do
+      room_id = create(map: "office01")
+      ann = join!(room_id, "Ann")
+      :ok = add_bot(ann, "rusher")
+      bob = join!(room_id, "Bob")
+      Enum.each([ann, bob], &set_ready/1)
+      %{state: state} = assert_message(ann, :slice, %{index: 0})
+      sim = open_sim("office01")
+
+      Enum.reduce(1..3, state, fn index, state ->
+        {:ok, bot_plan} = Sim.bot_plan(sim, state, 1, :rusher)
+        slice = play([ann, bob], [walk(10), walk(20)])
+        {:ok, resolved} = Sim.resolve(sim, state, [walk(10), bot_plan, walk(20)])
+        assert {slice.index, slice.hash} == {index, resolved.hash}
+        assert_message(bob, :status, %{ready: [1], connected: [0, 1, 2]})
+        resolved.state
+      end)
+    end
+
+    test "is fought by the bots while the human stands idle" do
+      room_id = create(map: "office01", match_seconds: 2)
+      ann = join!(room_id, "Ann")
+      styles = ~w(camper rusher strafer peeker sieger)
+      for style <- styles, do: :ok = add_bot(ann, style)
+      :ok = set_ready(ann)
+
+      last =
+        1
+        |> Stream.iterate(&(&1 + 1))
+        |> Enum.find_value(fn index ->
+          submit([ann], [@empty_plan])
+          :ok = set_ready(ann)
+          slice = assert_message(ann, :slice, %{index: ^index})
+          if slice.planning_ms == 0, do: slice
+        end)
+
+      result = assert_message(ann, :finished, %{})
+      assert Enum.any?(result.scores, &(&1.frags > 0))
+      assert Enum.map(result.scores, & &1.frags) == Enum.map(last.scores, & &1.frags)
+
+      # The bots are ready for the next match.
+      lobby = assert_message(ann, :lobby, %{last_result: %{}})
+      assert [%{name: "Ann", ready: false} | bots] = lobby.players
+
+      assert Enum.map(bots, &{Atom.to_string(&1.bot), &1.ready, &1.connected}) ==
+               for(style <- styles, do: {style, true, true})
+
+      :ok = set_ready(ann)
+      assert_message(ann, :slice, %{index: 0})
+    end
+
+    test "ends in an empty room when the human is gone" do
+      room_id = create(empty_room_ttl_seconds: 0.02)
+      ann = join!(room_id, "Ann")
+      :ok = add_bot(ann, "camper")
+      :ok = set_ready(ann)
+      room = Process.monitor(Room.whereis(room_id))
+      hang_up(ann)
+      assert_receive {:DOWN, ^room, :process, _pid, :normal}, @timeout
     end
   end
 
@@ -585,8 +760,8 @@ defmodule FpsGame.RoomsTest do
 
   ## Simulation
 
-  defp open_sim do
-    path = Application.app_dir(:fps_game, "priv/static/maps/arena01.json")
+  defp open_sim(map \\ "arena01") do
+    path = Application.app_dir(:fps_game, "priv/static/maps/#{map}.json")
     {:ok, sim} = Sim.open(Sim.config_json(), File.read!(path))
     sim
   end

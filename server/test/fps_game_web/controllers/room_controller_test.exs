@@ -9,7 +9,7 @@ defmodule FpsGameWeb.RoomControllerTest do
   @page_testids ~w(room-message room-name-form room-name room-join room-refused room-lobby room-game
                    room-result result-continue)
   @lobby_testids ~w(lobby-link lobby-copy lobby-players lobby-need lobby-ready lobby-leave
-                    lobby-last-result)
+                    lobby-last-result lobby-bot-style lobby-add-bot)
   @match_testids ~w(view players own-name countdown ready-state match-clock scoreboard
                     scoreboard-rows)
 
@@ -17,7 +17,7 @@ defmodule FpsGameWeb.RoomControllerTest do
   @hud_testids ~w(phase slice-index ticks-used ticks-usable ticks-reserved ticks-per-slice
                   seconds-used seconds-usable seconds-reserved ghost-position timeline-segments
                   playhead zone zone-status zone-radius zone-notice hit-marker health frags
-                  bullet-count events)
+                  bullet-count events grenade grenade-status live-grenades)
 
   test "POST /r opens a room and goes to it", %{conn: conn} do
     "/r/" <> room_id = conn |> post(~p"/r") |> redirected_to()
@@ -76,7 +76,7 @@ defmodule FpsGameWeb.RoomControllerTest do
 
     assert body |> Map.keys() |> Enum.sort() == ~w(map_path presentation wasm_path)
     assert conn |> get(body["wasm_path"]) |> response(200)
-    assert conn |> get(body["map_path"]) |> response(200)
+    assert %{"name" => "office01"} = conn |> get(body["map_path"]) |> response(200) |> JSON.decode!()
 
     assert body["presentation"] |> Map.keys() |> Enum.sort() ==
              ~w(mouse_sensitivity_cdeg_per_px playback_speed zone_resize_step_m)

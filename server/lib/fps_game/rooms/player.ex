@@ -1,17 +1,21 @@
 defmodule FpsGame.Rooms.Player do
   @moduledoc false
 
+  alias FpsGame.Sim
+
   @max_name_length 20
   @token_bytes 16
 
-  @enforce_keys [:token, :name]
-  defstruct [:token, :name, :pid, :monitor, :plan, ready: false]
+  @enforce_keys [:name]
+  defstruct [:name, :token, :bot, :pid, :monitor, :plan, ready: false]
 
-  # `pid` and `monitor` are nil while the player is disconnected. `plan` is the latest valid draft
-  # for the current slice.
+  # `bot` is nil for a human. A bot has no token, process or plan of its own, and is always ready.
+  # `pid` and `monitor` are nil while a human is disconnected. `plan` is the latest valid draft for
+  # the current slice.
   @type t :: %__MODULE__{
-          token: String.t(),
           name: String.t(),
+          token: String.t() | nil,
+          bot: Sim.bot_style() | nil,
           pid: pid() | nil,
           monitor: reference() | nil,
           plan: binary() | nil,
@@ -31,6 +35,19 @@ defmodule FpsGame.Rooms.Player do
     end
   end
 
+  @spec new_bot(style :: String.t(), taken_names :: [String.t()]) ::
+          {:ok, t()} | {:error, :bad_style}
+  def new_bot(style, taken_names) when is_binary(style) and is_list(taken_names) do
+    case Enum.find(Sim.bot_styles(), &(Atom.to_string(&1) == style)) do
+      nil ->
+        {:error, :bad_style}
+
+      bot ->
+        name = unique_name("Bot " <> String.capitalize(style), taken_names)
+        {:ok, %__MODULE__{name: name, bot: bot, ready: true}}
+    end
+  end
+
   @doc "Ties the player to a process, in place of the one it had."
   @spec connect(t(), pid()) :: t()
   def connect(%__MODULE__{} = player, pid) when is_pid(pid) do
@@ -45,10 +62,15 @@ defmodule FpsGame.Rooms.Player do
 
   @doc "Forgets what the player did in the phase that ended."
   @spec reset(t()) :: t()
-  def reset(%__MODULE__{} = player), do: %{player | ready: false, plan: nil}
+  def reset(%__MODULE__{} = player), do: %{player | ready: player.bot != nil, plan: nil}
 
+  @doc "Whether the player takes part right now, which a bot always does."
   @spec connected?(t()) :: boolean()
-  def connected?(%__MODULE__{} = player), do: player.pid != nil
+  def connected?(%__MODULE__{} = player), do: player.bot != nil or present?(player)
+
+  @doc "Whether the player is a human with a connection."
+  @spec present?(t()) :: boolean()
+  def present?(%__MODULE__{} = player), do: player.pid != nil
 
   defp unique_name(name, taken_names) do
     2
