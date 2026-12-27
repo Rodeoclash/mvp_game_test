@@ -12,7 +12,7 @@ use crate::map::Spawn;
 use crate::rng::Rng;
 use crate::state::{Bullet, Player, State};
 use crate::trace::{Event, EventKind};
-use crate::zone::Cone;
+use crate::zone::{Cone, facing};
 
 /// The middle of the body that stands at `feet`.
 pub fn body_center(feet: Vector, config: &Config) -> Vector {
@@ -81,6 +81,7 @@ fn deviate(direction: Vector, half_angle: f32, rng: &mut Rng) -> Vector {
 
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires
 /// if it is over and there is a target in `cone`. `velocities` are this tick's.
+/// Returns the yaw and pitch that it aims at while there is a target.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -89,21 +90,21 @@ pub fn shoot(
     events: &mut Vec<Event>,
     config: &Config,
     level: &Level,
-) {
+) -> Option<(i32, i32)> {
     let cooldown = &mut state.players[shooter].cooldown;
     *cooldown = cooldown.saturating_sub(1);
-    if *cooldown > 0 {
-        return;
-    }
-    let Some(cone) = cone else { return };
-    let Some(target) = find_target(shooter, cone, &state.players, config, level) else {
-        return;
-    };
+    let is_ready = *cooldown == 0;
+    let cone = cone?;
+    let target = find_target(shooter, cone, &state.players, config, level)?;
 
     let velocity = velocities[target];
     let center = center(&state.players[target], config);
     let flight_time = center.distance(cone.eye) / config.bullet_speed;
     let aim = (center + velocity * flight_time - cone.eye).normalize_or(cone.axis);
+    let aimed = Some(facing(aim));
+    if !is_ready {
+        return aimed;
+    }
     let half_angle = spread(
         config,
         cone,
@@ -130,6 +131,7 @@ pub fn shoot(
             direction: direction.into(),
         },
     });
+    aimed
 }
 
 /// The space that bullets are simulated in: the level, plus as far around it as

@@ -512,11 +512,11 @@ fn no_shots_without_a_live_zone() {
     let target = [TARGET];
     let behind = player(SHOOTER, SOUTH);
     assert!(first_shot(behind, (AT_TARGET, 4.0), &target).is_none());
-    // From west to north, as the 8th tick begins.
+    // From west to north at 6 degrees a tick: after the 8th tick, the anchor is
+    // 42 degrees off, inside the 45.
     let mut state = duel();
     state.players[0].yaw = WEST;
-    let turning = idle().hold(IDLE, 7).turn(-9000, 0);
-    let plans = [turning.watch(AT_TARGET, 1.0), idle()];
+    let plans = [idle().turn(-9000, 0).watch(AT_TARGET, 1.0), idle()];
     let (_, ticks) = play(&exact_sim(), &state, &plans);
     let live_from = ticks.iter().position(|tick| tick.players[0].zone_live);
     assert_eq!(live_from, Some(7));

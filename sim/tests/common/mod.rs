@@ -20,8 +20,7 @@ pub const MAPS: [&str; 3] = [OFFICE, ARENA, CAMPUS];
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
-/// Largest view delta of a frame that walks, under the fixture config, in
-/// centidegrees.
+/// Largest view delta of a frame under the fixture config, in centidegrees.
 pub const TURN_CAP: i16 = 600;
 /// The same in a burst frame.
 pub const BURST_TURN_CAP: i16 = 900;
@@ -30,7 +29,7 @@ pub const IDLE: Frame = Frame {
     forward: 0,
     strafe: 0,
     jump: false,
-    power: 0,
+    throw: false,
     yaw_delta: 0,
     pitch_delta: 0,
 };
@@ -41,6 +40,10 @@ pub const BACK: Frame = Frame {
 };
 pub const RIGHT: Frame = Frame { strafe: 1, ..IDLE };
 pub const JUMP: Frame = Frame { jump: true, ..IDLE };
+pub const THROW: Frame = Frame {
+    throw: true,
+    ..IDLE
+};
 
 /// Yaws.
 pub const NORTH: i32 = 0;
@@ -105,19 +108,23 @@ impl Plan {
         self
     }
 
-    /// Appends a frame that throws a grenade along the view, after turning it, and
-    /// takes no tick.
-    pub fn throw(mut self, yaw_delta: i16, pitch_delta: i16, power: u8) -> Plan {
-        self.frames.push(Frame {
-            power,
-            ..turn(yaw_delta, pitch_delta)
-        });
-        self
+    /// Appends a frame that does nothing but throw a grenade along the view.
+    pub fn throw(self) -> Plan {
+        self.hold(THROW, 1)
     }
 
-    /// Appends a turn that takes no tick.
+    /// Appends the frames that turn by this much on the spot, as fast as the fixture
+    /// config allows: 15 for a quarter turn.
     pub fn turn(mut self, yaw_delta: i16, pitch_delta: i16) -> Plan {
-        self.frames.push(turn(yaw_delta, pitch_delta));
+        let [yaw, pitch] = [yaw_delta, pitch_delta].map(i32::from);
+        // A turn on both axes is a little slower, to leave room for rounding.
+        let is_straight = yaw == 0 || pitch == 0;
+        let cap = f64::from(TURN_CAP) - if is_straight { 0.0 } else { 2.0 };
+        let ticks = (f64::from(yaw).hypot(f64::from(pitch)) / cap).ceil() as i32;
+        for tick in 0..ticks {
+            let part = |whole: i32| (whole * (tick + 1) / ticks - whole * tick / ticks) as i16;
+            self.frames.push(turn(part(yaw), part(pitch)));
+        }
         self
     }
 
@@ -130,12 +137,8 @@ impl Plan {
             }
         }
         for frame in &self.frames {
-            bytes.extend([
-                frame.forward as u8,
-                frame.strafe as u8,
-                u8::from(frame.jump),
-                frame.power,
-            ]);
+            let flags = u8::from(frame.jump) | u8::from(frame.throw) << 1;
+            bytes.extend([frame.forward as u8, frame.strafe as u8, flags]);
             bytes.extend(frame.yaw_delta.to_le_bytes());
             bytes.extend(frame.pitch_delta.to_le_bytes());
         }
@@ -152,7 +155,7 @@ pub fn forward(ticks: usize) -> Plan {
     idle().hold(FORWARD, ticks)
 }
 
-/// A frame that only turns, which takes no tick.
+/// A frame that only turns.
 pub fn turn(yaw_delta: i16, pitch_delta: i16) -> Frame {
     Frame {
         yaw_delta,
@@ -171,6 +174,8 @@ pub struct TracePoint {
     pub pos: [f32; 3],
     pub yaw: i32,
     pub pitch: i32,
+    /// Yaw and pitch.
+    pub aim: (i32, i32),
     pub grounded: bool,
     pub health: u32,
     pub alive: bool,
@@ -227,13 +232,16 @@ impl Reader<'_> {
     }
 
     fn player(&mut self) -> TracePoint {
-        let (pos, yaw, pitch, health) = (self.vector(), self.i32(), self.i32(), self.u32());
+        let (pos, yaw, pitch) = (self.vector(), self.i32(), self.i32());
+        let aim = (self.i32(), self.i32());
+        let health = self.u32();
         let flags = self.u8();
         assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST), 0);
         TracePoint {
             pos,
             yaw,
             pitch,
+            aim,
             grounded: flags & GROUNDED != 0,
             health,
             alive: flags & ALIVE != 0,
@@ -491,7 +499,7 @@ fn solo_walk_turn_jump() -> Vec<Vec<Plan>> {
     vec![
         vec![forward(60)],
         vec![idle().turn(9000, 0).hold(BACK, 45)],
-        // The turn at the end comes in mid-air, where only a part of it is made.
+        // The turn at the end begins in mid-air.
         vec![
             idle()
                 .hold(running_jump, 1)
@@ -586,20 +594,27 @@ fn blocking() -> Vec<Vec<Plan>> {
 /// Player 0 walks, looks up to throw a grenade at player 2, looks back and goes on
 /// under a zone. Player 1 throws one against the east wall in the middle of a jump.
 /// Player 0 tries again two slices in a row, too early, and in the third it can.
+/// Player 2 throws one while it walks.
 fn grenades() -> Vec<Vec<Plan>> {
     let mut slices = vec![vec![idle(); 4]; 6];
-    let lob = |plan: Plan| plan.throw(0, 4500, 68).turn(0, -4500);
-    slices[0][0] = lob(forward(24)).hold(FORWARD, 20).watch(AT_2, 1.0);
+    let lob = |plan: Plan| plan.turn(0, 1500).throw().turn(0, -1500);
+    slices[0][0] = lob(forward(20)).hold(FORWARD, 20).watch(AT_2, 1.0);
     slices[0][1] = idle()
         .turn(-6000, 0)
         .hold(JUMP, 1)
         .hold(IDLE, 9)
-        .throw(0, 500, 70);
+        .turn(0, 500)
+        .throw();
     slices[1][0] = lob(idle());
     slices[1][3] = forward(60);
     slices[2][0] = lob(idle());
     slices[3][0] = lob(idle().hold(BACK, 30));
-    slices[3][2] = idle().hold(RIGHT, 20).throw(3000, 2000, 100);
+    let walking = Frame {
+        throw: true,
+        yaw_delta: TURN_CAP,
+        ..RIGHT
+    };
+    slices[3][2] = idle().turn(3000, 2000).hold(RIGHT, 20).hold(walking, 1);
     slices
 }
 
@@ -620,7 +635,7 @@ fn burst() -> Vec<Vec<Plan>> {
             idle(),
             idle().watch(north, 2.25),
             idle(),
-            idle().throw(9000, 3000, 50),
+            idle().turn(9000, 3000).throw(),
         ],
         vec![
             idle()
@@ -646,8 +661,7 @@ fn burst() -> Vec<Vec<Plan>> {
     ]
 }
 
-/// Two adaptive bots, a camper and a rusher outside, inside and upstairs, each with
-/// the memory of its last plan.
+/// Two adaptive bots, a camper and a rusher outside, inside and upstairs.
 fn adaptive(seed: u64) -> Vec<Vec<Plan>> {
     let styles = [
         Style::Adaptive,
@@ -655,35 +669,29 @@ fn adaptive(seed: u64) -> Vec<Vec<Plan>> {
         Style::Rusher,
         Style::Adaptive,
     ];
-    let sim = sim_on(CAMPUS);
-    let mut state = sim.initial_state(4, seed).unwrap();
+    played_by(&styles, &sim_on(CAMPUS), seed, 16)
+}
+
+/// One bot of each style but the adaptive one.
+fn bots(seed: u64) -> Vec<Vec<Plan>> {
+    played_by(&Style::ALL[..5], &sim_on(OFFICE), seed, 16)
+}
+
+/// The plans of bots in a match, each with the memory of its last plan. They are
+/// recorded like anyone's.
+fn played_by(styles: &[Style], sim: &Sim, seed: u64, slices: usize) -> Vec<Vec<Plan>> {
+    let mut state = sim.initial_state(styles.len() as u32, seed).unwrap();
     let mut memories = vec![vec![]; styles.len()];
-    (0..16)
+    (0..slices)
         .map(|_| {
             let plans: Vec<Plan> = (0..)
                 .zip(styles)
                 .zip(&mut memories)
                 .map(|((player, style), memory)| {
-                    let (plan, new_memory) = remembering_plan(&sim, &state, player, style, memory);
+                    let (plan, new_memory) = remembering_plan(sim, &state, player, *style, memory);
                     *memory = new_memory;
                     plan
                 })
-                .collect();
-            state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
-            plans
-        })
-        .collect()
-}
-
-/// One bot of each style without a memory. The plans are recorded like anyone's.
-fn bots(seed: u64) -> Vec<Vec<Plan>> {
-    let sim = sim_on(OFFICE);
-    let mut state = sim.initial_state(5, seed).unwrap();
-    (0..10)
-        .map(|_| {
-            let plans: Vec<Plan> = (0..)
-                .zip(&Style::ALL[..5])
-                .map(|(player, style)| bot_plan(&sim, &state, player, *style))
                 .collect();
             state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
             plans
@@ -719,12 +727,13 @@ pub fn decode_plan(bytes: &[u8]) -> Plan {
     });
     let frames = (0..count)
         .map(|_| {
-            let [forward, strafe, jump, power, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
+            let [forward, strafe, flags, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
+            assert_eq!(flags & !3, 0);
             Frame {
                 forward: forward as i8,
                 strafe: strafe as i8,
-                jump: jump != 0,
-                power,
+                jump: flags & 1 != 0,
+                throw: flags & 2 != 0,
                 yaw_delta: i16::from_le_bytes([yaw0, yaw1]),
                 pitch_delta: i16::from_le_bytes([pitch0, pitch1]),
             }
@@ -753,7 +762,7 @@ impl Lcg {
             forward: self.range(-1, 1) as i8,
             strafe: self.range(-1, 1) as i8,
             jump: self.range(0, 29) == 0,
-            power: 0,
+            throw: false,
             yaw_delta: self.range(-500, 500),
             pitch_delta: self.range(-300, 300),
         }

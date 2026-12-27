@@ -3,9 +3,9 @@
 //! Little-endian. `u8 player_count`, `u16 tick_count`, then for each tick:
 //!
 //! - per player in index order `pos: 3 x f32` (feet), `yaw: i32`, `pitch: i32`,
-//!   `health: u32`, `flags: u8` (bit 0 = grounded, bit 1 = alive, bit 2 = the
-//!   player's zone was live, bit 3 = the player spent a banked tick on this one,
-//!   so that it was a burst frame),
+//!   `aim_yaw: i32`, `aim_pitch: i32`, `health: u32`, `flags: u8` (bit 0 =
+//!   grounded, bit 1 = alive, bit 2 = the player's zone was live, bit 3 = the
+//!   player spent a banked tick on this one, so that it was a burst frame),
 //! - `u32 bullet_count`, then per bullet in flight `id: u32`, `owner: u8`,
 //!   `pos: 3 x f32`,
 //! - `u8 grenade_count`, then per grenade that is still to go off `owner: u8`,
@@ -30,13 +30,17 @@
 //! the blasts, each followed by those it hurt in player order. A bullet that
 //! leaves the level just stops being listed. A grenade left its owner's eye as the
 //! tick of the throw began, and is listed from that tick on. In the tick of its
-//! blast it is not listed any more. The view of a player includes the turns that
-//! took no tick.
+//! blast it is not listed any more.
+//!
+//! Yaw and pitch are the view that the plan led to, in centidegrees as in a state. The
+//! aim is where the weapon points: while there is a target in the zone, also between
+//! two shots, that is where a shot at it leads to, before the spread. Otherwise it is
+//! the view, as it always is in a preview.
 
 use crate::state::{ALIVE, Bullet, GROUNDED, Grenade, Player, put_vector};
 
 pub const HEADER_LEN: usize = 3;
-pub const PLAYER_LEN: usize = 25;
+pub const PLAYER_LEN: usize = 33;
 pub const COUNT_LEN: usize = 4;
 pub const BULLET_LEN: usize = 17;
 pub const GRENADE_COUNT_LEN: usize = 1;
@@ -84,6 +88,8 @@ pub enum EventKind {
 #[derive(Clone, Copy)]
 pub struct Shown<'a> {
     pub player: &'a Player,
+    /// Yaw and pitch towards its target, if there is one.
+    pub aim: Option<(i32, i32)>,
     pub zone_live: bool,
     pub is_burst: bool,
 }
@@ -114,12 +120,16 @@ impl Trace {
         for shown in players {
             let Shown {
                 player,
+                aim,
                 zone_live,
                 is_burst,
             } = shown;
             put_vector(bytes, player.pos);
             bytes.extend(player.yaw.to_le_bytes());
             bytes.extend(player.pitch.to_le_bytes());
+            let (aim_yaw, aim_pitch) = aim.unwrap_or((player.yaw, player.pitch));
+            bytes.extend(aim_yaw.to_le_bytes());
+            bytes.extend(aim_pitch.to_le_bytes());
             bytes.extend(player.health.to_le_bytes());
             let flag = |set: bool, bit: u8| if set { bit } else { 0 };
             bytes.push(
@@ -246,6 +256,7 @@ mod tests {
         let grenades = [grenade(2, 0), grenade(3, 258), grenade(4, -7)];
         let shown = Shown {
             player: &player,
+            aim: Some((258, -3)),
             zone_live: true,
             is_burst: true,
         };
@@ -258,6 +269,7 @@ mod tests {
             floats([1.5, 0.0, -2.0]),
             35999i32.to_le_bytes().to_vec(),
             (-8900i32).to_le_bytes().to_vec(),
+            vec![2, 1, 0, 0, 0xfd, 0xff, 0xff, 0xff],
             vec![75, 0, 0, 0, 0b1111],
             vec![1, 0, 0, 0],
             vec![4, 3, 2, 1, 7],

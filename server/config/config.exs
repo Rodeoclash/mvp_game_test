@@ -40,9 +40,9 @@ config :fps_game, FpsGame.Rooms,
 # the same keys.
 config :fps_game, FpsGame.Sim,
   constants: [
-    action_seconds: 1.0,
+    action_seconds: 2.0,
     tick_rate: 60,
-    turn_rate_deg_per_s: 360.0,
+    turn_rate_deg_per_s: 720.0,
     move_speed: 10.5,
     # Walking speed and turn rate are multiplied by this while a player spends the time
     # that it left unused in the slice before
@@ -73,11 +73,11 @@ config :fps_game, FpsGame.Sim,
     # Added for the largest zone
     spread_zone_radius_deg: 0.0,
     fire_interval_ticks: 6,
-    bullet_speed: 200.0,
-    bullet_damage: 20,
+    bullet_speed: 400.0,
+    bullet_damage: 40,
     player_health: 100,
-    # Speed of a throw with full power, in metres per second
-    grenade_speed: 18.0,
+    # Speed of every throw, in metres per second
+    grenade_speed: 25.0,
     # Radius of the ball that a grenade is, in metres
     grenade_body_radius: 0.05,
     # Share of its speed into a surface with which a grenade bounces off it
@@ -92,11 +92,9 @@ config :fps_game, FpsGame.Sim,
     # Damage at the grenade itself, falling evenly to none at the radius
     grenade_damage: 100,
     # From the tick of the throw to the blast
-    grenade_fuse_ticks: 90,
+    grenade_fuse_ticks: 120,
     # Whole slices after the one of the throw in which its owner has no grenade
-    grenade_cooldown_slices: 2,
-    # Share of the slice that a throw reserves
-    grenade_reserve_fraction: 0.0
+    grenade_cooldown_slices: 2
   ]
 
 # Configure the endpoint
@@ -116,8 +114,8 @@ config :fps_game, FpsGameWeb.Presentation,
   mouse_sensitivity_cdeg_per_px: 10.0,
   # Metres that one step of the mouse wheel adds to the radius of a zone
   zone_resize_step_m: 0.5,
-  # Percent that one step of the mouse wheel adds to the power of a throw
-  grenade_power_step: 10
+  # Seconds of wall-clock time in which the camera turns onto what its player aims at
+  aim_ease_seconds: 0.12
 
 config :fps_game, FpsGameWeb.SandboxController,
   # The players to shoot at, in spawn order after the user's. The kinds are in

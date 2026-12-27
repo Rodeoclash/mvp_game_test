@@ -53,10 +53,10 @@ fn idle_ticks_are_banked_and_reserved_ones_are_not() {
         (idle().hold(IDLE, 60), 60),
         (idle().hold(IDLE, 20).hold(FORWARD, 10).hold(IDLE, 5), 50),
         (forward(60), 0),
-        // A jump is not idle either, but turns and throws take no tick at all.
+        // Whatever else a player does is not idle either.
         (idle().hold(JUMP, 3).hold(RIGHT, 5), 52),
-        (idle().turn(9000, 0).hold(IDLE, 9).turn(1, 1), 60),
-        (idle().throw(0, 4500, 50).turn(0, -4500), 60),
+        (idle().turn(9000, 0).hold(IDLE, 9).turn(1, 1), 44),
+        (idle().turn(0, 1200).throw().turn(0, -1200), 55),
         // The zone reserves 24 ticks.
         (idle().watch(anchor, 2.25), 36),
         (forward(10).watch(anchor, 2.25), 26),
@@ -136,7 +136,7 @@ fn the_first_frames_that_are_not_idle_are_the_burst() {
         .hold(IDLE, 4)
         .hold(JUMP, 1)
         .hold(BACK, 2)
-        .turn(1200, 0)
+        .hold(turn(600, 0), 1)
         .hold(CURVE, 1)
         .hold(FORWARD, 10);
     let state = rested(5);
@@ -194,35 +194,29 @@ fn the_core_tells_how_a_plan_may_go_on() {
     let sim = sim();
     let state = rested(3).encode();
     let mut plan = idle();
-    let look = turn(18000, 8000);
-    for (frame, left, turn_cap, standing_turn_cap, banks) in [
-        (None, 3, 900, u32::MAX, 60),
-        (Some(FORWARD), 2, 900, u32::MAX, 59),
-        (Some(IDLE), 2, 900, u32::MAX, 59),
-        (Some(look), 2, 900, u32::MAX, 59),
-        (Some(FAST_CURVE), 1, 900, u32::MAX, 58),
-        // In the air, the tick that a turn belongs to is idle, so it is no burst.
-        (Some(JUMP), 0, 600, 600, 57),
-        (Some(CURVE), 0, 600, 600, 56),
+    for (frame, left, turn_cap, banks) in [
+        (None, 3, 900, 60),
+        (Some(FORWARD), 2, 900, 59),
+        (Some(IDLE), 2, 900, 59),
+        (Some(turn(BURST_TURN_CAP, 0)), 1, 900, 58),
+        (Some(THROW), 0, 600, 57),
+        (Some(CURVE), 0, 600, 56),
+        (Some(JUMP), 0, 600, 55),
     ] {
         plan.frames.extend(frame);
         let expected = Burst {
             left,
             turn_cap,
-            standing_turn_cap,
             banks,
         };
         assert_eq!(sim.burst(&state, 0, &plan.encode()), Ok(expected));
         // A previewed state gives the same answer for an empty plan.
         let previewed = sim.preview(&state, 0, &plan.encode()).unwrap().state;
         let rest = sim.burst(&previewed, 0, &idle().encode()).unwrap();
-        assert_eq!(
-            (rest.left, rest.turn_cap, rest.standing_turn_cap),
-            (left, turn_cap, standing_turn_cap)
-        );
+        assert_eq!((rest.left, rest.turn_cap), (left, turn_cap));
     }
     let (end, _) = play(&sim, &rested(3), &[plan]);
-    assert_eq!(end.players[0].banked, 56);
+    assert_eq!(end.players[0].banked, 55);
 }
 
 #[test]

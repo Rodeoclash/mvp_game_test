@@ -33,6 +33,5 @@
   "grenade_radius": 6.0,
   "grenade_damage": 100,
   "grenade_fuse_ticks": 90,
-  "grenade_cooldown_slices": 2,
-  "grenade_reserve_fraction": 0.0
+  "grenade_cooldown_slices": 2
 }

@@ -3,33 +3,19 @@
 //! Little-endian: `u16 frame_count`, `has_zone: u8` (0 or 1), then with a zone
 //! `anchor: 3 x f32` and `radius: f32`, then the frames.
 //!
-//! A frame is `forward: i8`, `strafe: i8`, `flags: u8` (bit 0 = jump),
-//! `power: u8`, `yaw_delta: i16`, `pitch_delta: i16` in centidegrees. Positive yaw
-//! turns left seen from above, positive pitch looks up. A power of 1 to 100 throws a
-//! grenade at that percentage of the highest speed, along the view that the frame
-//! leaves. At most one frame of a plan does that; the others have 0.
+//! A frame is `forward: i8`, `strafe: i8`, `flags: u8` (bit 0 = jump, bit 1 = throw a
+//! grenade), `yaw_delta: i16`, `pitch_delta: i16` in centidegrees. Positive yaw turns
+//! left seen from above, positive pitch looks up. A grenade leaves along the view that
+//! its frame turns to. At most one frame of a plan throws.
 //!
-//! There are two kinds of frames:
+//! Every frame takes one tick, and its turn is capped. Frames missing up to the end of
+//! the slice mean "stand still". A zone reserves ticks at the end of the slice, which
+//! leaves room for fewer frames.
 //!
-//! - An instant frame neither walks nor jumps, but turns or throws. It takes no
-//!   tick and turns as far as it likes. A tick begins with all the instant frames
-//!   that come next. Those at the end of the plan belong to the first tick after the
-//!   last timed frame, so there has to be one.
-//! - Any other frame is timed: it takes one tick, and its turn is capped. A frame of
-//!   zeros is one, and idle.
-//!
-//! In the air, everything that turns the player within a tick is shortened to the
-//! cap of that tick when it is played. A plan cannot tell where that is, so it is
-//! not refused for it.
-//!
-//! Timed frames missing up to the end of the slice mean "stand still". A zone, and a
-//! throw if the config says so, reserve ticks at the end of the slice, which leaves
-//! room for fewer timed frames.
-//!
-//! The state says how many ticks a player has banked by being idle in the slice
-//! before, and that many timed frames of its plan, the first ones that are not idle,
-//! are burst frames: they walk faster and may turn farther. So whether a plan is
-//! valid depends on the state it is for.
+//! A frame of zeros is idle. The state says how many ticks a player has banked by
+//! being idle in the slice before, and that many frames of its plan, the first ones
+//! that are not idle, are burst frames: they walk faster and may turn farther. So
+//! whether a plan is valid depends on the state it is for.
 
 use crate::config::Config;
 use crate::error::SimError;
@@ -37,24 +23,23 @@ use crate::state::put_vector;
 
 pub const HEADER_LEN: usize = 3;
 pub const ZONE_LEN: usize = 16;
-pub const FRAME_LEN: usize = 8;
+pub const FRAME_LEN: usize = 7;
 
 const JUMP: u8 = 1;
-
-const MOST_POWER: u8 = 100;
+const THROW: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
     pub forward: i8,
     pub strafe: i8,
     pub jump: bool,
-    /// Percent of the highest speed at which it throws a grenade, or 0 for none.
-    pub power: u8,
+    /// Whether it throws a grenade.
+    pub throw: bool,
     pub yaw_delta: i16,
     pub pitch_delta: i16,
 }
 
-/// A frame that takes a tick, as it is played. The turn has already been made.
+/// A frame as it is played. The turn has already been made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Input {
     pub frame: Frame,
@@ -74,16 +59,6 @@ pub struct Plan {
     pub frames: Vec<Frame>,
 }
 
-/// Takes what the next tick consists of off the front of `frames`: the instant
-/// frames, then the timed one, or `None` if there is none left.
-pub fn next_tick<'a>(frames: &mut &'a [Frame]) -> (&'a [Frame], Option<Frame>) {
-    let count = frames.iter().take_while(|frame| !frame.is_timed()).count();
-    let (instant, rest) = frames.split_at(count);
-    let timed = rest.first().copied();
-    *frames = rest.get(1..).unwrap_or_default();
-    (instant, timed)
-}
-
 impl Frame {
     /// Whether nothing is asked for, neither walking nor jumping nor turning nor
     /// throwing.
@@ -91,49 +66,37 @@ impl Frame {
         *self == Frame::default()
     }
 
-    /// Whether it takes a tick.
-    pub fn is_timed(&self) -> bool {
-        self.forward != 0 || self.strafe != 0 || self.jump || self.is_idle()
-    }
-
-    /// Whether this timed frame is a burst frame for a player with `banked` ticks
-    /// left. If so, it takes one of them.
+    /// Whether this is a burst frame for a player with `banked` ticks left. If so, it
+    /// takes one of them.
     pub fn spend(&self, banked: &mut u16) -> bool {
         let is_burst = *banked > 0 && !self.is_idle();
         *banked -= u16::from(is_burst);
         is_burst
     }
 
-    fn decode(bytes: &[u8; FRAME_LEN]) -> Result<Frame, SimError> {
-        let [forward, strafe, flags, power, yaw0, yaw1, pitch0, pitch1] = *bytes;
+    /// Decodes a frame, checking its turn against `turn_cap` centidegrees.
+    fn decode(bytes: &[u8; FRAME_LEN], turn_cap: i64) -> Result<Frame, SimError> {
+        let [forward, strafe, flags, yaw0, yaw1, pitch0, pitch1] = *bytes;
         let frame = Frame {
             forward: forward as i8,
             strafe: strafe as i8,
             jump: flags & JUMP != 0,
-            power,
+            throw: flags & THROW != 0,
             yaw_delta: i16::from_le_bytes([yaw0, yaw1]),
             pitch_delta: i16::from_le_bytes([pitch0, pitch1]),
         };
         if !(-1..=1).contains(&frame.forward) || !(-1..=1).contains(&frame.strafe) {
             return Err(SimError::PlanBadMove);
         }
-        if flags & !JUMP != 0 {
+        if flags & !(JUMP | THROW) != 0 {
             return Err(SimError::PlanBadFlags);
         }
-        if power > MOST_POWER {
-            return Err(SimError::PlanBadThrow);
-        }
-        Ok(frame)
-    }
-
-    /// Checks its turn against `cap` centidegrees.
-    fn check_turn(&self, cap: i64) -> Result<(), SimError> {
-        let (yaw, pitch) = (i64::from(self.yaw_delta), i64::from(self.pitch_delta));
+        let (yaw, pitch) = (i64::from(frame.yaw_delta), i64::from(frame.pitch_delta));
         // Saturates because the configured turn rate has no upper bound.
-        if yaw * yaw + pitch * pitch > cap.saturating_mul(cap) {
+        if yaw * yaw + pitch * pitch > turn_cap.saturating_mul(turn_cap) {
             return Err(SimError::PlanTurnRate);
         }
-        Ok(())
+        Ok(frame)
     }
 }
 
@@ -153,8 +116,9 @@ impl Plan {
             bytes.extend(radius.to_le_bytes());
         }
         for frame in &self.frames {
-            let flags = if frame.jump { JUMP } else { 0 };
-            bytes.extend([frame.forward as u8, frame.strafe as u8, flags, frame.power]);
+            let flag = |set: bool, bit: u8| if set { bit } else { 0 };
+            let flags = flag(frame.jump, JUMP) | flag(frame.throw, THROW);
+            bytes.extend([frame.forward as u8, frame.strafe as u8, flags]);
             bytes.extend(frame.yaw_delta.to_le_bytes());
             bytes.extend(frame.pitch_delta.to_le_bytes());
         }
@@ -183,28 +147,27 @@ impl Plan {
         };
         let count = usize::from(u16::from_le_bytes([count0, count1]));
         let (frames, rest) = body.split_at_checked(FRAME_LEN * count).ok_or(encoding)?;
-        if count > config.most_frames() {
+        let (frames, _) = frames.as_chunks();
+        let mut plan = Plan {
+            zone,
+            frames: Vec::new(),
+        };
+        if count > usize::from(config.ticks_per_slice) {
             return Err(SimError::PlanTooLong);
         }
-        let frames = frames.as_chunks().0.iter();
-        let frames = frames.map(Frame::decode).collect::<Result<_, _>>()?;
-        let plan = Plan { zone, frames };
-
-        let timed = plan.timed().count();
-        let ends_instantly = plan.frames.last().is_some_and(|frame| !frame.is_timed());
-        if timed + usize::from(ends_instantly) > usize::from(config.ticks_per_slice) {
-            return Err(SimError::PlanTooLong);
-        }
-        let reserved = plan.reserved_ticks(config)?;
-        if timed > usize::from(config.ticks_per_slice.saturating_sub(reserved)) {
+        if count > usize::from(plan.free_ticks(config)?) {
             return Err(SimError::PlanOverBudget);
         }
-        if plan.frames.iter().filter(|frame| frame.power > 0).count() > 1 {
-            return Err(SimError::PlanBadThrow);
-        }
-        for frame in plan.timed() {
-            frame.check_turn(config.next_turn_cap(banked))?;
+        plan.frames.reserve_exact(count);
+        let mut throws = false;
+        for bytes in frames {
+            let frame = Frame::decode(bytes, config.next_turn_cap(banked))?;
+            if frame.throw && throws {
+                return Err(SimError::PlanBadThrow);
+            }
+            throws |= frame.throw;
             frame.spend(&mut banked);
+            plan.frames.push(frame);
         }
         Ok((plan, rest))
     }
@@ -220,34 +183,22 @@ impl Plan {
         }
     }
 
-    pub fn timed(&self) -> impl Iterator<Item = &Frame> {
-        self.frames.iter().filter(|frame| frame.is_timed())
-    }
-
     /// The ticks that a valid plan banks for the next slice.
     pub fn banks(&self, config: &Config) -> Result<u16, SimError> {
-        let spent = self.timed().filter(|frame| !frame.is_idle()).count() as u16;
-        let left = config
-            .ticks_per_slice
-            .saturating_sub(self.reserved_ticks(config)?);
-        Ok(left - spent)
+        let spent = self.frames.iter().filter(|frame| !frame.is_idle()).count();
+        Ok(self.free_ticks(config)? - spent as u16)
     }
 
-    /// Checks the zone. Returns the ticks that it and the throw reserve.
-    fn reserved_ticks(&self, config: &Config) -> Result<u16, SimError> {
-        let zone = match self.zone {
+    /// Checks the zone. Returns the ticks that it leaves for frames.
+    fn free_ticks(&self, config: &Config) -> Result<u16, SimError> {
+        let reserved = match self.zone {
             None => 0,
             Some(zone) if zone.anchor.iter().all(|value| value.is_finite()) => {
                 config.zone_reserved_ticks(zone.radius)?
             }
             Some(_) => return Err(SimError::PlanBadZone),
         };
-        let throw = if self.frames.iter().any(|frame| frame.power > 0) {
-            config.grenade_reserved_ticks()
-        } else {
-            0
-        };
-        Ok(zone.saturating_add(throw))
+        Ok(config.ticks_per_slice - reserved)
     }
 }
 
@@ -282,25 +233,23 @@ mod tests {
         forward: 0,
         strafe: 0,
         jump: false,
-        power: 0,
+        throw: false,
         yaw_delta: 0,
         pitch_delta: 0,
     };
     const WALK: Frame = Frame { forward: 1, ..IDLE };
     const JUMP: Frame = Frame { jump: true, ..IDLE };
-    const LOOK: Frame = Frame {
-        yaw_delta: -18000,
-        pitch_delta: 9000,
+    const THROW: Frame = Frame {
+        throw: true,
         ..IDLE
     };
-    const THROW: Frame = Frame { power: 50, ..IDLE };
 
-    /// Walks and turns.
-    fn curve(yaw_delta: i16, pitch_delta: i16) -> Frame {
+    /// Only turns.
+    fn turn(yaw_delta: i16, pitch_delta: i16) -> Frame {
         Frame {
             yaw_delta,
             pitch_delta,
-            ..WALK
+            ..IDLE
         }
     }
 
@@ -329,40 +278,16 @@ mod tests {
             forward: 1,
             strafe: -1,
             jump: true,
-            power: 100,
+            throw: false,
             yaw_delta: 258,
             pitch_delta: -2,
         };
-        let bytes = [1, 0, 0, 1, 0xff, 1, 100, 0x02, 0x01, 0xfe, 0xff];
+        let bytes = [1, 0, 0, 1, 0xff, 1, 0x02, 0x01, 0xfe, 0xff];
         assert_eq!(plan(&[frame]), bytes);
+        assert_eq!(plan(&[THROW]), [1, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
         let zone = plan_with_zone(&[], [1.0, -2.0, 3.5], 0.75);
         let floats = [1f32, -2.0, 3.5, 0.75].map(f32::to_le_bytes);
         assert_eq!(zone, [&[0, 0, 1], floats.as_flattened()].concat());
-    }
-
-    #[test]
-    fn frames_that_neither_walk_nor_jump_but_turn_or_throw_are_instant() {
-        for frame in [LOOK, THROW, Frame { power: 1, ..LOOK }] {
-            assert!(!frame.is_timed(), "{frame:?}");
-        }
-        for frame in [IDLE, WALK, JUMP, curve(5, 0), Frame { power: 1, ..WALK }] {
-            assert!(frame.is_timed(), "{frame:?}");
-        }
-    }
-
-    #[test]
-    fn a_tick_begins_with_all_instant_frames_that_come_next() {
-        let frames = [LOOK, THROW, WALK, WALK, IDLE, LOOK];
-        let mut rest = &frames[..];
-        let next = [(); 5].map(|()| next_tick(&mut rest));
-        let expected = [
-            (&[LOOK, THROW][..], Some(WALK)),
-            (&[], Some(WALK)),
-            (&[], Some(IDLE)),
-            (&[LOOK], None),
-            (&[], None),
-        ];
-        assert_eq!(next, expected);
     }
 
     #[test]
@@ -404,12 +329,12 @@ mod tests {
         let plans = [
             Plan {
                 zone: Some(zone),
-                frames: vec![LOOK, WALK, THROW],
+                frames: vec![turn(-600, 0), WALK, THROW],
             },
             Plan::default(),
             Plan {
                 zone: None,
-                frames: vec![curve(258, -2)],
+                frames: vec![turn(258, -2)],
             },
         ];
         let bytes = plans.clone().map(|plan| plan.encode()).concat();
@@ -440,78 +365,45 @@ mod tests {
     }
 
     #[test]
-    fn zone_takes_its_reservation_from_the_timed_frames() {
+    fn zone_takes_its_reservation_from_the_frames() {
         // The largest zone reserves 48 of 60 ticks, the middle one 24.
         for (radius, most) in [(0.5, 60), (2.25, 36), (4.0, 12)] {
-            let with = |frames: &[Frame]| check(&plan_with_zone(frames, [0.0; 3], radius));
-            assert_eq!(with(&vec![IDLE; most]), Ok(()));
             let error = if most == 60 {
                 SimError::PlanTooLong
             } else {
                 SimError::PlanOverBudget
             };
-            assert_eq!(with(&vec![IDLE; most + 1]), Err(error));
-            // Turns take nothing of it, also after the last tick that is left.
-            let turning = [LOOK, WALK].repeat(most);
-            assert_eq!(with(&turning), Ok(()));
-            let ends = [&turning[..], &[LOOK]].concat();
-            let expected = if most == 60 { Err(error) } else { Ok(()) };
-            assert_eq!(with(&ends), expected);
+            // It makes no difference what the frames do.
+            for frame in [IDLE, WALK, turn(1, 0)] {
+                let with = |count| check(&plan_with_zone(&vec![frame; count], [0.0; 3], radius));
+                assert_eq!(with(most), Ok(()));
+                assert_eq!(with(most + 1), Err(error));
+            }
+            let throwing = [&[THROW][..], &vec![WALK; most]].concat();
+            let with = |frames| check(&plan_with_zone(frames, [0.0; 3], radius));
+            assert_eq!(with(&throwing[..most]), Ok(()));
+            assert_eq!(with(&throwing), Err(error));
         }
     }
 
     #[test]
-    fn a_throw_reserves_its_share_on_top_of_the_zone() {
-        let costly = Config::parse(&config_with("grenade_reserve_fraction", json!(0.6))).unwrap();
-        let free = Config::parse(CONFIG).unwrap();
-        for (config, zone, most) in [
-            (&free, None, 60),
-            (&free, Some(2.25), 36),
-            // 36 ticks, and 24 for the zone.
-            (&costly, None, 24),
-            (&costly, Some(2.25), 0),
-            (&costly, Some(4.0), 0),
-        ] {
-            let decode = |ticks: usize| {
-                let frames = [&[THROW][..], &vec![IDLE; ticks]].concat();
-                let zone = zone.map(|radius| Zone {
-                    anchor: [0.0; 3],
-                    radius,
-                });
-                Plan::decode(&Plan { zone, frames }.encode(), 0, config)
-            };
-            assert_eq!(decode(most).unwrap().banks(config), Ok(most as u16));
-            assert!(decode(most + 1).is_err(), "{zone:?} {most}");
-        }
-    }
-
-    #[test]
-    fn a_plan_throws_at_most_once_and_with_at_most_full_power() {
-        let with_power = |power| Frame { power, ..WALK };
-        for power in [1, 100] {
-            assert_eq!(check(&plan(&[with_power(power), IDLE])), Ok(()));
-        }
-        for frames in [&[with_power(101)][..], &[THROW, WALK, THROW]] {
-            assert_eq!(check(&plan(frames)), Err(SimError::PlanBadThrow));
+    fn a_plan_throws_at_most_once() {
+        let walking = Frame {
+            throw: true,
+            ..WALK
+        };
+        assert_eq!(check(&plan(&[walking, IDLE])), Ok(()));
+        for frames in [[THROW, WALK, THROW], [IDLE, walking, walking]] {
+            assert_eq!(check(&plan(&frames)), Err(SimError::PlanBadThrow));
         }
     }
 
     #[test]
     fn plan_longer_than_a_slice_is_rejected() {
-        let turning = [LOOK, WALK].repeat(60);
-        assert_eq!(check(&plan(&turning)), Ok(()));
-        // One more to look, throw and look back. No client needs more than that.
-        let throwing = [&[THROW, LOOK][..], &turning].concat();
-        assert_eq!(check(&plan(&throwing)), Ok(()));
-        for frames in [
-            vec![IDLE; 61],
-            [&[IDLE; 60][..], &[LOOK]].concat(),
-            [&[LOOK][..], &throwing].concat(),
-            vec![LOOK; 123],
-        ] {
-            assert_eq!(check(&plan(&frames)), Err(SimError::PlanTooLong));
+        for frame in [IDLE, WALK, turn(1, 0)] {
+            assert_eq!(check(&plan(&[frame; 60])), Ok(()));
+            assert_eq!(check(&plan(&[frame; 61])), Err(SimError::PlanTooLong));
         }
-        assert_eq!(check(&plan(&[LOOK; 122])), Ok(()));
     }
 
     #[test]
@@ -534,43 +426,45 @@ mod tests {
     #[test]
     fn unknown_flags_are_rejected() {
         let mut bytes = plan(&[IDLE]);
-        bytes[HEADER_LEN + 2] = 2;
-        assert_eq!(check(&bytes), Err(SimError::PlanBadFlags));
+        for flags in [4, 0x80] {
+            bytes[HEADER_LEN + 2] = flags;
+            assert_eq!(check(&bytes), Err(SimError::PlanBadFlags));
+        }
     }
 
     #[test]
-    fn turn_rate_caps_the_combined_view_delta_of_timed_frames() {
-        assert_eq!(check(&plan(&[curve(-600, 0), curve(360, 480)])), Ok(()));
-        for (yaw, pitch) in [(601, 0), (0, -601), (600, 1), (-32768, 0)] {
-            assert_eq!(
-                check(&plan(&[curve(yaw, pitch)])),
-                Err(SimError::PlanTurnRate)
-            );
-            let jump = Frame {
-                yaw_delta: yaw,
-                pitch_delta: pitch,
-                ..JUMP
+    fn turn_rate_caps_the_combined_view_delta_whatever_else_a_frame_does() {
+        for other in [IDLE, WALK, JUMP, THROW] {
+            let with = |yaw_delta, pitch_delta| {
+                let frame = Frame {
+                    yaw_delta,
+                    pitch_delta,
+                    ..other
+                };
+                check(&plan(&[frame]))
             };
-            assert_eq!(check(&plan(&[jump])), Err(SimError::PlanTurnRate));
-            let standing = Frame {
-                jump: false,
-                ..jump
-            };
-            assert_eq!(check(&plan(&[standing])), Ok(()));
+            for (yaw, pitch) in [(-600, 0), (360, 480)] {
+                assert_eq!(with(yaw, pitch), Ok(()));
+            }
+            for (yaw, pitch) in [(601, 0), (0, -601), (600, 1), (-32768, 0)] {
+                assert_eq!(with(yaw, pitch), Err(SimError::PlanTurnRate));
+            }
         }
     }
 
     #[test]
     fn banked_ticks_raise_the_turn_cap_of_the_first_busy_frames() {
-        let fast = curve(720, 540);
+        let fast = turn(720, 540);
         for (banked, frames, expected) in [
             (0, &[fast][..], Err(SimError::PlanTurnRate)),
             (1, &[fast], Ok(())),
-            (1, &[curve(901, 0)], Err(SimError::PlanTurnRate)),
-            // Idle and instant frames take none, whatever else a frame does takes one.
-            (1, &[IDLE, LOOK, IDLE, THROW, fast], Ok(())),
+            (1, &[turn(901, 0)], Err(SimError::PlanTurnRate)),
+            // Idle frames take none, whatever else a frame does takes one.
+            (1, &[IDLE, IDLE, fast], Ok(())),
             (1, &[fast, fast], Err(SimError::PlanTurnRate)),
-            (2, &[fast, IDLE, LOOK, fast, curve(600, 0)], Ok(())),
+            (2, &[fast, IDLE, fast, turn(600, 0)], Ok(())),
+            (1, &[turn(1, 0), fast], Err(SimError::PlanTurnRate)),
+            (1, &[THROW, fast], Err(SimError::PlanTurnRate)),
             (1, &[WALK, fast], Err(SimError::PlanTurnRate)),
             (1, &[JUMP, fast], Err(SimError::PlanTurnRate)),
             (2, &[WALK, fast], Ok(())),
@@ -595,7 +489,7 @@ mod tests {
         for (zone, frames, expected) in [
             (None, vec![], 60),
             (None, vec![WALK; 60], 0),
-            (None, vec![LOOK, IDLE, THROW, WALK, LOOK], 59),
+            (None, vec![turn(1, 0), IDLE, THROW, WALK, IDLE], 57),
             (zone(2.25), vec![WALK; 10], 26),
             (zone(4.0), vec![WALK; 12], 0),
         ] {
@@ -607,24 +501,28 @@ mod tests {
     #[test]
     fn huge_turn_rate_allows_any_delta() {
         let config = Config::parse(&config_with("turn_rate_deg_per_s", json!(1e38))).unwrap();
-        let plan = plan(&[curve(i16::MIN, i16::MIN)]);
+        let plan = plan(&[turn(i16::MIN, i16::MIN)]);
         assert!(Plan::decode(&plan, 0, &config).is_ok());
     }
 
     #[test]
     fn first_failure_wins() {
+        let fast = turn(i16::MAX, 0);
         let bad_everything = Frame {
             forward: 2,
-            power: 101,
-            yaw_delta: i16::MAX,
-            ..IDLE
+            throw: true,
+            ..fast
         };
         assert_eq!(
-            check(&plan(&[bad_everything; 123])),
+            check(&plan(&[bad_everything; 61])),
             Err(SimError::PlanTooLong)
         );
         assert_eq!(check(&plan(&[bad_everything])), Err(SimError::PlanBadMove));
-        let fast = curve(i16::MAX, 0);
+        // The first bad frame counts.
+        assert_eq!(
+            check(&plan(&[fast, bad_everything])),
+            Err(SimError::PlanTurnRate)
+        );
         let with_zone =
             |count, radius| check(&plan_with_zone(&vec![fast; count], [0.0; 3], radius));
         assert_eq!(with_zone(61, 9.0), Err(SimError::PlanTooLong));

@@ -21,17 +21,15 @@ const REST_SPEED: f32 = 0.3;
 /// and flat next to it is a shelter.
 const BLAST_RISE: f32 = 0.3;
 
-/// The grenade that `thrower` throws along its view with `power` percent of the
-/// highest speed, as it leaves the eye.
-fn thrown(owner: u8, thrower: &Player, power: u8, config: &Config) -> Grenade {
-    let speed = config.grenade_speed * f32::from(power) / 100.0;
+/// The grenade that `thrower` throws along its view, as it leaves the eye.
+fn thrown(owner: u8, thrower: &Player, config: &Config) -> Grenade {
     // Rapier applies all of a tick's gravity before it moves a body. Half a tick of it
     // on top puts every position on the parabola.
     let lead = Vector::Y * (config.gravity * config.dt / 2.0);
     Grenade {
         owner,
         pos: eye(thrower, config).into(),
-        vel: (view_direction(thrower) * speed + lead).into(),
+        vel: (view_direction(thrower) * config.grenade_speed + lead).into(),
         angvel: [0.0; 3],
         fuse: config.grenade_fuse_ticks.into(),
         at_rest: false,
@@ -39,12 +37,11 @@ fn thrown(owner: u8, thrower: &Player, power: u8, config: &Config) -> Grenade {
     }
 }
 
-/// Throws the grenade of the player at `index`, if there is one, from where
-/// `thrower` stands and looks, which is that player at the moment of the throw. The
-/// dead have none, nor do those whose last one is not forgotten yet.
-pub fn throw(index: usize, thrower: &Player, power: u8, state: &mut State, config: &Config) {
+/// Throws the grenade of the player at `index`, if there is one, from where it stands
+/// and looks. The dead have none, nor do those whose last one is not forgotten yet.
+pub fn throw(index: usize, state: &mut State, config: &Config) {
     if state.can_throw(index) {
-        let grenade = thrown(index as u8, thrower, power, config);
+        let grenade = thrown(index as u8, &state.players[index], config);
         state.grenades.push(grenade);
     }
 }
@@ -89,12 +86,11 @@ fn flight(mut grenade: Grenade, config: &Config, level: &Level) -> impl Iterator
 /// blast.
 pub fn path(
     thrower: &Player,
-    power: u8,
     config: &Config,
     level: &Level,
 ) -> impl Iterator<Item = [f32; 3]> {
     // Whose it is does not change where it goes.
-    flight(thrown(0, thrower, power, config), config, level)
+    flight(thrown(0, thrower, config), config, level)
 }
 
 /// The blast that a live grenade is going to make.

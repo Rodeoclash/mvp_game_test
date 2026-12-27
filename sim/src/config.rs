@@ -56,7 +56,7 @@ pub struct Config {
     pub bullet_speed: f32,
     pub bullet_damage: u32,
     pub player_health: u32,
-    /// The most at which a grenade leaves the thrower's eye.
+    /// At which a grenade leaves the thrower's eye.
     pub grenade_speed: f32,
     /// Of the ball that a grenade is.
     pub grenade_body_radius: f32,
@@ -75,8 +75,6 @@ pub struct Config {
     pub grenade_fuse_ticks: u16,
     /// Whole slices after the one of the throw in which its owner has no other.
     pub grenade_cooldown_slices: u8,
-    /// Share of the slice that a throw reserves.
-    pub grenade_reserve_fraction: f32,
 
     /// Derived: simulation ticks in one action slice.
     #[serde(skip)]
@@ -125,7 +123,6 @@ impl Config {
             config.grenade_restitution,
             config.grenade_friction,
             config.grenade_roll_damping,
-            config.grenade_reserve_fraction,
         ];
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
             || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
@@ -150,7 +147,6 @@ impl Config {
             || config.grenade_body_radius > config.player_radius
             || config.grenade_damage == 0
             || config.grenade_fuse_ticks == 0
-            || config.grenade_reserve_fraction > 1.0
             // One more has to fit into the state.
             || config.grenade_cooldown_slices == u8::MAX
         {
@@ -171,13 +167,7 @@ impl Config {
         Ok(config)
     }
 
-    /// The most frames that a plan can have: a turn before every tick, and a throw
-    /// that needs one more to look and one to look back.
-    pub fn most_frames(&self) -> usize {
-        2 * usize::from(self.ticks_per_slice) + 2
-    }
-
-    /// Longest view delta of the next timed frame of a player with `banked` ticks left.
+    /// Longest view delta of the next frame of a player with `banked` ticks left.
     pub fn next_turn_cap(&self, banked: u16) -> i64 {
         if banked > 0 {
             self.burst_turn_cap
@@ -212,13 +202,6 @@ impl Config {
         }
         let share = f64::from(self.zone_max_reserve_fraction) * self.zone_size(radius);
         Ok((f64::from(self.ticks_per_slice) * share).round() as u16)
-    }
-
-    /// Ticks at the end of the slice that a throw takes from the plan. Half a
-    /// tick rounds up.
-    pub fn grenade_reserved_ticks(&self) -> u16 {
-        let share = f64::from(self.grenade_reserve_fraction);
-        (f64::from(self.ticks_per_slice) * share).round() as u16
     }
 }
 
@@ -346,7 +329,6 @@ mod tests {
             "grenade_restitution",
             "grenade_friction",
             "grenade_roll_damping",
-            "grenade_reserve_fraction",
         ] {
             assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
             for value in [-0.1, 1e39] {
@@ -384,14 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn a_throw_reserves_its_share_of_the_slice() {
-        for (fraction, ticks) in [(0.0, 0), (0.6, 36), (0.625, 38), (1.0, 60)] {
-            let config = parse_with("grenade_reserve_fraction", json!(fraction)).unwrap();
-            assert_eq!(config.grenade_reserved_ticks(), ticks, "{fraction}");
-        }
-    }
-
-    #[test]
     fn combat_values_have_upper_bounds() {
         for (key, highest, too_high) in [
             ("eye_height", 1.8, 1.81),
@@ -400,7 +374,6 @@ mod tests {
             ("zone_max_reserve_fraction", 1.0, 1.01),
             ("grenade_restitution", 1.0, 1.01),
             ("grenade_body_radius", 0.4, 0.41),
-            ("grenade_reserve_fraction", 1.0, 1.01),
             ("spread_base_deg", 180.0, 181.0),
         ] {
             assert!(parse_with(key, json!(highest)).is_ok(), "{key}");

@@ -22,9 +22,9 @@ just test-all    # every test suite
 3. Choose a level if you like. Anyone in the lobby can, and the room keeps it for later matches.
 4. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
-Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+Everyone plans the next two seconds of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
 
-Time that you leave unused is not lost. Every moment in which you neither walk nor jump, and which no zone takes, is banked for the next slice: for that long you run one and a half times as fast, and turn faster while you do. Banked time that you do not use then is gone.
+Time that you leave unused is not lost. Every moment in which you do nothing, and which no zone takes, is banked for the next slice: for that long you run and turn one and a half times as fast. Banked time that you do not use then is gone.
 
 | Level | What it is like |
 | --- | --- |
@@ -47,10 +47,10 @@ Anyone in the lobby can add bots: choose a style and press "Add bot". "Remove" n
 | Rusher | Runs at you with a small zone |
 | Strafer | Walks sideways while it faces you |
 | Peeker | Walks for a moment, then stands and shoots |
-| Sieger | Throws grenades over walls at players it cannot see, and otherwise plays like a peeker |
-| Adaptive | Picks a new tactic every second, such as holding, flanking, or getting above you, and learns during the match what works against whom |
+| Sieger | Throws grenades at players who look the other way or have just gone out of sight, and otherwise plays like a peeker |
+| Adaptive | Picks a new tactic every slice, such as holding, flanking, or getting above you, and learns during the match what works against whom |
 
-Out of sight of everyone, all but the camper come looking for the nearest player. Every bot runs from a grenade. Bots know where everyone is, and find their way to other floors.
+Bots see only what is in front of them, in a cone of 90 degrees, and not through walls. When they see nobody, all but the camper go to where they last saw someone, or search the level, other floors included. Every bot runs from a grenade that it sees.
 
 To see how the styles do against each other, run `just selfplay`. It plays bots against bots on every level and prints the results. `just selfplay map=office01 matches=4` is quicker, and `move_speed=9` or any other constant tries out a value.
 
@@ -69,13 +69,13 @@ The page is served without encryption, so only do this on a network that you tru
 | Input | While planning |
 | --- | --- |
 | W A S D | Move |
-| Mouse | Turn, for free while you stand and at a limited rate while you move or are in the air (click the page first; Escape releases the mouse) |
+| Mouse | Turn, at a limited rate; takes time while you stand, and none on top of moving, waiting, or falling (click the page first; Escape releases the mouse) |
 | Space | Jump |
 | F (hold) | Wait, which banks time for a burst in the next slice |
-| Left click | Place the zone on the point under the crosshair, or move it there. After G: throw at this point of the plan |
-| Mouse wheel | Resize the zone; a larger one leaves less time to move. After G: change the power of the throw, by 10% per step |
+| Left click | Place the zone on the point under the crosshair, or move it there. After G: throw at this point of the plan, for a moment of its time |
+| Mouse wheel | Resize the zone; a larger one leaves less time to move |
 | Right click | Remove the throw, or else the zone |
-| G | Get a throw ready, which follows your view; press it again to take the throw back |
+| G | Get a throw ready, which follows your view: look up to throw farther; press it again to take the throw back |
 | E | Use the last slice's zone again, if its anchor is in view and there is time left for its size |
 | R | Rewind to the start of the slice and clear the plan, with its zone and throw |
 | Enter | Ready; press it again to change the plan while there is time. In the sandbox: play the slice |
@@ -84,11 +84,11 @@ The page is served without encryption, so only do this on a network that you tru
 | Tab (hold) | Scoreboard, in a match only |
 | ` (backquote) | Open or close the tuning panel, in the sandbox only |
 
-Time in the slice passes only while you walk, jump, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
+Time in the slice passes only while you walk, jump, turn, throw, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
 The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. A player is covered when the middle of the body is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
 
-A grenade flies where you look: look up for a lob, and set the power with the mouse wheel. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan. It leaves from where you are then, and costs no time. It goes off one and a half seconds of game time after the throw, so always in a later slice, and hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
+A grenade always leaves at the same speed and flies where you look: only how far up you look decides how far it goes, about 30 m at most on level ground. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan, and it leaves from where you are then. It goes off two seconds of game time after the throw, so in the next slice, unless you throw as the slice begins. It hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
 
 ## Sandbox
 

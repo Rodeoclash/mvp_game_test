@@ -15,6 +15,7 @@ mod fixtures;
 mod grenade;
 mod level;
 pub mod map;
+mod memory;
 mod movement;
 mod nav;
 mod physics;
@@ -33,7 +34,6 @@ use crate::map::{Map, Spawn};
 use crate::movement::Mover;
 use crate::nav::Nav;
 use crate::plan::Plan;
-use crate::resolve::Ghost;
 pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::state::{Player, State};
@@ -43,12 +43,8 @@ use crate::state::{Player, State};
 pub struct Burst {
     /// Banked ticks that the plan has not spent.
     pub left: u32,
-    /// Largest view delta of the plan's next frame if that walks or jumps, in
-    /// centidegrees.
+    /// Largest view delta of the plan's next frame, in centidegrees.
     pub turn_cap: u32,
-    /// The same if it only turns: `u32::MAX`, for no cap, on the ground, and what a
-    /// tick allows in the air.
-    pub standing_turn_cap: u32,
     /// Ticks that the plan would bank for the next slice if nothing were added.
     pub banks: u32,
 }
@@ -85,12 +81,12 @@ impl Sim {
         })
     }
 
-    /// Ticks in one slice, and so the most timed frames a plan can have.
+    /// Ticks in one slice, and so the most frames a plan can have.
     pub fn ticks_per_slice(&self) -> u32 {
         self.config.ticks_per_slice.into()
     }
 
-    /// Largest view delta of a timed frame that is no burst frame, in centidegrees. See
+    /// Largest view delta of a frame that is no burst frame, in centidegrees. See
     /// [`Sim::burst`] for the cap of a certain frame.
     pub fn turn_cap(&self) -> u32 {
         saturated(self.config.turn_cap)
@@ -99,38 +95,27 @@ impl Sim {
     /// What the encoded `plan` so far makes of the time that the player at index
     /// `player` has banked in `state`, and how far its next frame may turn.
     pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
-        let mut state = State::decode(state)?;
-        let banked = state.player_mut(player)?.banked;
-        let plan = Plan::decode(plan, banked, &self.config)?;
-        let mut ghost = Ghost::new(self, &state.players, player as usize);
-        ghost.play(&plan.frames, plan.timed().count());
-        let left = ghost.player.banked;
+        let mut left = State::decode(state)?.player_mut(player)?.banked;
+        let plan = Plan::decode(plan, left, &self.config)?;
+        for frame in &plan.frames {
+            frame.spend(&mut left);
+        }
         Ok(Burst {
             left: left.into(),
             turn_cap: saturated(self.config.next_turn_cap(left)),
-            standing_turn_cap: if ghost.player.grounded {
-                u32::MAX
-            } else {
-                self.turn_cap()
-            },
             banks: plan.banks(&self.config)?.into(),
         })
     }
 
-    /// Ticks that a zone of `radius` takes from the timed frames of its plan.
+    /// Ticks that a zone of `radius` takes from the frames of its plan.
     pub fn zone_reserved_ticks(&self, radius: f32) -> Result<u32, SimError> {
         self.config.zone_reserved_ticks(radius).map(u32::from)
-    }
-
-    /// Ticks that a throw takes from the timed frames of its plan.
-    pub fn grenade_reserved_ticks(&self) -> u32 {
-        self.config.grenade_reserved_ticks().into()
     }
 
     /// Where the grenade that the encoded `plan` of the player at index `player`
     /// throws would be after each tick up to its blast, whether or not the player
     /// has one. The first position is one tick after it left the eye, the last is that
-    /// of the blast. Empty if the plan has no throw.
+    /// of the blast. Empty if the plan has no throw, or the player is dead.
     pub fn grenade_path(
         &self,
         state: &[u8],
@@ -142,12 +127,14 @@ impl Sim {
 
     /// The encoded plan of a bot that plays the player at index `player` in this
     /// `style`. Always valid, and always the same for the same arguments. A dead
-    /// player and one without living enemies get the empty plan.
+    /// player gets the empty plan.
+    ///
+    /// The bot acts on what is in its view in `state` and on its memory, never on
+    /// anything else that the state holds.
     ///
     /// `memory` is what the bot's last plan came with, or empty for a bot that has
     /// played nothing yet. One that is damaged, or from another version, player or
-    /// match size, counts as empty. Only [`Style::Adaptive`] remembers anything; the
-    /// others ignore it and return an empty one.
+    /// match size, counts as empty. Bots of every style have one, never empty.
     pub fn bot_plan(
         &self,
         state: &[u8],
@@ -220,12 +207,10 @@ impl Sim {
     /// Advances only the player at index `player` by exactly the frames in its
     /// encoded `plan`, without ending the slice. Previewing two plans in turn
     /// equals previewing their concatenation, if both name the same zone: a zone
-    /// belongs to its plan and is not remembered in the state. In the air, that holds
-    /// only if a turn that takes no tick is not cut off from the frame after it, as
-    /// they share one cap. Each plan has to
+    /// belongs to its plan and is not remembered in the state. Each plan has to
     /// respect the budget by itself; the caller limits the total. The state that
-    /// comes back holds what is left of the banked time. The others
-    /// block the way from where they are in `state`. A throw is only checked; see
+    /// comes back holds what is left of the banked time. The others block the way
+    /// from where they are in `state`. A throw is only checked; see
     /// [`Sim::grenade_path`].
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)

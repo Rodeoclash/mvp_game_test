@@ -7,39 +7,38 @@
 //! it neither knows how the shots of the coming slice are going to scatter, nor what
 //! anyone has planned.
 //!
-//! What it knows about the past is its memory, which the caller keeps from slice to
-//! slice. Little-endian: `u8 version`, `u8 player_count`, `u8 seat`, the index of the
-//! player it plays, `u32 slice_index` of the state it planned for, `u8 tactic` that
-//! it picked then, or 255, `u8 target`, the index of the enemy it dealt with, `u8
-//! contact` (0 or 1), whether it saw that enemy, `u8 quiet`, the slices since
-//! anything happened to it, then per player:
+//! Of everyone out of its view it knows only where it saw them last. It plays through
+//! as if the enemy it goes for were still there, and nobody else around.
 //!
-//! - `pos: 3 x f32`, `health: u32`, `frags: i32` in that state,
-//! - `still: u8`, `rushes: u8`, `retreats: u8`, `dodges: u8`, `throws: u8`: how much
-//!   it tends to that, up to 255,
+//! What it has learned stands behind the memory that every bot has, see
+//! [`crate::memory`]. Little-endian: `u8 tactic` that it picked in the slice before, or
+//! 255, `u8 target`, the index of the enemy it dealt with, `u8 contact` (0 or 1),
+//! whether it saw that enemy, `u8 quiet`, the slices since anything happened to it,
+//! then per player:
+//!
+//! - `still: u8`, `rushes: u8`, `retreats: u8`, `dodges: u8`: how much it tends to
+//!   that, up to 255,
 //! - `failed: u8`, the tactic that has just failed against that player, or 255,
 //! - for enemies out of sight and then for those in sight, per tactic `value: i16`,
 //!   what it has brought against that player on average, in percent of a life, and
 //!   `tries: u8`. In the record of its own seat, what it has brought against anyone.
 //!
-//! At the end is a `u64` checksum of everything before it. A memory that is damaged
-//! or belongs to something else counts as empty.
+//! If that is missing or makes no sense, it has learned nothing yet.
 
 use rapier3d::prelude::Vector;
 
-use crate::bot::{Bot, Style, Target};
+use crate::bot::{Bot, Style, Target, is_in_view, prefixed};
 use crate::combat::center;
 use crate::config::Config;
 use crate::map::Spawn;
-use crate::plan::Plan;
+use crate::memory::Memory;
+use crate::plan::{Frame, Plan};
 use crate::resolve;
 use crate::rng::Rng;
-use crate::state::{Player, State, put_vector, state_hash};
+use crate::state::{Player, State, state_hash};
 
-const VERSION: u8 = 2;
-const HEADER_LEN: usize = 11;
-const RECORD_LEN: usize = 26 + 3 * 2 * TACTICS.len();
-const CHECKSUM_LEN: usize = 8;
+const HEADER_LEN: usize = 4;
+const RECORD_LEN: usize = 5 + 3 * 2 * TACTICS.len();
 const NO_TACTIC: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +83,8 @@ const DOUBT: f32 = 2.0;
 /// Shares of what it can walk in a slice: a player who moves less stands still, and
 /// one who comes closer or gets away by more than the other rushes or retreats.
 /// Whoever moves otherwise dodges.
-const STILL_SHARE: f32 = 0.2;
-const CLOSING_SHARE: f32 = 0.35;
+const STILL_SHARE: f32 = 0.1;
+const CLOSING_SHARE: f32 = 0.2;
 /// How far around the place where the enemy would see it first a flank stays.
 const DETOUR_RADIUS: f32 = 4.0;
 /// The most a flank is longer than the shortest way.
@@ -95,15 +94,14 @@ const PLACES: usize = 160;
 /// Radius of the zone around an enemy while it goes somewhere, in metres.
 const AIMED_RADIUS: f32 = 1.0;
 /// Quiet slices that make it no more impatient.
-const MOST_QUIET: u8 = 6;
+const MOST_QUIET: u8 = 4;
 
 /// What things are worth, in percent of a life. A frag counts beside what the enemies
 /// lose, and a death beside what it loses itself.
 const FRAG: f32 = 100.0;
 const HURT: f32 = 0.6;
 const DEATH: f32 = 50.0;
-/// To have the enemy in view as the slice ends, while that one does not have it. Where
-/// they look does not matter, as they can turn before the next one.
+/// To have the enemy in view as the slice ends, while that one does not have it.
 const EDGE: f32 = 25.0;
 /// A metre closer to the enemy, and how much more of that for every quiet slice.
 const METRE: f32 = 0.5;
@@ -147,16 +145,11 @@ struct Habits {
     rushes: u8,
     retreats: u8,
     dodges: u8,
-    /// Set by a throw, from where it fades, as nobody can throw in every slice.
-    throws: u8,
 }
 
-/// What it remembers of a player.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What it has learned about a player.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Record {
-    pos: [f32; 3],
-    health: u32,
-    frags: i32,
     habits: Habits,
     failed: Option<Tactic>,
     /// By whether the enemy was in sight, then by tactic.
@@ -172,46 +165,13 @@ struct Last {
     contact: bool,
 }
 
+/// What it has learned in the match.
 #[derive(Clone, Debug, PartialEq)]
-struct Memory {
-    seat: usize,
-    slice_index: u32,
+pub struct Lessons {
     last: Option<Last>,
     quiet: u8,
     /// By player index.
     records: Vec<Record>,
-}
-
-/// Plans a slice and remembers it.
-pub fn plan(bot: &Bot, memory: &[u8]) -> (Plan, Vec<u8>) {
-    let state = bot.state;
-    let mut memory = Memory::decode(memory)
-        .filter(|memory| memory.seat == bot.index && memory.records.len() == state.players.len())
-        .unwrap_or_else(|| Memory::new(state, bot.index));
-    memory.learn(state, &bot.sim.config, &bot.sim.spawns);
-
-    let (mut plan, mut last) = (Plan::default(), None);
-    if let Some(target) = bot.target() {
-        if let Some(escape) = bot.flee(target.player) {
-            plan = escape;
-        } else {
-            // A throw costs nothing that the tactics need, so it goes with any of them.
-            let throw = bot.throw(target.player);
-            let bot = bot.throwing(throw.as_ref());
-            let (tactic, chosen) = memory.choose(&bot, &target);
-            plan = bot.avoid_blasts(chosen, &target, Style::Adaptive, throw.as_ref());
-            if let Some(throw) = throw {
-                plan = throw.before(plan);
-            }
-            last = Some(Last {
-                tactic,
-                target: target.index,
-                contact: !target.is_hidden,
-            });
-        }
-    }
-    memory.last = last;
-    (plan, memory.encode())
 }
 
 fn flat_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -222,75 +182,45 @@ fn percent(health: u32, config: &Config) -> f32 {
     100.0 * health as f32 / config.player_health as f32
 }
 
-impl Memory {
-    fn new(state: &State, seat: usize) -> Memory {
-        let record = |player: &Player| Record {
-            pos: player.pos,
-            health: player.health,
-            frags: player.frags,
-            habits: Habits::default(),
-            failed: None,
-            scores: [[Score::default(); TACTICS.len()]; 2],
-        };
-        Memory {
-            seat,
-            slice_index: state.slice_index,
-            last: None,
-            quiet: 0,
-            records: state.players.iter().map(record).collect(),
-        }
-    }
-
-    fn encode(&self) -> Vec<u8> {
-        let len = HEADER_LEN + RECORD_LEN * self.records.len() + CHECKSUM_LEN;
-        let mut bytes = Vec::with_capacity(len);
-        bytes.extend([VERSION, self.records.len() as u8, self.seat as u8]);
-        bytes.extend(self.slice_index.to_le_bytes());
+impl Lessons {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(HEADER_LEN + RECORD_LEN * self.records.len());
         bytes.extend(self.last.map_or([NO_TACTIC, 0, 0], |last| {
             [last.tactic as u8, last.target as u8, last.contact.into()]
         }));
         bytes.push(self.quiet);
         for record in &self.records {
-            put_vector(&mut bytes, record.pos);
-            bytes.extend(record.health.to_le_bytes());
-            bytes.extend(record.frags.to_le_bytes());
             let Habits {
                 still,
                 rushes,
                 retreats,
                 dodges,
-                throws,
             } = record.habits;
-            bytes.extend([still, rushes, retreats, dodges, throws]);
+            bytes.extend([still, rushes, retreats, dodges]);
             bytes.push(record.failed.map_or(NO_TACTIC, |tactic| tactic as u8));
             for score in record.scores.as_flattened() {
                 bytes.extend(score.value.to_le_bytes());
                 bytes.push(score.tries);
             }
         }
-        bytes.extend(state_hash(&bytes).to_le_bytes());
         bytes
     }
 
-    fn decode(bytes: &[u8]) -> Option<Memory> {
-        let (bytes, checksum) = bytes.split_last_chunk::<CHECKSUM_LEN>()?;
-        if state_hash(bytes) != u64::from_le_bytes(*checksum) {
-            return None;
-        }
+    /// None of them, if `bytes` does not hold those about `player_count` players.
+    pub fn decode(bytes: &[u8], player_count: usize) -> Lessons {
+        Lessons::try_decode(bytes, player_count).unwrap_or_else(|| Lessons {
+            last: None,
+            quiet: 0,
+            records: vec![Record::default(); player_count],
+        })
+    }
+
+    fn try_decode(bytes: &[u8], player_count: usize) -> Option<Lessons> {
         let (header, records) = bytes.split_first_chunk::<HEADER_LEN>()?;
-        let [
-            version,
-            count,
-            seat,
-            slice_index @ ..,
-            tactic,
-            target,
-            contact,
-            quiet,
-        ] = *header;
+        let [tactic, target, contact, quiet] = *header;
         let (records, rest) = records.as_chunks::<RECORD_LEN>();
-        let is_whole = rest.is_empty() && records.len() == usize::from(count);
-        if version != VERSION || !is_whole || seat >= count || target >= count {
+        let is_whole = rest.is_empty() && records.len() == player_count;
+        if !is_whole || usize::from(target) >= player_count {
             return None;
         }
         let last = decode_tactic(tactic)?.map(|tactic| Last {
@@ -298,61 +228,53 @@ impl Memory {
             target: target.into(),
             contact: contact != 0,
         });
-        Some(Memory {
-            seat: seat.into(),
-            slice_index: u32::from_le_bytes(slice_index),
+        Some(Lessons {
             last,
             quiet,
             records: records.iter().map(Record::decode).collect::<Option<_>>()?,
         })
     }
 
-    /// Compares `state` with the one before, which its last plan was for.
-    fn learn(&mut self, state: &State, config: &Config, spawns: &[Spawn]) {
-        let is_next = state.slice_index == self.slice_index.wrapping_add(1);
+    /// Compares what it sees now with what it saw a slice ago, when it made its last
+    /// plan.
+    pub fn learn(&mut self, before: &Memory, seen: &State, config: &Config, spawns: &[Spawn]) {
+        let is_next = seen.slice_index == before.slice_index.wrapping_add(1);
         let last = self.last.take().filter(|_| is_next);
         if is_next {
-            let died = |(record, player): (&Record, &Player)| {
+            let died = |before: &Player, now: &Player| {
                 // Nobody walks onto a spawn point that exactly.
-                player.health == config.player_health
-                    && spawns.iter().any(|spawn| spawn.pos == player.pos)
-                    && Vector::from(player.pos).distance(record.pos.into()) > 0.01
+                now.health == config.player_health
+                    && spawns.iter().any(|spawn| spawn.pos == now.pos)
+                    && Vector::from(now.pos).distance(before.pos.into()) > 0.01
             };
-            let died: Vec<bool> = self.records.iter().zip(&state.players).map(died).collect();
-            self.watch_habits(state, config, &died);
-            self.reward(last, state, config, &died);
-        }
-        self.slice_index = state.slice_index;
-        for (record, player) in self.records.iter_mut().zip(&state.players) {
-            record.pos = player.pos;
-            record.health = player.health;
-            record.frags = player.frags;
+            self.watch_habits(before, seen, config, died);
+            self.reward(last, before, seen, config, died);
         }
     }
 
-    /// What everyone did in the slice before.
-    fn watch_habits(&mut self, state: &State, config: &Config, died: &[bool]) {
-        let own_pos = self.records[self.seat].pos;
+    /// What everyone did in the slice before whom it saw then and sees now.
+    fn watch_habits(
+        &mut self,
+        before: &Memory,
+        seen: &State,
+        config: &Config,
+        died: impl Fn(&Player, &Player) -> bool,
+    ) {
+        let own_pos = before.own().pos;
         let walk = config.move_speed * config.action_seconds;
         for (index, record) in self.records.iter_mut().enumerate() {
-            let habits = &mut record.habits;
-            let threw = state.grenades.iter().any(|grenade| {
-                let age = i32::from(config.grenade_fuse_ticks) - grenade.fuse;
-                usize::from(grenade.owner) == index && age <= config.ticks_per_slice.into()
-            });
-            habits.throws = if threw {
-                u8::MAX
-            } else {
-                habits.throws - habits.throws / 8
+            let now = &seen.players[index];
+            let Some(was) = before.in_view(index) else {
+                continue;
             };
-            if died[index] {
+            if !now.is_alive() || died(&was, now) {
                 continue;
             }
-            let pos = state.players[index].pos;
-            let closed = flat_distance(record.pos, own_pos) - flat_distance(pos, own_pos);
-            let is_still = flat_distance(record.pos, pos) < STILL_SHARE * walk;
+            let closed = flat_distance(was.pos, own_pos) - flat_distance(now.pos, own_pos);
+            let is_still = flat_distance(was.pos, now.pos) < STILL_SHARE * walk;
             let rushes = closed > CLOSING_SHARE * walk;
             let retreats = closed < -CLOSING_SHARE * walk;
+            let habits = &mut record.habits;
             for (habit, is_so) in [
                 (&mut habits.still, is_still),
                 (&mut habits.rushes, rushes),
@@ -366,21 +288,35 @@ impl Memory {
     }
 
     /// Credits what happened to the tactic that it picked.
-    fn reward(&mut self, last: Option<Last>, state: &State, config: &Config, died: &[bool]) {
-        let lost = |index: usize| {
-            let before = percent(self.records[index].health, config);
-            let after = if died[index] {
+    fn reward(
+        &mut self,
+        last: Option<Last>,
+        before: &Memory,
+        seen: &State,
+        config: &Config,
+        died: impl Fn(&Player, &Player) -> bool,
+    ) {
+        let own = &seen.players[before.seat];
+        let frags = own.frags.saturating_sub(before.frags).clamp(-1, 1);
+        // In percent of a life, and nothing if it cannot know.
+        let lost = |was: &Player, now: &Player| {
+            let is_gone = !now.is_alive() && frags > 0;
+            let left = if is_gone || died(was, now) {
                 0.0
+            } else if now.is_alive() {
+                percent(now.health, config)
             } else {
-                percent(state.players[index].health, config)
+                return 0;
             };
-            (before - after).max(0.0) as i32
+            (percent(was.health, config) - left).max(0.0) as i32
         };
-        let own = &state.players[self.seat];
-        let frags = own.frags.saturating_sub(self.records[self.seat].frags);
+        let own_before = before.own();
+        let taken = lost(&own_before, own) + if died(&own_before, own) { 50 } else { 0 };
         // Others may have had a part in what the target lost, so that counts half.
-        let gain = |target: usize| 100 * frags.clamp(-1, 1) + lost(target) / 2;
-        let taken = lost(self.seat) + if died[self.seat] { 50 } else { 0 };
+        let gain = |target: usize| {
+            let was = before.in_view(target);
+            100 * frags + was.map_or(0, |was| lost(&was, &seen.players[target]) / 2)
+        };
 
         let (gained, contact) = last.map_or((0, false), |last| (gain(last.target), last.contact));
         let is_quiet = !contact && gained == 0 && taken == 0;
@@ -392,21 +328,21 @@ impl Memory {
         let Some(last) = last else { return };
         let reward = gained - taken;
         if !is_quiet {
-            self.credit(last, reward);
+            self.credit(last, before.seat, reward);
         }
         self.records[last.target].failed = (reward < 0).then_some(last.tactic);
     }
 
-    fn credit(&mut self, last: Last, reward: i32) {
-        for record in [last.target, self.seat] {
+    fn credit(&mut self, last: Last, seat: usize, reward: i32) {
+        for record in [last.target, seat] {
             let scores = &mut self.records[record].scores[usize::from(last.contact)];
             scores[last.tactic as usize].add(reward);
         }
     }
 
     /// What a tactic has brought so far, against the target and against anyone.
-    fn learned(&self, tactic: Tactic, target: &Target) -> f32 {
-        let [score, general] = [target.index, self.seat].map(|index| {
+    fn learned(&self, tactic: Tactic, target: &Target, seat: usize) -> f32 {
+        let [score, general] = [target.index, seat].map(|index| {
             let scores = &self.records[index].scores[usize::from(!target.is_hidden)];
             scores[tactic as usize]
         });
@@ -416,10 +352,21 @@ impl Memory {
             / (tries + general_tries + DOUBT)
     }
 
-    /// The best tactic that can be played now, and its plan.
-    fn choose(&self, bot: &Bot, target: &Target) -> (Tactic, Plan) {
+    /// The plan of the best tactic that can be played now, for the `rest` of the slice
+    /// once `bot` has played the frames `first`. Remembers the tactic.
+    pub fn choose(&mut self, bot: &Bot, rest: &Bot, first: &[Frame], target: &Target) -> Plan {
+        let (tactic, plan) = self.best(bot, rest, first, target);
+        self.last = Some(Last {
+            tactic,
+            target: target.index,
+            contact: !target.is_hidden,
+        });
+        plan
+    }
+
+    fn best(&self, bot: &Bot, rest: &Bot, first: &[Frame], target: &Target) -> (Tactic, Plan) {
         let record = &self.records[target.index];
-        let mut options = options(bot, target);
+        let mut options = options(rest, target);
         // Never the same mistake twice in a row, if there is anything else to do.
         if options.len() > 1 {
             options.retain(|(tactic, _)| Some(*tactic) != record.failed);
@@ -433,11 +380,11 @@ impl Memory {
                 Tactic::Gather => GATHERED * still * (1.0 - banked),
                 _ => 0.0,
             };
-            let [a, b, c, d] = self.slice_index.to_le_bytes();
-            let seed = state_hash(&[a, b, c, d, self.seat as u8, *tactic as u8]);
-            forecast.worth(plan)
+            let [a, b, c, d] = bot.state.slice_index.to_le_bytes();
+            let seed = state_hash(&[a, b, c, d, bot.index as u8, *tactic as u8]);
+            forecast.worth(&prefixed(first, plan.clone()))
                 + later
-                + EXPERIENCE * self.learned(*tactic, target)
+                + EXPERIENCE * self.learned(*tactic, target, bot.index)
                 + WHIM * Rng(seed).unit()
         };
         options
@@ -460,9 +407,8 @@ fn decode_tactic(number: u8) -> Option<Option<Tactic>> {
 
 impl Record {
     fn decode(bytes: &[u8; RECORD_LEN]) -> Option<Record> {
-        let (words, _) = bytes.as_chunks::<4>();
-        let [still, rushes, retreats, dodges, throws, failed] = bytes[20..26].try_into().ok()?;
-        let (scores, _) = bytes[26..].as_chunks::<3>();
+        let ([still, rushes, retreats, dodges, failed], scores) = bytes.split_first_chunk()?;
+        let (scores, _) = scores.as_chunks::<3>();
         let score = |index: usize| {
             let [value0, value1, tries] = scores[index];
             Score {
@@ -471,17 +417,13 @@ impl Record {
             }
         };
         Some(Record {
-            pos: [0, 1, 2].map(|axis| f32::from_le_bytes(words[axis])),
-            health: u32::from_le_bytes(words[3]),
-            frags: i32::from_le_bytes(words[4]),
             habits: Habits {
-                still,
-                rushes,
-                retreats,
-                dodges,
-                throws,
+                still: *still,
+                rushes: *rushes,
+                retreats: *retreats,
+                dodges: *dodges,
             },
-            failed: decode_tactic(failed)?,
+            failed: decode_tactic(*failed)?,
             scores: std::array::from_fn(|sight| {
                 std::array::from_fn(|tactic| score(sight * TACTICS.len() + tactic))
             }),
@@ -491,27 +433,21 @@ impl Record {
 
 /// Everything that it could do now.
 fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
-    let enemy = target.player;
-    let path = bot.way_to(enemy);
+    let enemy = &target.player;
+    let path = bot.way_to(enemy.pos);
     let mut options = Vec::with_capacity(TACTICS.len());
     let mut add = |tactic, plan: Option<Plan>| options.extend(plan.map(|plan| (tactic, plan)));
     if target.is_hidden {
-        add(
-            Tactic::Hold,
-            Some(bot.approach(enemy, &path, Style::Camper)),
-        );
+        add(Tactic::Hold, Some(bot.approach(&path, Style::Camper)));
         add(Tactic::Peek, Some(peek(bot, enemy, &path)));
-        add(
-            Tactic::Push,
-            Some(bot.approach(enemy, &path, Style::Rusher)),
-        );
+        add(Tactic::Push, Some(bot.approach(&path, Style::Rusher)));
         let detour = detour(bot, enemy, &path);
         add(
             Tactic::Flank,
-            detour.map(|detour| bot.approach(enemy, &detour, Style::Peeker)),
+            detour.map(|detour| bot.approach(&detour, Style::Peeker)),
         );
         let zone = bot.sim.config.zone_min_radius;
-        add(Tactic::Gather, Some(bot.hold(enemy, &path, zone)));
+        add(Tactic::Gather, Some(bot.hold(&path, zone)));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
         add(Tactic::Peek, Some(bot.fight(target, Style::Peeker)));
@@ -526,7 +462,7 @@ fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
 
 /// Goes to `feet` and shoots at the enemy from there, and on the way.
 fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
-    let path = bot.sim.nav.path(bot.own.pos.into(), feet);
+    let path = bot.way_to(feet.into());
     walk_facing(bot, enemy, &path)
 }
 
@@ -553,7 +489,7 @@ fn peek(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
         Some(index) if index as f32 * bot.sim.nav.cell() < bot.range(bot.ticks) => {
             walk_facing(bot, enemy, &path[..=index])
         }
-        _ => bot.approach(enemy, path, Style::Peeker),
+        _ => bot.approach(path, Style::Peeker),
     }
 }
 
@@ -621,15 +557,14 @@ struct Forecast<'a> {
 }
 
 impl<'a> Forecast<'a> {
-    fn new(bot: &'a Bot<'a>, target: &Target, memory: &Memory) -> Forecast<'a> {
-        let state = bot.state;
-        let mut state = state.clone();
-        // Not the match's own, which would tell where the shots are going to go.
-        state.rng = Rng(state_hash(&state.slice_index.to_le_bytes()) ^ bot.index as u64);
+    fn new(bot: &'a Bot<'a>, target: &Target, lessons: &Lessons) -> Forecast<'a> {
+        let mut state = bot.state.clone();
+        // It may be out of view.
+        state.players[target.index] = target.player;
 
         // Whoever else sees the bot is taken to stand and shoot at it.
         let bystander = |index: usize| {
-            let other = Bot::new(bot.sim, bot.state, index, 1);
+            let other = Bot::new(bot.sim, &state, index, 1);
             let itself = other.target_at(bot.index);
             let is_enemy = index != bot.index && index != target.index && other.own.is_alive();
             if is_enemy && !itself.is_hidden {
@@ -660,7 +595,7 @@ impl<'a> Forecast<'a> {
             cases,
             state,
             distance: Box::new(bot.sim.nav.distances(target.player.pos.into())),
-            impatience: METRE + IMPATIENCE * f32::from(memory.quiet),
+            impatience: METRE + IMPATIENCE * f32::from(lessons.quiet),
             caution: 1.0 + CAUTION * lead.clamp(-MOST_LEAD, MOST_LEAD) as f32,
         }
     }
@@ -701,7 +636,7 @@ impl<'a> Forecast<'a> {
         }
         // Who is better off as the next slice begins.
         let sees = |viewer: &Player, other: &Player| {
-            f32::from(self.bot.sees(viewer, center(other, config)))
+            f32::from(is_in_view(self.bot.sim, viewer, center(other, config)))
         };
         let position = EDGE * (sees(own, enemy) - sees(enemy, own));
         let closed = (self.distance)(self.bot.own.pos.into()) - (self.distance)(own.pos.into());
@@ -709,29 +644,29 @@ impl<'a> Forecast<'a> {
     }
 }
 
-/// What the target may do and how likely that is, by its habits: what the bot would do
-/// in its place, if it stood, came closer, dodged, or got away.
-fn guesses(bot: &Bot, target: &Target, habits: Habits) -> Vec<(f32, Plan)> {
+/// What the target may do in `state` and how likely that is, by its habits: what the
+/// bot would do in its place, if it stood, came closer, dodged, or got away. The target
+/// is taken to know where the bot is, but it may have to turn there first.
+fn guesses(bot: &Bot, state: &State, target: usize, habits: Habits) -> Vec<(f32, Plan)> {
     // Which way it is going to dodge is anyone's guess.
-    let side = if state_hash(&bot.state.slice_index.to_be_bytes()) & 1 == 0 {
+    let side = if state_hash(&state.slice_index.to_be_bytes()) & 1 == 0 {
         1
     } else {
         -1
     };
-    let enemy = Bot::new(bot.sim, bot.state, target.index, side);
+    let enemy = Bot::new(bot.sim, state, target, side);
+    let first = enemy.flee(&enemy.blasts()).unwrap_or_default();
+    let enemy = enemy.after(&first);
     let itself = enemy.target_at(bot.index);
-    let own = itself.player;
-    if let Some(plan) = enemy.flee(own) {
-        return vec![(1.0, plan)];
-    }
+    let own = &itself.player;
     let habit = |habit: u8| UNKNOWN + f32::from(habit) / 255.0;
     let [still, comes, dodges] = [habits.still, habits.rushes, habits.dodges].map(habit);
     let retreats = f32::from(habits.retreats) / 255.0;
     let sum = still + comes + dodges + retreats;
-    let path = enemy.way_to(own);
+    let path = enemy.way_to(own.pos);
     let move_by = |style: Style| {
         if itself.is_hidden {
-            enemy.approach(own, &path, style)
+            enemy.approach(&path, style)
         } else {
             enemy.fight(&itself, style)
         }
@@ -755,14 +690,17 @@ fn guesses(bot: &Bot, target: &Target, habits: Habits) -> Vec<(f32, Plan)> {
     }
     // Not worth the time.
     guesses.retain(|(chance, _)| *chance > LEAST_CHANCE);
+    let guesses = guesses.into_iter();
     guesses
+        .map(|(chance, plan)| (chance, prefixed(&first, plan)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{CONFIG, OFFICE};
-    use crate::{Sim, SimError};
+    use crate::{Sim, SimError, bot};
 
     fn sim() -> Sim {
         Sim::new(CONFIG, OFFICE).unwrap()
@@ -780,28 +718,31 @@ mod tests {
         state
     }
 
-    /// Plans for player 0, and returns its new memory.
-    fn plan_for(sim: &Sim, state: &State, memory: &[u8]) -> (Plan, Memory) {
-        let (plan, memory) = plan(&Bot::new(sim, state, 0, 1), memory);
-        (plan, Memory::decode(&memory).unwrap())
+    /// Plans for player 0. Returns its new memory, too, and what that has learned.
+    fn plan_for(sim: &Sim, state: &State, memory: &[u8]) -> (Plan, Vec<u8>, Lessons) {
+        let (plan, memory) = bot::plan(sim, state, 0, Style::Adaptive, memory);
+        let players = state.players.len();
+        let (_, more) = Memory::decode(&memory, 0, players).unwrap();
+        let lessons = Lessons::decode(more, players);
+        (plan, memory, lessons)
     }
 
     #[test]
     fn a_tactic_that_failed_is_not_repeated_at_once() {
         let sim = sim();
         let mut state = duel(&sim, false);
-        let mut memory = plan_for(&sim, &state, &[]).1;
-        let mut tactics = vec![memory.last.unwrap().tactic];
+        let (_, mut memory, lessons) = plan_for(&sim, &state, &[]);
+        let mut tactics = vec![lessons.last.unwrap().tactic];
         for slice in 1..12 {
-            // Every slice costs it a third of its health, whatever it does.
+            // Two of three slices cost it a third of its health, whatever it does.
             state.slice_index = slice;
             state.players[0].health = [100, 67, 34][slice as usize % 3];
-            memory.records[0].health = 100;
             let failed = tactics[tactics.len() - 1];
-            memory = plan_for(&sim, &state, &memory.encode()).1;
-            let tactic = memory.last.unwrap().tactic;
+            let lessons;
+            (_, memory, lessons) = plan_for(&sim, &state, &memory);
+            let tactic = lessons.last.unwrap().tactic;
             if state.players[0].health < 100 {
-                assert_eq!(memory.records[1].failed, Some(failed));
+                assert_eq!(lessons.records[1].failed, Some(failed));
                 assert_ne!(tactic, failed, "{tactics:?}");
             }
             tactics.push(tactic);
@@ -815,50 +756,64 @@ mod tests {
     fn habits_follow_what_a_player_does() {
         let sim = sim();
         let mut state = duel(&sim, false);
-        let mut memory = plan_for(&sim, &state, &[]).1;
+        let (_, mut memory, mut lessons) = plan_for(&sim, &state, &[]);
         let mut habits_after = |moves: [f32; 6]| {
             for x in moves {
                 state.slice_index += 1;
                 state.players[1].pos[0] += x;
-                memory = plan_for(&sim, &state, &memory.encode()).1;
+                (_, memory, lessons) = plan_for(&sim, &state, &memory);
             }
-            memory.records[1].habits
+            lessons.records[1].habits
         };
         let habits = habits_after([0.0; 6]);
         assert!(habits.still > 200 && habits.rushes == 0, "{habits:?}");
         let habits = habits_after([-3.0, -3.0, -3.0, 0.0, 0.0, 0.0]);
         assert!(habits.rushes > 40 && habits.rushes < 200, "{habits:?}");
-        let habits = habits_after([5.0; 6]);
+        let habits = habits_after([2.5; 6]);
         assert!(habits.retreats > 200 && habits.still < 80, "{habits:?}");
+    }
+
+    #[test]
+    fn what_happens_out_of_its_view_teaches_it_nothing_about_habits() {
+        let sim = sim();
+        let mut state = duel(&sim, false);
+        let (_, mut memory, _) = plan_for(&sim, &state, &[]);
+        // In sight and out of sight in turn, never twice in a row.
+        for slice in 1..6 {
+            state.slice_index = slice;
+            state.players[1].pos[2] = if slice % 2 == 1 { 9.0 } else { 13.5 };
+            let lessons;
+            (_, memory, lessons) = plan_for(&sim, &state, &memory);
+            assert_eq!(lessons.records[1].habits, Habits::default());
+        }
     }
 
     #[test]
     fn whoever_dies_is_told_from_one_who_walks_away() {
         let sim = sim();
         let mut state = duel(&sim, false);
-        let memory = plan_for(&sim, &state, &[]).1;
-        let tactic = memory.last.unwrap().tactic;
+        let (_, memory, lessons) = plan_for(&sim, &state, &[]);
+        let tactic = lessons.last.unwrap().tactic;
         state.slice_index = 1;
-        // Both died at once and scored.
+        // Both died at once and scored, and are out of each other's sight.
         let spawns = State::decode(&sim.initial_state(4, 0).unwrap()).unwrap();
         for (player, spawn) in state.players.iter_mut().zip(&spawns.players[2..]) {
             *player = *spawn;
             player.frags = 1;
         }
-        let memory = plan_for(&sim, &state, &memory.encode()).1;
-        let score = memory.records[1].scores[1][tactic as usize];
+        let (_, _, lessons) = plan_for(&sim, &state, &memory);
+        let score = lessons.records[1].scores[1][tactic as usize];
         // 100 for the frag and half of the enemy's life, for its own and 50 more.
         assert_eq!((score.value, score.tries), (0, 1));
-        assert_eq!(memory.records[1].habits, Habits::default());
+        assert_eq!(lessons.records[1].habits, Habits::default());
 
         // A walk that ends elsewhere is a retreat, and brought nothing.
         let mut state = duel(&sim, false);
-        let memory = plan_for(&sim, &state, &[]).1;
         state.slice_index = 1;
         state.players[1].pos[0] += 5.0;
-        let memory = plan_for(&sim, &state, &memory.encode()).1;
-        assert!(memory.records[1].habits.retreats > 0);
-        assert_eq!(memory.records[1].scores[1][tactic as usize].value, 0);
+        let (_, _, lessons) = plan_for(&sim, &state, &memory);
+        assert!(lessons.records[1].habits.retreats > 0);
+        assert_eq!(lessons.records[1].scores[1][tactic as usize].value, 0);
     }
 
     #[test]
@@ -866,7 +821,7 @@ mod tests {
         let sim = sim();
         let tactics = |state: &State| {
             let bot = Bot::new(&sim, state, 0, 1);
-            let options = options(&bot, &bot.target().unwrap());
+            let options = options(&bot, &bot.target_at(1));
             options
                 .iter()
                 .map(|(tactic, _)| *tactic)
@@ -883,7 +838,7 @@ mod tests {
         // Every tactic is a valid plan, not only the one it picks.
         for state in [duel(&sim, false), duel(&sim, true)] {
             let bot = Bot::new(&sim, &state, 0, 1);
-            for (tactic, plan) in options(&bot, &bot.target().unwrap()) {
+            for (tactic, plan) in options(&bot, &bot.target_at(1)) {
                 let valid = sim.validate_plan(&state.encode(), 0, &plan.encode());
                 assert_eq!(valid, Ok::<(), SimError>(()), "{tactic:?}");
             }
@@ -893,11 +848,15 @@ mod tests {
     #[test]
     fn it_throws_beside_whatever_else_it_does() {
         let sim = sim();
-        for is_hidden in [true, false] {
-            let state = duel(&sim, is_hidden);
-            let (plan, _) = plan_for(&sim, &state, &[]);
-            let throws = plan.frames.iter().filter(|frame| frame.power > 0).count();
-            assert_eq!(throws, 1, "{is_hidden}");
+        let mut memory = vec![];
+        // At the enemy, and then at where it saw it last.
+        for slice in 0..2 {
+            let mut state = duel(&sim, slice == 1);
+            state.slice_index = slice;
+            let (plan, new_memory, _) = plan_for(&sim, &state, &memory);
+            memory = new_memory;
+            let throws = plan.frames.iter().filter(|frame| frame.throw).count();
+            assert_eq!(throws, 1, "{slice}");
             assert!(plan.zone.is_some());
         }
     }
@@ -918,9 +877,9 @@ mod tests {
         let sim = sim();
         let state = duel(&sim, false);
         let bot = Bot::new(&sim, &state, 0, 1);
-        let enemy = bot.target().unwrap().player;
-        let [cover, _] = places(&bot, enemy);
-        assert!(bot.is_seen_at(bot.own.pos.into(), enemy));
-        assert!(!bot.is_seen_at(cover.unwrap(), enemy));
+        let enemy = bot.target_at(1).player;
+        let [cover, _] = places(&bot, &enemy);
+        assert!(bot.is_seen_at(bot.own.pos.into(), &enemy));
+        assert!(!bot.is_seen_at(cover.unwrap(), &enemy));
     }
 }

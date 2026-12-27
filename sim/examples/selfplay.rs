@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use common::{MAPS, Tick, decode_trace, distance};
-use fps_sim::bot::Style;
+use fps_sim::bot::{self, Style};
 use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use fps_sim::{BotPlan, Sim};
@@ -144,6 +144,8 @@ struct Stats {
     blast_self_hits: u64,
     blast_suicides: u64,
     burst_ticks: [Share; STYLES],
+    /// Plans of each style for a slice at whose beginning it saw no other player.
+    saw_nobody: [Share; STYLES],
     /// Plans of each style, and the time they took.
     planning: [(u32, Duration); STYLES],
 }
@@ -166,6 +168,9 @@ impl Stats {
             *share += other;
         }
         for (share, other) in self.burst_ticks.iter_mut().zip(other.burst_ticks) {
+            *share += other;
+        }
+        for (share, other) in self.saw_nobody.iter_mut().zip(other.saw_nobody) {
             *share += other;
         }
         for ((count, time), other) in self.planning.iter_mut().zip(other.planning) {
@@ -321,10 +326,14 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
     let mut state = sim
         .initial_state(count as u32, game.seed)
         .expect("every map has room for six");
-    let mut players = State::decode(&state).expect("made by the core").players;
+    let mut before = State::decode(&state).expect("made by the core");
     for _ in 0..slices {
         let mut plans = Vec::new();
         for (index, style) in game.styles.iter().enumerate() {
+            let seen = bot::view(sim, &before, index).players;
+            let mut others = seen.iter().enumerate().filter(|(other, _)| *other != index);
+            let sees_anyone = others.any(|(_, player)| player.is_alive());
+            scorer.stats.saw_nobody[*style as usize].note(!sees_anyone);
             let start = Instant::now();
             let BotPlan { plan, memory } = sim
                 .bot_plan(&state, index as u32, *style, &memories[index])
@@ -333,7 +342,7 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
             *planned += 1;
             *time += start.elapsed();
             let frames = common::decode_plan(&plan).frames;
-            let throws = frames.iter().filter(|frame| frame.power > 0).count();
+            let throws = frames.iter().filter(|frame| frame.throw).count();
             scorer.stats.throws += throws as u64;
             memories[index] = memory;
             plans.extend(plan);
@@ -343,9 +352,9 @@ fn play(sim: &Sim, game: &Match, slices: usize, full_health: u32) -> (Vec<i32>, 
             .expect("the plans of bots are valid");
         scorer.slice(&players, &game.styles, &decode_trace(&resolved.trace));
         state = resolved.state;
-        players = State::decode(&state).expect("made by the core").players;
+        before = State::decode(&state).expect("made by the core");
     }
-    let frags = players.iter().map(|player| player.frags).collect();
+    let frags = before.players.iter().map(|player| player.frags).collect();
     (frags, scorer.stats)
 }
 
@@ -510,13 +519,18 @@ fn print_totals<'a>(played: impl Iterator<Item = (&'a Match, &'a Stats)>) {
         total.blast_self_hits,
         total.blast_suicides
     );
-    let mut burst = Share::default();
-    for share in total.burst_ticks {
-        burst += share;
-    }
-    line("ticks alive that were burst frames", burst);
-    for (style, share) in Style::ALL.into_iter().zip(total.burst_ticks) {
-        line(&format!("  {}", name(style)), share);
+    for (label, shares) in [
+        ("ticks alive that were burst frames", total.burst_ticks),
+        ("slices that began with nobody in view", total.saw_nobody),
+    ] {
+        let mut all = Share::default();
+        for share in shares {
+            all += share;
+        }
+        line(label, all);
+        for (style, share) in Style::ALL.into_iter().zip(shares) {
+            line(&format!("  {}", name(style)), share);
+        }
     }
     println!("  time per plan, with a match on every core:");
     for (style, (count, time)) in Style::ALL.into_iter().zip(total.planning) {

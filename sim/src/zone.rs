@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 
 use rapier3d::prelude::Vector;
 
+use crate::angle::{PITCH_RANGE, YAW_RANGE};
 use crate::config::Config;
 use crate::level::Level;
 use crate::plan::Zone;
@@ -26,6 +27,18 @@ pub fn view_direction(player: &Player) -> Vector {
         -libm::sinf(yaw) * level,
         libm::sinf(pitch),
         -libm::cosf(yaw) * level,
+    )
+}
+
+/// Yaw and pitch in centidegrees of a view along `direction`, as in a [`Player`].
+pub fn facing(direction: Vector) -> (i32, i32) {
+    const CENTIDEGREES: f32 = 18000.0 / PI;
+    let level = Vector::new(direction.x, 0.0, direction.z).length();
+    let yaw = libm::roundf(libm::atan2f(-direction.x, -direction.z) * CENTIDEGREES);
+    let pitch = libm::roundf(libm::atan2f(direction.y, level) * CENTIDEGREES);
+    (
+        (yaw as i32).rem_euclid(YAW_RANGE.end() + 1),
+        (pitch as i32).clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end()),
     )
 }
 

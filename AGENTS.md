@@ -23,7 +23,7 @@
 
 ## Project Overview
 
-A browser prototype of a simultaneous-turn first-person shooter. Players plan a 1 s "slice" of game time, all plans resolve at once, and characters fire automatically at enemies entering a player-placed overwatch zone. The prototype exists to find out whether the mechanics can be tuned into something fun before a rebuild in a real engine.
+A browser prototype of a simultaneous-turn first-person shooter. Players plan a 2 s "slice" of game time, all plans resolve at once, and characters fire automatically at enemies entering a player-placed overwatch zone. The prototype exists to find out whether the mechanics can be tuned into something fun before a rebuild in a real engine.
 
 `SPEC.md` is the source of truth for rules, controls, constants, scope, and build order. Read it before any gameplay work. Section 10 lists what is out of scope; do not build those things. Section 11 gives the build order and how far it has got. Section 12 holds the open risks and what bot matches have shown so far.
 
@@ -62,17 +62,18 @@ Architectural rules that must hold:
 
 - **One binary.** The server and the browser load the same `.wasm` file. Never reimplement a game rule in Elixir or TypeScript; add it to the Rust core and call it.
 - **Determinism.** The core takes no wall-clock time and no host randomness. Fixed timestep (`TICK_RATE`). All randomness comes from one generator seeded per match. Trigonometry comes from `libm`, compiled into the module, not from the host. Iterate collections in a defined order.
-- **Server authority.** The only thing a client sends that affects the game is its plan. The rest is about the room: `ready`, `set_map`, `add_bot`, `remove_bot`, and `leave`. The server validates each plan (budget, turn rate) before resolving, against the state that its slice starts from and the player's slot, because banked time allows faster turns while walking. No client ever receives another player's plan. Traces are to include an enemy only for ticks where it was in line of sight; that filter belongs in `payload_for/2` in `server/lib/fps_game/rooms/room.ex`, which today returns everything. Room messages go to each player separately, never over PubSub, and the client looks players up by slot and tolerates missing ones, so that the filter can be added.
-- **Plans, not positions.** A plan is a list of input frames (forward, strafe, jump, power of a throw, yaw and pitch delta) and maybe a zone. A frame that walks or jumps takes a tick, and so does a frame of zeros, which is waiting; only the client's controls know a wait key. A frame that only turns or throws takes no tick and has no turn cap, except that what turns a player in the air is cut to the cap of the tick. It belongs to the start of the next tick, so a plan can have more frames than the slice has ticks, but cannot end with one once its ticks are full. At most one frame throws. The grenade leaves along the view at that point of the plan, with a power in percent of `grenade_speed`. A plan can have a zone and a throw. A demo is config + map id + seed + every plan + a state hash per slice; replaying it must reproduce every hash. Today only the golden demos exist.
-- **Banked time is the core's.** Ticks that a slice leaves idle are banked in the state (`banked` of a player), and that many of the next plan's frames that walk or jump are burst frames, which walk and turn `burst_factor` times as fast. Turns and throws that take no tick neither spend banked time nor keep a tick from being banked. `sim_burst` tells a host what a plan leaves, how far its next frame may turn if it walks or if it only turns, and what it banks. Never compute any of that in a host. `sim_turn_cap` is only the cap for walking outside a burst.
+- **Server authority.** The only thing a client sends that affects the game is its plan. The rest is about the room: `ready`, `set_map`, `add_bot`, `remove_bot`, and `leave`. The server validates each plan (budget, turn rate) before resolving, against the state that its slice starts from and the player's slot, because banked time allows faster turns. No client ever receives another player's plan. Traces are to include an enemy only for ticks where it was in line of sight; that filter belongs in `payload_for/2` in `server/lib/fps_game/rooms/room.ex`, which today returns everything. Room messages go to each player separately, never over PubSub, and the client looks players up by slot and tolerates missing ones, so that the filter can be added.
+- **Plans, not positions.** A plan is a list of input frames (forward, strafe, jump, throw, yaw and pitch delta) and maybe a zone. Every frame takes one tick, and its turn is capped, whatever else it does. A frame of zeros is waiting; only the client's controls know a wait key. A plan has at most as many frames as the slice has ticks, less those that its zone reserves. At most one frame throws. The grenade leaves at `grenade_speed` along the view at that point of the plan, so only the pitch decides how far it goes. A plan can have a zone and a throw. A demo is config + map id + seed + all plans, plus a state hash per slice for checking.
+- **Banked time is the core's.** Ticks that a slice leaves idle are banked in the state (`banked` of a player), and that many of the next plan's frames that are not idle are burst frames, which walk and turn `burst_factor` times as fast. Only a frame of zeros is idle, so one that only turns or throws spends banked time and is not banked. `sim_burst` tells a host what a plan leaves, how far its next frame may turn, and what it banks. Never compute any of that in a host. `sim_turn_cap` is only the cap outside a burst.
 - **The wait for the next grenade is the core's.** A player can throw again two slices after the slice of the throw (`grenade_cooldown_slices`): thrown in slice N, the next throw is possible in slice N+3. Until then the grenade stays listed in the state, also after its blast, with `wait`, the slices that still have to end. A throw without a grenade is valid and ignored.
-- **Bots are the core's.** The core computes a bot's plan from the state its slice starts from, the bot's style, and its memory (`FpsGame.Sim.bot_plan/5`). The same state, player, style, and memory always give the same plan and the same new memory. The room passes the plan on and keeps the memory for the next slice, in `bot_memories` of the match, so it is gone when the match ends. The memory is opaque: never look inside or change it. Only the style `adaptive` has one; that of the others is always empty.
+- **Bots are the core's.** The core computes a bot's plan from the state its slice starts from, the bot's style, and its memory (`FpsGame.Sim.bot_plan/5`). The same state, player, style, and memory always give the same plan and the same new memory. The room passes the plan on and keeps the memory for the next slice, in `bot_memories` of the match, so it is gone when the match ends. Bots of every style have a memory, never an empty one. It is opaque: never look inside or change it.
+- **Bots see what is in front of them.** A bot acts on what `bot::view` leaves of the state: whoever and whatever is within 45 degrees of its view and in line of sight as its slice starts, itself, its own grenade, and everyone's frags. All else it has to remember. Never hand the full state to code that plans for a bot.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`). Never hardcode one in Rust, Elixir, or TypeScript. There are three groups:
   - `constants` of `FpsGame.Sim` are the rules of the game. They are passed into the core at match start, and are to be stored in the demo.
   - `FpsGame.Rooms` holds the timers, the size of a room, the playback speed, the maps that a room can choose from (`maps`), and the one it starts with (`map`). The core never sees them.
   - `FpsGameWeb.Presentation` holds what only the client uses.
 
-  Numbers that nobody tunes are Rust constants next to the code that uses them: how bots behave (`sim/src/bot.rs`, `sim/src/adaptive.rs`, `sim/src/nav.rs`), when a grenade counts as at rest and where its blast starts (`sim/src/grenade.rs`), how contacts are solved (`sim/src/physics.rs`).
+  Numbers that nobody tunes are Rust constants next to the code that uses them: how bots see and behave (`sim/src/bot.rs`, `sim/src/memory.rs`, `sim/src/adaptive.rs`, `sim/src/nav.rs`), when a grenade counts as at rest and where its blast starts (`sim/src/grenade.rs`), how contacts are solved (`sim/src/physics.rs`).
 - **One wire contract.** The ABI, with the layout of every output, lives in `sim/src/abi.rs`, and the binary formats in `sim/src/plan.rs`, `sim/src/state.rs`, and `sim/src/trace.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`. "Changing the wire contract" below lists every place, and the version numbers.
 - **One channel protocol.** The events of a room are documented in `server/lib/fps_game_web/channels/room_channel.ex` and `room_json.ex`, and their payloads in the types of `server/lib/fps_game/rooms.ex`. Change them together with `server/assets/js/src/room/channel.ts`.
 - **The server's clock counts.** A room's phases end on its own timers. The client follows them by the durations in each `slice` message, and keeps doing so without animation frames, as in a hidden tab. A player who does not press Ready delays the others until the planning timer fires, never longer.
@@ -227,7 +228,7 @@ The owner intends the whole world to be physically simulated in time, bullet dro
 What that costs:
 
 - Each tick of each moving grenade builds a world, copies the colliders within reach of that tick into it, and finds all contacts anew. The cost grows with the number of moving bodies and with how fast they are, as speed widens the reach. A grenade at rest costs nothing.
-- A preview pays for every tick it looks ahead: the path of a throw is up to `grenade_fuse_ticks` worlds, and a sieger tries up to 20 throws for one plan.
+- A preview pays for every tick it looks ahead: the path of a throw is up to `grenade_fuse_ticks` worlds, and a bot that throws tries up to 32 throws for one plan.
 - Every contact is new in every tick, so nothing is carried over that would settle a body. That is why contacts are stiff, a hook stops slow balls from bouncing, and there is one solver iteration, which is exact for a single body only. Bodies that touch each other need one world together, and these settings checked again.
 - Bullet drop also concerns the aim: `combat::shoot` leads its target along a straight line.
 
@@ -235,10 +236,10 @@ What that costs:
 
 There are two version numbers:
 
-- `ABI_VERSION` in `sim/src/abi.rs`, now 8. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
+- `ABI_VERSION` in `sim/src/abi.rs`, now 9. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
 - `VERSION` in `sim/src/state.rs`, now 6, the first two bytes of every state. Raise it when the encoding of the state changes, together with `ABI_VERSION`. The core refuses a state of another version. Every hash changes with it, so bless the golden demos.
 
-The memory of an adaptive bot has a version of its own in `sim/src/adaptive.rs`. Raise it when the layout of the memory changes. The core treats a memory of another version as empty, and no host knows the layout.
+The memory of the bots has a version of its own in `sim/src/memory.rs`, now 3. Raise it when its layout changes, or that of what an adaptive bot adds to it in `sim/src/adaptive.rs`. The core treats a memory of another version as empty, and no host knows the layout.
 
 Neither of the two has to change for new constants or for rules that give other results. Tests that pin them: `sim_test.exs`, `selfcheck_test.exs`, and `selfcheck_controller_test.exs` under `server/test/`, and `server/assets/js/test/sim.test.ts`.
 
@@ -295,15 +296,15 @@ If it adds something to a plan, the wire contract changes too.
 
 ### Balance
 
-Balance is explored with scripted bots before a person plays. Their planner is `sim/src/bot.rs`, and `sim/src/nav.rs` finds their way. `sim/src/adaptive.rs` is the style that picks tactics and learns within a match.
+Balance is explored with scripted bots before a person plays. Their planner is `sim/src/bot.rs`, `sim/src/memory.rs` is what they remember, and `sim/src/nav.rs` finds their way. `sim/src/adaptive.rs` is the style that picks tactics and learns within a match.
 
-`just selfplay` (`sim/examples/selfplay.rs`) plays them against each other: every pair of styles in duels, and matches of 2 to 6 players. It prints the frags, the hit rates by distance and movement, how kills come about, and how grenades and bursts are used. It takes the constants of the game from `server/config/config.exs`, not those of the test fixture, and arguments change them for one run:
+`just selfplay` (`sim/examples/selfplay.rs`) plays them against each other: every pair of styles in duels, and matches of 2 to 6 players. It prints the frags, the hit rates by distance and movement, how kills come about, how grenades and bursts are used, and how often a bot sees nobody as its slice begins. It takes the constants of the game from `server/config/config.exs`, not those of the test fixture, and arguments change them for one run:
 
 ```sh
 just selfplay map=campus01 matches=4 slices=80 burst_factor=1.25
 ```
 
-The same arguments always print the same numbers, except for the times. What has been found so far is in `SPEC.md` section 12. Bots see everything and are no measure of how people play.
+The same arguments always print the same numbers, except for the times. What has been found so far is in `SPEC.md` section 12. Bots are no measure of how people play.
 
 ### TypeScript (client)
 
@@ -347,7 +348,7 @@ The same arguments always print the same numbers, except for the times. What has
 | `sim/src/resolve.rs` | Order of steps in a tick, slice resolve, and the ghost walk |
 | `sim/src/cast.rs` | Shape cast of the players' capsules |
 | `sim/src/grenade.rs`, `sim/src/physics.rs` | Throw and blast of grenades, and how they fly, bounce, and roll |
-| `sim/src/bot.rs`, `sim/src/adaptive.rs`, `sim/src/nav.rs` | Plans of the bots, the adaptive style with its tactics and memory, and how bots find their way |
+| `sim/src/bot.rs`, `sim/src/memory.rs`, `sim/src/adaptive.rs`, `sim/src/nav.rs` | What bots see and plan, what they remember, the adaptive style with its tactics and what it learns, and how bots find their way |
 | `sim/examples/selfplay.rs` | Bots against each other, for balance: `just selfplay` |
 | `sim/tests/common/mod.rs` | Helpers of the Rust tests, and the golden scenarios |
 | `server/assets/js/src/app.ts` | Client entry point |
@@ -416,6 +417,6 @@ Determinism is the property most worth testing here:
 - **Golden demos.** `server/priv/sim_fixtures/golden.json` holds seeds, plans, and per-slice state hashes. Each scenario names its `map` and must be replayed on it; `GET /api/selfcheck` gives the browser the path of each in `map_paths`. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
 - **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
 - **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position. A grenade follows the path that `sim_grenade_path` gave for the plan so far, whatever the plan does after the throw.
-- **Bots.** Their plans are always valid, on every map. The golden scenario `bots` has one bot of each style but the adaptive one, in the order of the style numbers. `adaptive` has two adaptive bots, a camper, and a rusher, with each memory passed on from slice to slice. The server's tests compute the plans of both again.
-- **Plan validation.** Property tests that plans with more ticks than a slice, or with a turn over the cap while walking, are rejected. Examples test that ticks in the time reserved by a zone are, that standing turns and throws take no tick, that a plan has at most one throw, and that turns in a burst are valid only with banked time.
+- **Bots.** Their plans are always valid, on every map. What a bot does not see changes neither its plan nor its memory. The golden scenario `bots` has one bot of each style but the adaptive one, in the order of the style numbers. `adaptive` has two adaptive bots, a camper, and a rusher. In both, each memory is passed on from slice to slice. The server's tests compute the plans of both again.
+- **Plan validation.** Property tests that plans with more frames than a slice has ticks, or with a turn over the cap, are rejected. Examples test that frames in the time reserved by a zone are, that a frame that only turns or throws takes a tick, that a plan has at most one throw, and that turns in a burst are valid only with banked time.
 - **Trace filtering**, once it exists. An enemy never in line of sight never appears in a player's trace.
