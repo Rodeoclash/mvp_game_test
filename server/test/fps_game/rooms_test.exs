@@ -11,7 +11,7 @@ defmodule FpsGame.RoomsTest do
   # Upper bound for a message that is on its way. Nothing waits this long when tests pass.
   @timeout 5_000
 
-  # Phases end by themselves only in the tests that shorten them, and playback takes 2 ms.
+  # Phases end by themselves only in the tests that shorten them, and playback takes 1 ms.
   @opts [
     planning_seconds: 60,
     match_seconds: 600,
@@ -265,7 +265,7 @@ defmodule FpsGame.RoomsTest do
       slice = assert_message(ann, :slice, %{index: 1})
       assert {:ok, resolved} = Sim.resolve(open_sim(), state, plans)
       assert Map.take(slice, [:state, :trace, :hash]) == resolved
-      assert slice.playback_ms <= 2
+      assert slice.playback_ms <= 1
       assert slice.planning_ms == 60_000
 
       # Everyone sees the same, and starts the next slice unready.
@@ -300,7 +300,7 @@ defmodule FpsGame.RoomsTest do
 
       :ok = put_plan(ann, walk(10))
       assert put_plan(ann, <<>>) == {:error, :bad_plan_encoding}
-      assert put_plan(ann, walk(121)) == {:error, :plan_too_long}
+      assert put_plan(ann, walk(61)) == {:error, :plan_too_long}
       assert put_plan(%{ann | token: "unknown"}, walk(1)) == {:error, :unknown_player}
       Enum.each([ann, bob], &set_ready/1)
 
@@ -314,7 +314,7 @@ defmodule FpsGame.RoomsTest do
       assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
 
       # Only the first player leaves time unused.
-      %{state: state} = play(players, [@empty_plan, walk(120)])
+      %{state: state} = play(players, [@empty_plan, walk(60)])
       submit([ann], [fast_turn])
       assert put_plan(bob, fast_turn) == {:error, :plan_turn_rate}
       Enum.each(players, &set_ready/1)
@@ -388,7 +388,7 @@ defmodule FpsGame.RoomsTest do
     end
 
     test "tells a returning player how much of the playback is left" do
-      # Playback takes 200 s.
+      # Playback takes 100 s.
       [ann, bob] = start_match(create(playback_speed: 0.01), 2)
       Enum.each([ann, bob], &set_ready/1)
       assert %{playback_ms: total} = assert_message(bob, :slice, %{index: 1})
@@ -688,15 +688,19 @@ defmodule FpsGame.RoomsTest do
       assert bot_memories(room_id) == %{}
     end
 
-    test "is won by an adaptive bot on the campus while the human stands idle" do
-      ann = join!(create(map: "campus01", match_seconds: 2), "Ann")
+    test "has an adaptive bot find and kill a human who stands idle on the campus" do
+      ann = join!(create(map: "campus01"), "Ann")
       :ok = add_bot(ann, "adaptive")
       :ok = set_ready(ann)
+      assert_message(ann, :slice, %{index: 0})
 
-      play_to_the_end(ann)
-      result = assert_message(ann, :finished, %{})
-      assert %{winners: [1], scores: [%{frags: 0}, %{name: "Bot Adaptive", frags: frags}]} = result
-      assert frags > 0
+      # The bot has to search for the human first.
+      scores =
+        1..200
+        |> Stream.map(fn _index -> play([ann], [@empty_plan]).scores end)
+        |> Enum.find(fn [_ann, bot] -> bot.frags > 0 end)
+
+      assert [%{frags: 0}, %{frags: 1}] = scores
     end
 
     test "is fought by the bots while the human stands idle" do

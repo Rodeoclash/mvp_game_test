@@ -7,17 +7,17 @@ defmodule FpsGame.SimTest do
   # Centidegrees per tick allowed by the configured turn rate.
   @turn_cap 1200
   @burst_turn_cap 1800
-  @ticks_per_slice 120
+  @ticks_per_slice 60
   @max_i16 32_767
 
   @state_header_bytes 24
-  @player_bytes 37
+  @player_bytes 40
   @bullet_bytes 29
   @grenade_bytes 43
   @trace_player_bytes 33
 
   # From the throw to the blast, with the configured fuse.
-  @fuse_ticks 120
+  @fuse_ticks 90
 
   describe "the compiled module" do
     test "imports nothing and exports the ABI" do
@@ -54,7 +54,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 9
+      assert Sim.abi_version(sim) == 10
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
     end
@@ -98,7 +98,7 @@ defmodule FpsGame.SimTest do
       seed = 0xFEDC_BA98_7654_3210
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
-      assert <<6::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert <<7::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
@@ -112,8 +112,8 @@ defmodule FpsGame.SimTest do
 
     test "grows from nothing to the configured share of the slice", %{sim: sim} do
       assert Sim.zone_reserved_ticks(sim, 0.5) == {:ok, 0}
-      assert Sim.zone_reserved_ticks(sim, 2.25) == {:ok, 48}
-      assert Sim.zone_reserved_ticks(sim, 4.0) == {:ok, 96}
+      assert Sim.zone_reserved_ticks(sim, 2.25) == {:ok, 24}
+      assert Sim.zone_reserved_ticks(sim, 4.0) == {:ok, 48}
     end
 
     test "rejects a radius out of range", %{sim: sim} do
@@ -156,7 +156,7 @@ defmodule FpsGame.SimTest do
       assert Sim.validate_plan(sim, state, 0, plan([])) == :ok
       assert Sim.validate_plan(sim, state, 0, plan([frame(forward: 1, strafe: -1, jump: 1)])) == :ok
       assert Sim.validate_plan(sim, state, 0, plan([frame(yaw: -720, pitch: 960)])) == :ok
-      assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(frame([]), 24), zone(4.0))) == :ok
+      assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(frame([]), 12), zone(4.0))) == :ok
     end
 
     test "counts a tick for frames that only turn or throw", %{sim: sim, state: state} do
@@ -184,7 +184,7 @@ defmodule FpsGame.SimTest do
     end
 
     test "rejects frames in the time that the zone reserves", %{sim: sim, state: state} do
-      plan = plan(List.duplicate(frame([]), 25), zone(4.0))
+      plan = plan(List.duplicate(frame([]), 13), zone(4.0))
       assert Sim.validate_plan(sim, state, 0, plan) == {:error, :plan_over_budget}
     end
 
@@ -230,7 +230,7 @@ defmodule FpsGame.SimTest do
       assert Sim.validate_plan(sim, state, 0, plan([fast])) == {:error, :plan_turn_rate}
 
       # Walking leaves 24 ticks of the slice.
-      state = after_slice(sim, state, plan(List.duplicate(frame(forward: 1), 96)))
+      state = after_slice(sim, state, plan(List.duplicate(frame(forward: 1), 36)))
       idle = frame([])
       assert Sim.validate_plan(sim, state, 0, plan([idle | List.duplicate(fast, 24)])) == :ok
       assert Sim.validate_plan(sim, state, 0, plan(List.duplicate(fast, 25))) == {:error, :plan_turn_rate}
@@ -261,21 +261,21 @@ defmodule FpsGame.SimTest do
     test "tells what is left, how far the next frame may turn, and what the plan banks", %{sim: sim, state: state} do
       walk = &List.duplicate(frame(forward: 1), &1)
 
-      normal = %{left: 0, turn_cap: @turn_cap, banks: 120}
+      normal = %{left: 0, turn_cap: @turn_cap, banks: 60}
       assert Sim.burst(sim, state, 0, plan([])) == {:ok, normal}
-      assert Sim.burst(sim, state, 0, plan(walk.(20))) == {:ok, %{normal | banks: 100}}
+      assert Sim.burst(sim, state, 0, plan(walk.(20))) == {:ok, %{normal | banks: 40}}
 
       # Walking leaves 24 ticks of the slice.
-      state = after_slice(sim, state, plan(walk.(96)))
+      state = after_slice(sim, state, plan(walk.(36)))
       burst = %{normal | left: 24, turn_cap: @burst_turn_cap}
 
       assert Sim.burst(sim, state, 0, plan([])) == {:ok, burst}
-      assert Sim.burst(sim, state, 0, plan([frame(yaw: 900), frame(throw: 1)])) == {:ok, %{burst | left: 22, banks: 118}}
-      assert Sim.burst(sim, state, 0, plan([frame([]) | walk.(10)])) == {:ok, %{burst | left: 14, banks: 110}}
-      assert Sim.burst(sim, state, 0, plan(walk.(24))) == {:ok, %{normal | banks: 96}}
+      assert Sim.burst(sim, state, 0, plan([frame(yaw: 900), frame(throw: 1)])) == {:ok, %{burst | left: 22, banks: 58}}
+      assert Sim.burst(sim, state, 0, plan([frame([]) | walk.(10)])) == {:ok, %{burst | left: 14, banks: 50}}
+      assert Sim.burst(sim, state, 0, plan(walk.(24))) == {:ok, %{normal | banks: 36}}
 
-      # The zone reserves 96 ticks.
-      assert Sim.burst(sim, state, 0, plan(walk.(2), zone(4.0))) == {:ok, %{burst | left: 22, banks: 22}}
+      # The zone reserves 48 ticks.
+      assert Sim.burst(sim, state, 0, plan(walk.(2), zone(4.0))) == {:ok, %{burst | left: 22, banks: 10}}
     end
 
     test "rejects bad input", %{sim: sim, state: state} do
@@ -292,7 +292,7 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan([frame(forward: 1)]), plan([])])
-      assert <<6::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
+      assert <<7::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
       assert byte_size(resolved.state) == @state_header_bytes + 2 * @player_bytes
 
       # Each tick ends with the counts of bullets, grenades and events.
@@ -344,12 +344,12 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 1, 0)
       turn = List.duplicate(frame(yaw: -1000), 9)
       look_up = List.duplicate(frame(pitch: 1125), 3) ++ [frame(pitch: 1125, throw: 1)]
-      walk = List.duplicate(frame(forward: 1), 60)
+      walk = List.duplicate(frame(forward: 1), 40)
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan(turn ++ look_up ++ walk)])
 
       # A quarter turn to the right from north is east.
       assert [%{pos: <<x::little-float-32, _y::32, z::little-float-32>>}] = players(resolved.state)
-      assert_in_delta x, -16.0 + 10.5, 0.1
+      assert_in_delta x, -16.0 + 7.0, 0.1
       assert_in_delta z, 16.0, 0.01
       assert grenade_count(resolved.state) == 1
 
@@ -570,10 +570,10 @@ defmodule FpsGame.SimTest do
 
         # Resolving also banks the time that the plan left idle.
         player = fn state ->
-          <<_header::binary-size(@state_header_bytes), before::binary-size(34), _banked::16, flags, _rest::binary>> =
-            state
+          <<_header::binary-size(@state_header_bytes), before::binary-size(34), _banked::16, focus_and_flags::32,
+            _rest::binary>> = state
 
-          {before, flags}
+          {before, focus_and_flags}
         end
 
         assert header.(preview.state) == header.(state)
@@ -626,11 +626,11 @@ defmodule FpsGame.SimTest do
     test "reads negative frags and deaths", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
-      <<before::binary-size(@state_header_bytes + 24), _health::32, _frags::32, ticks::32, _flags, rest::binary>> =
-        state
+      <<before::binary-size(@state_header_bytes + 24), _health::32, _frags::32, ticks_and_focus::56, _flags,
+        rest::binary>> = state
 
       dead = <<0::little-32, -3::little-signed-32>>
-      state = <<before::binary, dead::binary, ticks::32, 0, rest::binary>>
+      state = <<before::binary, dead::binary, ticks_and_focus::56, 0, rest::binary>>
 
       assert Sim.scores(sim, state) ==
                {:ok, [%{frags: -3, health: 0, alive: false}, %{frags: 0, health: 100, alive: true}]}
