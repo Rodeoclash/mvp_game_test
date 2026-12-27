@@ -404,6 +404,9 @@ test("the drawn arc follows the view and the power", async ({ page }) => {
   const aside = await drawnArc(page);
   expect(between(aside.end, weaker.end)).toBeGreaterThan(1);
   await expect(page.getByTestId("ticks-used")).toHaveText("0");
+  // The throw is still armed, so this takes it back.
+  await page.keyboard.press("g");
+  await expect(page.getByTestId("grenade-status")).toHaveText("ready");
 
   for (const takeBack of [
     () => page.keyboard.press("g"),
