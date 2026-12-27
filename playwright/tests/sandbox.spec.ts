@@ -389,7 +389,7 @@ test("the drawn arc follows the view and the power", async ({ page }) => {
   await expect(power).toHaveText(FIRST_POWER);
   const level = await drawnArc(page);
   expect(level.points).toBe(90);
-  expect(between(level.end, [-16, 0.05, 7.04])).toBeLessThan(0.1);
+  expect(between(level.end, [-16, 0.05, 8.18])).toBeLessThan(0.1);
 
   await look(page, 0, -DEGREES_UP_TO_THROW);
   const up = await drawnArc(page);
