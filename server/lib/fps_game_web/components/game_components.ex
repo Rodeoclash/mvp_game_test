@@ -69,7 +69,7 @@ defmodule FpsGameWeb.GameComponents do
         <dt>Right click</dt>
         <dd>Remove the throw, then the zone</dd>
         <dt>G</dt>
-        <dd>Arm a throw, or take it back. Look up to throw farther</dd>
+        <dd>Arm a throw, or take it back. Look up a little to throw farther</dd>
         <dt>E</dt>
         <dd>Use the last slice's zone again</dd>
         <dt>R</dt>

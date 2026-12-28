@@ -535,7 +535,7 @@ export class Session {
     });
   }
 
-  /** The armed throw, from where the ghost stands and along the view on screen. */
+  /** The armed throw, from where the ghost stands and by the view on screen. */
   #aimedThrow(): PlannedThrow | null {
     // The frame of the throw carries the turn that is on screen.
     if (!this.#isArmed || this.#isFull) return null;

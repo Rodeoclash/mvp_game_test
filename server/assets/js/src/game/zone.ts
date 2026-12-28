@@ -37,6 +37,8 @@ export class ZoneCone {
     side: DoubleSide,
     transparent: true,
     depthWrite: false,
+    // As it is drawn lower, a cover that the zone goes over would cut it off.
+    depthTest: false,
   });
   readonly #sides = new Mesh(sidesGeometry(), this.#surface);
   // Shines through walls, so that it still shows where a hidden zone is.

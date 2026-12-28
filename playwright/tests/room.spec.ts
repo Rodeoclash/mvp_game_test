@@ -377,11 +377,11 @@ test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
   const level = await drawnArc(ann);
   expect(level.points).toBe(FUSE_TICKS);
   expect(between(level.end, [-0.4, 0.05, -14])).toBeLessThan(0.3);
-  await look(ann, 0, -30);
+  await look(ann, 0, -12);
   const up = await drawnArc(ann);
-  expect(between(up.end, [10.92, 0.16, -14])).toBeLessThan(0.3);
-  // 12 degrees a tick, and the rest comes with the throw.
-  await expect(ann.getByTestId("ticks-used")).toHaveText("2");
+  expect(between(up.end, [10.91, 0.05, -14])).toBeLessThan(0.3);
+  // 12 degrees a tick.
+  await expect(ann.getByTestId("ticks-used")).toHaveText("1");
 });
 
 test("nothing overlaps in the HUD of a full room", async ({

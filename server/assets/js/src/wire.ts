@@ -42,7 +42,7 @@ export interface Frame {
   forward: number;
   strafe: number;
   jump: boolean;
-  /** Whether it throws a grenade along the view that it leaves. */
+  /** Whether it throws a grenade, which goes by the view that it leaves. */
   throws: boolean;
   /** Positive turns left. */
   yaw: number;

@@ -309,6 +309,11 @@ test("a zone is removed, used again and turned away from", async ({ page }) => {
   await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
 });
 
+const SLOW_SHOTS = {
+  sim: { zone_reaction_ticks: 20, fire_interval_ticks: 6 },
+  presentation: { playback_speed: 0.04 },
+};
+
 test("the view is on the target before the first shot, and back after", async ({
   page,
 }, testInfo) => {
@@ -316,8 +321,9 @@ test("the view is on the target before the first shot, and back after", async ({
     page.screenshot({
       path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
     });
-  // Slow enough to see a bullet, which is there for two or three ticks.
-  await retune(page, { presentation: { playback_speed: 0.04 } });
+  // Slow enough to see a bullet, which is there for two or three ticks, and with
+  // times that show each moment for long enough, whatever those of the game are.
+  await retune(page, SLOW_SHOTS);
   await zoneDummy(page);
   // Off to the side, with the dummy still in view.
   await look(page, 30, 0);
@@ -379,6 +385,39 @@ test("the view is on the target before the first shot, and back after", async ({
   });
   await expectPhase(page, "PLANNING");
   expect(viewsApart(await viewOf(page), planned)).toBeLessThan(0.1);
+});
+
+test("a dummy is shot over cover that hides all but its head", async ({
+  page,
+}, testInfo) => {
+  // One right in front of the user, and one in front of dummy 2. The simulation
+  // and the view both load this file.
+  await page.route(/\/maps\/arena01/, async (route) => {
+    const response = await route.fetch();
+    const map = await response.json();
+    for (const z of [14.8, 3]) {
+      map.boxes.push({ center: [-16, 0.7, z], half: [1.5, 0.7, 0.15] });
+    }
+    await route.fulfill({ response, json: map });
+  });
+  await retune(page, SLOW_SHOTS);
+  // The dummy is as tall as the user, so its head is straight ahead.
+  await placeZone(page);
+  const flight = page.waitForFunction(
+    () => {
+      const canvas = document.querySelector("canvas");
+      const bullets = document.querySelector('[data-testid="bullet-count"]');
+      return canvas?.dataset.firing === "true" && bullets?.textContent !== "0";
+    },
+    undefined,
+    { timeout: PHASE_TIMEOUT_MS },
+  );
+  await page.keyboard.press("Enter");
+  await flight;
+  await page.screenshot({
+    path: `test-results/sandbox-over-cover-${testInfo.project.name}.png`,
+  });
+  await expect(page.getByTestId("events")).toContainText("dummy 2");
 });
 
 test("combat screenshots", async ({ page }, testInfo) => {
@@ -463,6 +502,12 @@ async function throwDistance(page: Page): Promise<number> {
   return Number.parseFloat(text ?? "");
 }
 
+/** Where on the screen a throw ends, in pixels. */
+async function landingMark(page: Page): Promise<number[]> {
+  const text = await page.getByTestId("view").getAttribute("data-arc-mark");
+  return (text ?? "").split(" ").map(Number);
+}
+
 test("the drawn arc follows the view, as far as a throw goes", async ({
   page,
 }, testInfo) => {
@@ -471,8 +516,9 @@ test("the drawn arc follows the view, as far as a throw goes", async ({
   await look(page, 90, 0);
   expect((await drawnArc(page)).points).toBe(0);
   await armThrow(page, 0);
-  let last = 0;
-  for (const up of [0, 10, 10, 10]) {
+  const lengths: number[] = [];
+  // The last one flies the furthest, with the horizon still in view.
+  for (const up of [0, 6, 6, 5]) {
     await look(page, 0, -up);
     const { start, end, points } = await drawnArc(page);
     expect(points).toBe(FUSE_TICKS);
@@ -480,10 +526,17 @@ test("the drawn arc follows the view, as far as a throw goes", async ({
     const metres = end[0] - start[0];
     // The arc is drawn from the hand, which is less than half a metre away.
     expect(Math.abs((await throwDistance(page)) - metres)).toBeLessThan(0.5);
-    expect(metres).toBeGreaterThan(last + 1);
-    last = metres;
+    lengths.push(metres);
   }
-  expect(last).toBeGreaterThan(25);
+  const [level, low, high, furthest] = lengths;
+  expect(low).toBeGreaterThan(level + 1);
+  expect(high).toBeGreaterThan(low + 1);
+  expect(furthest).toBeGreaterThan(28);
+  // It ends on the screen, above the panel at the bottom.
+  const [, markY] = await landingMark(page);
+  const budget = await page.getByTestId("hud-budget").boundingBox();
+  expect(markY).toBeGreaterThan(360);
+  expect(markY).toBeLessThan(budget?.y ?? 0);
   await page.screenshot({
     path: `test-results/sandbox-arc-far-${testInfo.project.name}.png`,
   });

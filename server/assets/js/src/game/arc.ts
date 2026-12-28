@@ -8,19 +8,23 @@ import { overlayMaterial } from "./lines";
 const WIDTH = 4;
 // Of the part that is behind something.
 const HIDDEN_OPACITY = 0.45;
-// A grenade leaves the eye along the view, so whoever throws sees its arc end-on,
+// A grenade leaves the eye close to the view, so whoever throws sees its arc end-on,
 // as a point and a line straight down. Drawn from the other hand than the gun's, it
 // can be seen for what it is. It joins the true path after this many ticks.
 const HAND = new Vector3(-0.3, -0.25, 0);
+// The line itself begins this much ahead, as Three.js breaks one up that goes back
+// to the plane of the camera.
+const START = new Vector3(-0.3, -0.25, -0.15);
 const JOIN_TICKS = 20;
 // From this far away, in metres, nothing of it is shifted any more.
 const HAND_REACH = 2;
 
-/** What of an arc is on screen right now, as it was handed to the GPU. */
+/** What of a path is on screen right now, as it was handed to the GPU. */
 export interface DrawnArc {
+  /** The first point of the path. The line begins before it, at the hand. */
   start: Vec3;
   end: Vec3;
-  /** How many points it has. */
+  /** How many points of the path it goes through. */
   points: number;
 }
 
@@ -33,6 +37,7 @@ export class ThrowArc {
   readonly #hidden: Line2;
   readonly #open: Line2;
   readonly #hand = new Vector3();
+  readonly #start = new Vector3();
   readonly #eye = new Vector3();
   #geometry = new LineGeometry();
   #path: readonly Vec3[] | null = null;
@@ -71,7 +76,16 @@ export class ThrowArc {
 
     this.#hand.copy(HAND).applyQuaternion(camera.quaternion);
     this.#hand.multiplyScalar(share);
+    this.#start.copy(START).applyQuaternion(camera.quaternion);
+    this.#start.multiplyScalar(share);
     const join = Math.min(JOIN_TICKS, path.length - 1);
+    // The path begins a tick after the throw. This is where it came from.
+    const [first, second] = path;
+    const origin = [
+      2 * first.x - second.x + this.#start.x,
+      2 * first.y - second.y + this.#start.y,
+      2 * first.z - second.z + this.#start.z,
+    ];
     const positions = path.flatMap((point, tick) => {
       const part = Math.max(0, 1 - tick / join);
       return [
@@ -80,7 +94,7 @@ export class ThrowArc {
         point.z + this.#hand.z * part,
       ];
     });
-    this.#fit(path.length - 1).setPositions(positions);
+    this.#fit(path.length).setPositions([...origin, ...positions]);
   }
 
   /** What is on screen, or `null` if nothing is. */
@@ -90,16 +104,16 @@ export class ThrowArc {
     const last = instanceEnd.count - 1;
     return {
       start: {
-        x: instanceStart.getX(0),
-        y: instanceStart.getY(0),
-        z: instanceStart.getZ(0),
+        x: instanceStart.getX(1),
+        y: instanceStart.getY(1),
+        z: instanceStart.getZ(1),
       },
       end: {
         x: instanceEnd.getX(last),
         y: instanceEnd.getY(last),
         z: instanceEnd.getZ(last),
       },
-      points: instanceEnd.count + 1,
+      points: instanceEnd.count,
     };
   }
 

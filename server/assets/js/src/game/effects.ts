@@ -40,6 +40,12 @@ export class Effects {
     new BoxGeometry(1, 1, 1).translate(0, 0, 0.5),
     { color: 0xffe14d },
   );
+  // They are drawn lower than they fly at first. What is in sight from the eye must not
+  // vanish in a cover right below it, so nothing hides them.
+  readonly #ownTracers = this.#pool(
+    new BoxGeometry(1, 1, 1).translate(0, 0, 0.5),
+    { color: 0xffe14d, transparent: true, depthTest: false },
+  );
   readonly #flashes = this.#pool(new IcosahedronGeometry(0.07), {
     color: 0xfff3b0,
   });
@@ -82,10 +88,12 @@ export class Effects {
     planning: boolean,
   ): void {
     this.#tracers.begin();
+    this.#ownTracers.begin();
     for (const tracer of tracers) {
       this.#drawTracer(camera, tracer, tracer.owner === player && !planning);
     }
     this.#tracers.end();
+    this.#ownTracers.end();
 
     const pools = [this.#flashes, this.#impacts, this.#hits, this.#kills];
     for (const pool of pools) pool.begin();
@@ -125,7 +133,7 @@ export class Effects {
       this.#shift(camera, this.#head, distance);
       this.#shift(camera, this.#tail, this.#tail.distanceTo(camera.position));
     }
-    const mesh = this.#tracers.next();
+    const mesh = (fromCamera ? this.#ownTracers : this.#tracers).next();
     mesh.position.copy(this.#tail);
     mesh.lookAt(this.#head);
     const width = Math.max(0.03, MIN_TRACER_WIDTH * distance);

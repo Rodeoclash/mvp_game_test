@@ -176,6 +176,7 @@ export class View {
       view: `${(yaw / 100).toFixed(2)} ${(pitch / 100).toFixed(2)}`,
       arcStart: arc ? text(arc.start) : "",
       arcEnd: arc ? text(arc.end) : "",
+      arcMark: arc ? this.#onScreen(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),
       firing: String(this.#gun.isFlashing),
     };
@@ -184,6 +185,18 @@ export class View {
         this.#canvas.dataset[key] = value;
       }
     }
+  }
+
+  /** Where `point` is on the screen, in pixels, or nothing if it is not there. */
+  #onScreen({ x, y, z }: Vec3): string {
+    const { clientWidth, clientHeight } = this.#canvas;
+    const at = new Vector3(x, y, z).project(this.#camera);
+    if (Math.abs(at.x) > 1 || Math.abs(at.y) > 1 || at.z > 1) return "";
+    const pixels = [
+      ((1 + at.x) / 2) * clientWidth,
+      ((1 - at.y) / 2) * clientHeight,
+    ];
+    return pixels.map((value) => value.toFixed(1)).join(" ");
   }
 
   /** The height of the level under `point`, or of itself if there is none. */
