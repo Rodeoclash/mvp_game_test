@@ -62,7 +62,7 @@ config :fps_game, FpsGame.Sim,
     zone_max_radius: 4.0,
     zone_max_reserve_fraction: 0.8,
     # Ticks in a row that a zone is on the same target before it fires at it
-    zone_reaction_ticks: 15,
+    zone_reaction_ticks: 8,
     # Half-angle of the spread cone when the shooter stands still with the
     # target in the centre of the view. The four below add to it.
     spread_base_deg: 0.0,
@@ -80,6 +80,9 @@ config :fps_game, FpsGame.Sim,
     player_health: 100,
     # Speed of every throw, in metres per second
     grenade_speed: 25.0,
+    # A view above the horizon throws at this many times its pitch, so that the longest
+    # throw does not need a look at the sky
+    grenade_pitch_scale: 2.0,
     # Radius of the ball that a grenade is, in metres
     grenade_body_radius: 0.05,
     # Share of its speed into a surface with which a grenade bounces off it

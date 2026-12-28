@@ -451,6 +451,7 @@ impl Nav {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::visible_point;
     use crate::fixtures::{CAMPUS, CONFIG, MAP, OFFICE};
     use crate::level::Level;
 
@@ -631,9 +632,8 @@ mod tests {
                     .max_by(|a, b| distance(a).total_cmp(&distance(b)))
                     .unwrap();
                 let eye = feet + Vector::Y * config.eye_height;
-                let body = *farthest + Vector::Y * (config.player_height / 2.0);
-                let is_hidden = level.cast_ray(eye, body - eye, 1.0).is_some();
-                assert!(is_hidden, "{farthest} is in sight of {feet}");
+                let seen = visible_point(eye, *farthest, &config, &level);
+                assert!(seen.is_none(), "{farthest} is in sight of {feet}");
             }
         }
     }

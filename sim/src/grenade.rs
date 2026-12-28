@@ -6,6 +6,7 @@ use std::iter;
 
 use rapier3d::prelude::Vector;
 
+use crate::angle::PITCH_RANGE;
 use crate::combat::body_center;
 use crate::config::Config;
 use crate::level::Level;
@@ -21,15 +22,38 @@ const REST_SPEED: f32 = 0.3;
 /// and flat next to it is a shelter.
 const BLAST_RISE: f32 = 0.3;
 
-/// The grenade that `thrower` throws along its view, as it leaves the eye.
+/// The pitch in centidegrees at which a grenade leaves someone who looks at `pitch`:
+/// along the view up to the horizon, and more steeply than that above it.
+fn launch_pitch(pitch: i32, config: &Config) -> i32 {
+    if pitch <= 0 {
+        return pitch;
+    }
+    let steeper = libm::roundf(pitch as f32 * config.grenade_pitch_scale);
+    (steeper as i32).min(*PITCH_RANGE.end())
+}
+
+/// The pitch to look at for a grenade that leaves at `launch`, as near as a view can
+/// get.
+pub fn view_pitch(launch: i32, config: &Config) -> i32 {
+    if launch <= 0 {
+        return launch;
+    }
+    libm::roundf(launch as f32 / config.grenade_pitch_scale) as i32
+}
+
+/// The grenade that `thrower` throws, as it leaves the eye.
 fn thrown(owner: u8, thrower: &Player, config: &Config) -> Grenade {
+    let direction = view_direction(&Player {
+        pitch: launch_pitch(thrower.pitch, config),
+        ..*thrower
+    });
     // Rapier applies all of a tick's gravity before it moves a body. Half a tick of it
     // on top puts every position on the parabola.
     let lead = Vector::Y * (config.gravity * config.dt / 2.0);
     Grenade {
         owner,
         pos: eye(thrower, config).into(),
-        vel: (view_direction(thrower) * config.grenade_speed + lead).into(),
+        vel: (direction * config.grenade_speed + lead).into(),
         angvel: [0.0; 3],
         fuse: config.grenade_fuse_ticks.into(),
         at_rest: false,
@@ -82,7 +106,7 @@ fn flight(mut grenade: Grenade, config: &Config, level: &Level) -> impl Iterator
     })
 }
 
-/// Where a grenade that `thrower` throws along its view is after each tick up to its
+/// Where a grenade that `thrower` throws is after each tick up to its
 /// blast.
 pub fn path(thrower: &Player, config: &Config, level: &Level) -> impl Iterator<Item = [f32; 3]> {
     // Whose it is does not change where it goes.

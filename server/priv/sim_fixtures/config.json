@@ -27,6 +27,7 @@
   "bullet_damage": 25,
   "player_health": 100,
   "grenade_speed": 18.0,
+  "grenade_pitch_scale": 1.0,
   "grenade_body_radius": 0.05,
   "grenade_restitution": 0.2,
   "grenade_friction": 2.0,

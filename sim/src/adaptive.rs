@@ -27,8 +27,7 @@
 
 use rapier3d::prelude::Vector;
 
-use crate::bot::{Bot, Style, Target, is_in_view, prefixed};
-use crate::combat::center;
+use crate::bot::{Bot, Style, Target, is_body_in_view, prefixed};
 use crate::config::Config;
 use crate::map::Spawn;
 use crate::memory::Memory;
@@ -469,9 +468,11 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 }
 
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
-    let target = center(enemy, &bot.sim.config);
-    let (zone, ticks) = bot.watch(target, AIMED_RADIUS);
-    let (frames, _) = bot.walk(path, ticks, Some(target));
+    let feet = Vector::from(enemy.pos);
+    let target = bot.mark_or_middle(&bot.own, feet);
+    let (_, ticks) = bot.watch(target, AIMED_RADIUS);
+    let (frames, end) = bot.walk(path, ticks, Some(target));
+    let (zone, _) = bot.watch(bot.mark_or_middle(&end, feet), AIMED_RADIUS);
     let zone = Some(zone);
     Plan { zone, frames }
 }
@@ -479,13 +480,12 @@ fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
 /// slice, it just gets closer.
 fn peek(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
-    let target = center(enemy, &bot.sim.config);
     let sees = |feet: &Vector| {
         let viewer = Player {
             pos: (*feet).into(),
             ..bot.own
         };
-        bot.sees(&viewer, target)
+        bot.is_seen_at(enemy.pos.into(), &viewer)
     };
     match path.iter().position(sees) {
         Some(index) if index as f32 * bot.sim.nav.cell() < bot.range(bot.ticks) => {
@@ -520,7 +520,6 @@ fn places(bot: &Bot, enemy: &Player) -> [Option<Vector>; 2] {
         .reachable(own_pos, bot.range(bot.ticks * 3 / 4))
         .collect();
     let is_exposed = bot.is_seen_at(own_pos, enemy);
-    let target = center(enemy, config);
     let (mut cover, mut nearest) = (None, f32::INFINITY);
     let (mut vantage, mut best) = (None, 0.0);
     for feet in near.iter().step_by(near.len().div_ceil(PLACES).max(1)) {
@@ -536,7 +535,7 @@ fn places(bot: &Bot, enemy: &Player) -> [Option<Vector>; 2] {
         // Unseen is best, then above, then near.
         let above = (feet.y - enemy.pos[1]).clamp(0.0, config.player_height);
         let value = if is_seen { 0.0 } else { 20.0 } + 5.0 * above - away;
-        if value > best && bot.sees(&viewer, target) {
+        if value > best && bot.is_seen_at(enemy.pos.into(), &viewer) {
             (vantage, best) = (Some(*feet), value);
         }
     }
@@ -644,7 +643,7 @@ impl<'a> Forecast<'a> {
         // Who is better off as the next slice begins.
         let edge = |viewer: usize, other_index: usize| {
             let (viewer, other) = (&end.players[viewer], &end.players[other_index]);
-            if !is_in_view(self.bot.sim, viewer, center(other, config)) {
+            if !is_body_in_view(self.bot.sim, viewer, other) {
                 return 0.0;
             }
             // The longer a zone has been on somebody, the sooner it fires.

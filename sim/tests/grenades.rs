@@ -161,6 +161,39 @@ fn it_leaves_along_the_view_at_its_full_speed() {
 }
 
 #[test]
+fn a_view_above_the_horizon_throws_steeper_than_it_looks() {
+    let scaled = |scale: f64| sim_with(&[("grenade_pitch_scale", scale)]);
+    let thrown = |sim: &Sim, pitch| path(sim, looking([0.0; 3], NORTH, pitch), &throw());
+    for (scale, view, launch) in [
+        (2.0, 1700, 3400),
+        (2.0, 1, 2),
+        (1.5, 2001, 3002),
+        // No steeper than anybody can look.
+        (2.0, 4450, 8900),
+        (2.0, 6000, 8900),
+        // At the horizon and below it goes where the view goes.
+        (2.0, 0, 0),
+        (2.0, -1700, -1700),
+        (1.0, 1700, 1700),
+    ] {
+        let actual = thrown(&scaled(scale), view);
+        assert_eq!(actual, thrown(&scaled(1.0), launch), "{scale} {view}");
+    }
+}
+
+#[test]
+fn a_throw_that_is_steeper_than_the_view_follows_its_path() {
+    let sim = sim_with(&[("grenade_pitch_scale", 2.0)]);
+    let state = match_of(&[looking([-12.0, 0.0, 16.0], NORTH, 1700)]);
+    let expected = path(&sim, state.players[0], &throw());
+    let (next, ticks) = play(&sim, &state, &[throw()]);
+    let flown: Vec<_> = ticks.iter().map(|tick| tick.grenades[0].pos).collect();
+    assert_eq!(flown, expected[..TICKS]);
+    // The view itself stays where the plan has put it.
+    assert_eq!(next.players[0].pitch, 1700);
+}
+
+#[test]
 fn it_leaves_from_where_the_player_is_and_looks_when_the_frame_is_reached() {
     let sim = sim();
     let thrower = player([-16.0, 0.0, 16.0], NORTH);

@@ -138,6 +138,8 @@ struct Stats {
     kills: u64,
     hits_by_distance: [Share; BANDS.len() + 1],
     hits_by_moving: [Share; 2],
+    /// Shots at the chest and at the head, of all.
+    shots_at: [Share; 2],
     target_died_first: Share,
     mutual_kills: Share,
     kills_of_unhurt: Share,
@@ -161,6 +163,9 @@ impl Stats {
         self.blast_kills += other.blast_kills;
         self.blast_self_hits += other.blast_self_hits;
         self.blast_suicides += other.blast_suicides;
+        for (share, other) in self.shots_at.iter_mut().zip(other.shots_at) {
+            *share += other;
+        }
         self.target_died_first += other.target_died_first;
         self.mutual_kills += other.mutual_kills;
         self.kills_of_unhurt += other.kills_of_unhurt;
@@ -216,6 +221,20 @@ fn target_of(
         .map(|(index, away, _)| (index, away))
 }
 
+/// Which part of the target the shooter aims at: 0 for the middle, 1 for the chest and
+/// 2 for the head. The core does not say, but the pitch of the aim does.
+fn aimed_part(tick: &Tick, shooter: usize, target: usize) -> usize {
+    let [own, other] = [shooter, target].map(|index| tick.players[index]);
+    let [x, y, z] = [0, 1, 2].map(|axis| other.pos[axis] - own.pos[axis]);
+    let off = |height: f32| {
+        let pitch = (y + height - 1.6).atan2(x.hypot(z)).to_degrees() * 100.0;
+        (pitch - own.aim.1 as f32).abs()
+    };
+    let heights = [0.9, 1.25, 1.6].map(off).into_iter().enumerate();
+    let nearest = heights.min_by(|a, b| a.1.total_cmp(&b.1));
+    nearest.map_or(0, |(part, _)| part)
+}
+
 /// Follows the shots, blasts and kills of one match.
 struct Scorer {
     full_health: u32,
@@ -249,6 +268,10 @@ impl Scorer {
                         let Some((target, away)) = found else {
                             continue;
                         };
+                        let part = aimed_part(tick, owner, target);
+                        for (index, share) in self.stats.shots_at.iter_mut().enumerate() {
+                            share.note(part == index + 1);
+                        }
                         let shot = Shot {
                             target,
                             band: BANDS.iter().filter(|end| away >= **end).count(),
@@ -525,6 +548,8 @@ fn print_totals<'a>(played: impl Iterator<Item = (&'a Match, &'a Stats)>) {
     }
     line("  by a shooter who stands", total.hits_by_moving[0]);
     line("  by a shooter who moves", total.hits_by_moving[1]);
+    line("shots at the chest", total.shots_at[0]);
+    line("shots at the head", total.shots_at[1]);
     line(
         "shots whose target died before they arrived",
         total.target_died_first,

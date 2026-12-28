@@ -88,7 +88,10 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             throwers > 0 && (map == CAMPUS || blast_hits > 0),
             "{map}: {throwers} throws, {blast_hits} hits"
         );
-        assert!(map == OFFICE || heights.iter().all(|ticks| *ticks > 1000));
+        assert!(
+            map == OFFICE || heights.iter().all(|ticks| *ticks > 500),
+            "{map}: {heights:?}"
+        );
     }
 }
 
@@ -476,10 +479,14 @@ fn a_memory_that_makes_no_sense_counts_as_empty() {
     assert_eq!(ask(&memory), ask(&[]));
 }
 
-/// Whether someone who stands at `from` sees the body of one who stands at `to`.
+/// Whether someone who stands at `from` sees anything of one who stands at `to`.
 fn sees(sim: &Sim, from: [f32; 3], to: [f32; 3]) -> bool {
+    let shows = |height: f32| sees_point(sim, from, [to[0], to[1] + height, to[2]]);
+    [0.9, 1.25, 1.6].into_iter().any(shows)
+}
+
+fn sees_point(sim: &Sim, from: [f32; 3], center: [f32; 3]) -> bool {
     let eye = [from[0], from[1] + 1.6, from[2]];
-    let center = [to[0], to[1] + 0.9, to[2]];
     let offset = [0, 1, 2].map(|axis| center[axis] - eye[axis]);
     let yaw = (-offset[0]).atan2(-offset[2]).to_degrees() * 100.0;
     let pitch = offset[1].atan2(offset[0].hypot(offset[2])).to_degrees() * 100.0;

@@ -10,7 +10,7 @@ use rapier3d::prelude::Vector;
 
 use crate::Sim;
 use crate::adaptive::Lessons;
-use crate::combat::{body_center, center};
+use crate::combat::{body_center, body_points, center, visible_point};
 use crate::error::SimError;
 use crate::grenade::{self, Blast};
 use crate::memory::Memory;
@@ -135,7 +135,7 @@ fn keys(yaw: i32, direction: Vector) -> (i8, i8) {
 
 /// Whether `point` is in the view of `viewer`: close enough to its middle, and
 /// with nothing of the level in between.
-pub fn is_in_view(sim: &Sim, viewer: &Player, point: Vector) -> bool {
+fn is_in_view(sim: &Sim, viewer: &Player, point: Vector) -> bool {
     let offset = point - eye(viewer, &sim.config);
     offset.dot(view_direction(viewer)) >= VIEW_EDGE * offset.length() && sees(sim, viewer, point)
 }
@@ -146,6 +146,14 @@ fn sees(sim: &Sim, viewer: &Player, point: Vector) -> bool {
     sim.level.cast_ray(eye, point - eye, 1.0).is_none()
 }
 
+/// Whether any point of `other` that a zone could fire at is in the view of `viewer`.
+pub fn is_body_in_view(sim: &Sim, viewer: &Player, other: &Player) -> bool {
+    let points = body_points(other.pos.into(), &sim.config);
+    points
+        .into_iter()
+        .any(|point| is_in_view(sim, viewer, point))
+}
+
 /// What the player at `index`, who has to exist, sees of `state`: itself, its own
 /// grenade and bullets, and whatever else is in its view. Players out of view are dead
 /// and without a place. Only their frags are left, which everyone knows.
@@ -153,7 +161,7 @@ pub fn view(sim: &Sim, state: &State, index: usize) -> State {
     let viewer = &state.players[index];
     let is_visible = |point: Vector| is_in_view(sim, viewer, point);
     let players = state.players.iter().enumerate().map(|(other, player)| {
-        let is_known = player.is_alive() && is_visible(center(player, &sim.config));
+        let is_known = player.is_alive() && is_body_in_view(sim, viewer, player);
         if other == index || is_known {
             *player
         } else {
@@ -290,15 +298,23 @@ impl<'a> Bot<'a> {
         usize::from(self.sim.config.ticks_per_slice) - self.ticks
     }
 
-    /// Whether `viewer` sees `point`, or would if it turned there.
-    pub fn sees(&self, viewer: &Player, point: Vector) -> bool {
-        sees(self.sim, viewer, point)
+    /// The point of a body whose feet are at `feet` that `viewer` would shoot at, if it
+    /// sees any or would if it turned there.
+    fn mark(&self, viewer: &Player, feet: Vector) -> Option<Vector> {
+        let Sim { config, level, .. } = self.sim;
+        visible_point(eye(viewer, config), feet, config, level)
+    }
+
+    /// The same, or the middle of the body if none is in sight.
+    pub fn mark_or_middle(&self, viewer: &Player, feet: Vector) -> Vector {
+        self.mark(viewer, feet)
+            .unwrap_or_else(|| body_center(feet, &self.sim.config))
     }
 
     /// Whether `viewer` sees a body whose feet are at `feet`, or would if it turned
     /// there.
     pub fn is_seen_at(&self, feet: Vector, viewer: &Player) -> bool {
-        self.sees(viewer, body_center(feet, &self.sim.config))
+        self.mark(viewer, feet).is_some()
     }
 
     /// The nearest enemy that it sees.
@@ -319,7 +335,7 @@ impl<'a> Bot<'a> {
         Target {
             index,
             player,
-            is_hidden: !self.sees(&self.own, center(&player, &self.sim.config)),
+            is_hidden: !self.is_seen_at(player.pos.into(), &self.own),
             distance: Vector::from(player.pos).distance(self.own.pos.into()),
         }
     }
@@ -355,10 +371,8 @@ impl<'a> Bot<'a> {
             first = escape;
         } else if let Some(target) = target.as_ref().filter(|target| {
             // Whoever looks up to throw takes its zone off an enemy who may shoot first.
-            let is_unnoticed = || {
-                let own_center = center(&self.own, &self.sim.config);
-                target.is_hidden || !is_in_view(self.sim, &target.player, own_center)
-            };
+            let is_unnoticed =
+                || target.is_hidden || !is_body_in_view(self.sim, &target.player, &self.own);
             matches!(style, Style::Sieger | Style::Adaptive)
                 && memory.is_fresh(target.index)
                 && is_unnoticed()
@@ -571,7 +585,7 @@ impl<'a> Bot<'a> {
     }
 
     /// What to watch from where `viewer` stands on the way along `path`: the last place
-    /// ahead where it would see a body's centre, or else the end of the way.
+    /// ahead where it would see somebody, or else the end of the way.
     fn ahead(&self, viewer: &Player, path: &[Vector]) -> Vector {
         let config = &self.sim.config;
         let own_center = center(viewer, config);
@@ -581,11 +595,13 @@ impl<'a> Bot<'a> {
             a.total_cmp(&b)
         });
         let is_apart = |point: &Vector| point.distance(own_center) > NEAREST_WATCHED;
-        let points = path[nearest.unwrap_or(0)..].iter().rev();
-        let mut points = points.map(|point| body_center(*point, config));
-        let end = points.clone().next().filter(is_apart);
-        points
-            .find(|point| is_apart(point) && self.sees(viewer, *point))
+        let rest = &path[nearest.unwrap_or(0)..];
+        let is_far = |feet: &&Vector| is_apart(&body_center(**feet, config));
+        let end = rest.last().filter(is_far);
+        let end = end.map(|feet| body_center(*feet, config));
+        let mut places = rest.iter().rev().filter(is_far);
+        places
+            .find_map(|feet| self.mark(viewer, *feet))
             .or(end)
             .unwrap_or_else(|| self.straight_ahead(viewer))
     }
@@ -708,14 +724,14 @@ impl<'a> Bot<'a> {
         let root =
             square * square - gravity * (gravity * across * across + 2.0 * offset.y * square);
         if root < 0.0 {
-            return [Some((yaw, 4500)), None];
+            return [Some((yaw, grenade::view_pitch(4500, config))), None];
         }
         let time = self.fuse() as f32 * config.dt;
         [-1.0, 1.0].map(|sign| {
             let slope = (square + sign * libm::sqrtf(root)) / (gravity * across);
             let level = config.grenade_speed / libm::sqrtf(1.0 + slope * slope);
             let (_, pitch) = facing(Vector::new(0.0, slope, -1.0));
-            (across < level * time).then_some((yaw, pitch))
+            (across < level * time).then_some((yaw, grenade::view_pitch(pitch, config)))
         })
     }
 
@@ -772,7 +788,7 @@ impl<'a> Bot<'a> {
     /// Against an enemy in sight: faces it, watches it, and walks as the style
     /// demands.
     pub fn fight(&self, enemy: &Target, style: Style) -> Plan {
-        let target = center(&enemy.player, &self.sim.config);
+        let target = self.mark_or_middle(&self.own, enemy.player.pos.into());
         let (zone, ticks) = self.watch(target, style.zone_radius());
         let zone = Some(zone);
 

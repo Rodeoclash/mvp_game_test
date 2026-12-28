@@ -14,48 +14,81 @@ use crate::state::{Bullet, Focus, Player, State};
 use crate::trace::{Event, EventKind};
 use crate::zone::{Cone, facing};
 
+/// Metres below a point of a body that have to be in sight as well for it to be aimed
+/// at before the ones above it.
+const EDGE: f32 = 0.05;
+
 /// The middle of the body that stands at `feet`.
 pub fn body_center(feet: Vector, config: &Config) -> Vector {
     feet + Vector::new(0.0, config.player_height / 2.0, 0.0)
 }
 
-/// The middle of the player's body, which is what gets aimed at.
+/// The middle of the player's body.
 pub fn center(player: &Player, config: &Config) -> Vector {
     body_center(player.pos.into(), config)
 }
 
-/// The nearest living enemy whose centre is inside `cone` and in line of sight.
-/// Of several equally near, the one with the lowest index.
+/// What there is to see and to shoot at of the body that stands at `feet`, in the
+/// order in which it is aimed at: its middle, its head at the height of its eye, and
+/// before that its chest, half-way between the two.
+pub fn body_points(feet: Vector, config: &Config) -> [Vector; 3] {
+    let middle = body_center(feet, config);
+    let head = feet + Vector::new(0.0, config.eye_height, 0.0);
+    [middle, middle.midpoint(head), head]
+}
+
+/// The point of whoever stands at `feet` that someone at `eye` aims at: the first of
+/// the [`body_points`] with nothing of the level in between, also not a little below
+/// it, so that shots do not graze the edge of what hides the rest. If there is none
+/// like that, the first that is in sight at all. Without any, nobody at `eye` sees that
+/// player.
+pub fn visible_point(eye: Vector, feet: Vector, config: &Config, level: &Level) -> Option<Vector> {
+    // The ray's parameter runs from 0 at the eye to 1 at the point.
+    let is_clear = |point: Vector| level.cast_ray(eye, point - eye, 1.0).is_none();
+    let mut grazed = None;
+    for point in body_points(feet, config) {
+        if is_clear(point) {
+            if is_clear(point - Vector::Y * EDGE) {
+                return Some(point);
+            }
+            grazed = grazed.or(Some(point));
+        }
+    }
+    grazed
+}
+
+/// The nearest living enemy with some of its body inside `cone` who is in sight, and
+/// the point of it to aim at. That one may lie outside the cone. Of several equally
+/// near, the one with the lowest index.
 fn find_target(
     shooter: usize,
     cone: &Cone,
     players: &[Player],
     config: &Config,
     level: &Level,
-) -> Option<usize> {
+) -> Option<(usize, Vector)> {
     let mut nearest = None;
     let mut nearest_distance = f32::INFINITY;
     for (index, player) in players.iter().enumerate() {
         if index == shooter || !player.is_alive() {
             continue;
         }
-        let center = center(player, config);
-        let offset = center - cone.eye;
-        let distance = offset.length();
+        let feet = Vector::from(player.pos);
+        let distance = body_center(feet, config).distance(cone.eye);
+        let is_inside = |point: &Vector| cone.contains(*point);
         if distance < nearest_distance
-            && cone.contains(center)
-            // The ray's parameter runs from 0 at the eye to 1 at the centre.
-            && level.cast_ray(cone.eye, offset, 1.0).is_none()
+            && body_points(feet, config).iter().any(is_inside)
+            && let Some(point) = visible_point(cone.eye, feet, config, level)
         {
-            nearest = Some(index);
+            nearest = Some((index, point));
             nearest_distance = distance;
         }
     }
     nearest
 }
 
-/// Half-angle of the spread cone for a shot at the body centred on `target`,
-/// in radians. Speeds are lengths of the whole velocity, falling included.
+/// Half-angle of the spread cone for a shot at the point `target` of a body, in
+/// radians. Speeds are lengths of the whole velocity, falling included.
 fn spread(config: &Config, cone: &Cone, target: Vector, target_speed: f32, own_speed: f32) -> f32 {
     let offset = target - cone.eye;
     // Unlike the arc cosine, this is precise for small angles.
@@ -97,7 +130,7 @@ pub fn shoot(
     let has_reloaded = *cooldown == 0;
     let before = state.players[shooter].focus.take();
     let cone = cone?;
-    let target = find_target(shooter, cone, &state.players, config, level)?;
+    let (target, point) = find_target(shooter, cone, &state.players, config, level)?;
     let waited = before
         .filter(|focus| usize::from(focus.target) == target)
         .map_or(0, |focus| focus.ticks);
@@ -108,9 +141,8 @@ pub fn shoot(
     });
 
     let velocity = velocities[target];
-    let center = center(&state.players[target], config);
-    let flight_time = center.distance(cone.eye) / config.bullet_speed;
-    let aim = (center + velocity * flight_time - cone.eye).normalize_or(cone.axis);
+    let flight_time = point.distance(cone.eye) / config.bullet_speed;
+    let aim = (point + velocity * flight_time - cone.eye).normalize_or(cone.axis);
     let aimed = Some(facing(aim));
     if !has_reloaded || waited < reaction {
         return aimed;
@@ -118,7 +150,7 @@ pub fn shoot(
     let half_angle = spread(
         config,
         cone,
-        center,
+        point,
         velocity.length(),
         velocities[shooter].length(),
     );

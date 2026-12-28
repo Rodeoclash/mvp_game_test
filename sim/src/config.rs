@@ -60,6 +60,8 @@ pub struct Config {
     pub player_health: u32,
     /// At which a grenade leaves the thrower's eye.
     pub grenade_speed: f32,
+    /// What the pitch of a view above the horizon is multiplied by for a throw.
+    pub grenade_pitch_scale: f32,
     /// Of the ball that a grenade is.
     pub grenade_body_radius: f32,
     /// Share of its speed into a surface with which a grenade leaves it again.
@@ -131,6 +133,8 @@ impl Config {
             || !TICK_RATES.contains(&config.tick_rate)
             || !(config.move_speed * config.burst_factor).is_finite()
             || config.burst_factor < 1.0
+            || !config.grenade_pitch_scale.is_finite()
+            || config.grenade_pitch_scale < 1.0
             || config.player_radius <= SKIN
             // Shrinking takes `SKIN` off the radius and off both ends, so the
             // capsule's segment is as long as that of the full-size player.
@@ -356,6 +360,11 @@ mod tests {
             for value in [json!(0), json!(-1), json!(1.5)] {
                 assert_eq!(parse_with(key, value), Err(SimError::BadConfig), "{key}");
             }
+        }
+        // A throw never goes lower than the view.
+        assert!(parse_with("grenade_pitch_scale", json!(1.0)).is_ok());
+        for value in [json!(0.99), json!(-1.0), json!(1e39)] {
+            assert!(parse_with("grenade_pitch_scale", value).is_err());
         }
         // A zone may fire at once.
         assert!(parse_with("zone_reaction_ticks", json!(0)).is_ok());
