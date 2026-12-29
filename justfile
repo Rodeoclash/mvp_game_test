@@ -46,9 +46,13 @@ sim-test: sim-build
 sim-bless:
     docker compose run --rm -e BLESS=1 sim cargo test --locked --test golden
 
-# Play bots against each other with the game's constants: map=<name> matches=<n> slices=<n> <constant>=<value>
+# Play bots against each other with the game's constants: map=<name> matches=<n> slices=<n> skill=<name> demos=<dir> <constant>=<value>
 selfplay *args:
-    {{ sim }} cargo run --release --locked --example selfplay -- {{ args }}
+    docker compose run --rm -w /work sim cargo run --manifest-path sim/Cargo.toml --release --locked --example selfplay -- {{ args }}
+
+# How people and bots play in recorded matches, and how alike: <demo or dir> map=<name> predict=<styles or all> skill=<name> people=<style>
+demostats *args:
+    docker compose run --rm -w /work sim cargo run --manifest-path sim/Cargo.toml --release --locked --example demostats -- {{ args }}
 
 # Server tests with coverage
 server-test: sim-build
