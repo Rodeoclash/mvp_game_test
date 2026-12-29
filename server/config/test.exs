@@ -1,5 +1,8 @@
 import Config
 
+config :fps_game, FpsGame.Rooms, demo_dir: Path.join(System.tmp_dir!(), "fps_game_test_demos")
+config :fps_game, FpsGameWeb.DemoController, access: :open
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :fps_game, FpsGameWeb.Endpoint,

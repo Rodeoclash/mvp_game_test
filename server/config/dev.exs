@@ -1,5 +1,7 @@
 import Config
 
+config :fps_game, FpsGameWeb.DemoController, access: :open
+
 # For development, we disable any cache and enable
 # debugging and code reloading.
 #

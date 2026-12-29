@@ -72,12 +72,14 @@ RUN apt-get update && \
     locale-gen
 
 ENV LANG=en_US.UTF-8 \
-    PORT=4000
+    PORT=4000 \
+    DEMO_DIR=/app/demos
 
 WORKDIR /app
 
 # The release writes its evaluated runtime config under /app at boot.
-RUN chown nobody /app
+# A new volume on /app/demos takes over the owner of that directory.
+RUN mkdir demos && chown nobody /app demos
 COPY --from=build --chown=nobody:root /app/_build/prod/rel/fps_game ./
 
 USER nobody

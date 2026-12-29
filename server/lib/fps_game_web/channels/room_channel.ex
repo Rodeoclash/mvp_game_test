@@ -21,8 +21,9 @@ defmodule FpsGameWeb.RoomChannel do
 
     * `ready`, `{"ready": boolean}`
     * `plan`, `{"plan": string}`, an encoded plan in Base64
-    * `add_bot`, `{"style": "camper" | "rusher" | "strafer" | "peeker" | "sieger" | "adaptive"}`,
-      which adds a bot to the lobby. Its errors are `in_progress`, `full` and `bad_style`
+    * `add_bot`, `{"style": string}`, which adds a bot to the lobby. The style is `camper`, `rusher`,
+      `strafer`, `peeker`, `sieger`, `adaptive` or `human`. Its errors are `in_progress`, `full` and
+      `bad_style`
     * `remove_bot`, `{"index": integer}`, the bot's position in the lobby's `players`. Its errors are
       `in_progress` and `not_a_bot`
     * `set_map`, `{"map": string}`, one of the lobby's `maps`, for the next match. Its errors are

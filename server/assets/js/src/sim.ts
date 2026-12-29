@@ -29,6 +29,7 @@ export const BOT_STYLES = [
   "peeker",
   "sieger",
   "adaptive",
+  "human",
 ] as const;
 
 export type BotStyle = (typeof BOT_STYLES)[number];

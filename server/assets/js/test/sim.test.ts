@@ -62,7 +62,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(10);
+  expect(sim.abiVersion()).toBe(11);
 });
 
 test("reports the derived config", () => {

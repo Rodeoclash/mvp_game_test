@@ -17,6 +17,7 @@ import {
   waitForFrames,
 } from "./helpers";
 import {
+  addBot,
   cover,
   expectPlanning,
   hashOf,
@@ -54,17 +55,6 @@ async function walk(page: Page, ticks: number): Promise<number[]> {
   await holdUntil(page, "w", ticks);
   await waitForFrames(page, 5);
   return position(page);
-}
-
-/** Adds a bot in the lobby, and waits until it is there. */
-async function addBot(page: Page, style: string): Promise<void> {
-  const bots = page.locator(
-    `[data-testid="lobby-player"][data-bot="${style}"]`,
-  );
-  const count = await bots.count();
-  await page.getByTestId("lobby-bot-style").selectOption(style);
-  await page.getByTestId("lobby-add-bot").click();
-  await expect(bots).toHaveCount(count + 1);
 }
 
 /**

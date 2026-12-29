@@ -154,6 +154,18 @@
   color: #35ff7a;
 }
 
+/* The page that lists the recorded matches. */
+.demos {
+  border-spacing: 0;
+  text-align: left;
+}
+
+.demos th,
+.demos td {
+  padding: 4px 16px 4px 0;
+  border-bottom: 1px solid #c3cad2;
+}
+
 .room-scoreboard {
   position: absolute;
   z-index: 1;

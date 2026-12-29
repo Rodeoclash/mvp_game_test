@@ -683,5 +683,5 @@ test("every style of bot can be asked for", () => {
   expect(channel.take().map(({ payload }) => payload)).toEqual(
     BOT_STYLES.map((style) => ({ style })),
   );
-  expect(BOT_STYLES).toContain("adaptive");
+  expect(BOT_STYLES).toContain("human");
 });

@@ -4,6 +4,7 @@ defmodule FpsGame.RoomsTest do
 
   import FpsGame.RoomPlayer
 
+  alias FpsGame.Demos
   alias FpsGame.Rooms
   alias FpsGame.Rooms.Room
   alias FpsGame.Sim
@@ -769,6 +770,98 @@ defmodule FpsGame.RoomsTest do
     end
   end
 
+  describe "the demo of a match" do
+    @describetag :tmp_dir
+
+    test "gives its hashes when it is resolved again", %{tmp_dir: dir} do
+      room_id = create(map: "office01", match_seconds: 1, demo_dir: dir)
+      ann = join!(room_id, "Ann")
+      bob = join!(room_id, "Bob")
+      :ok = add_bot(ann, "adaptive")
+      Enum.each([ann, bob], &set_ready/1)
+      hashes = play_until_over([ann, bob], [walk(10), turn_and_walk(20)])
+      result = assert_message(ann, :finished, %{})
+
+      # It is there by the time that the players see the result.
+      demo = read_demo(dir, room_id, 1)
+      assert demo["map"] == "office01"
+      assert demo["config"] == JSON.decode!(Sim.config_json())
+
+      assert demo["players"] == [
+               %{"slot" => 0, "kind" => "human", "style" => nil},
+               %{"slot" => 1, "kind" => "human", "style" => nil},
+               %{"slot" => 2, "kind" => "bot", "style" => "adaptive"}
+             ]
+
+      assert Enum.map(demo["slices"], & &1["hash"]) == hashes
+      assert hd(hd(demo["slices"])["plans"]) == Base.encode16(walk(10), case: :lower)
+      assert replay(demo) == hashes
+
+      assert [%{players: players, slice_count: slice_count}] = Demos.list(dir)
+      assert slice_count == length(hashes)
+      assert Enum.map(players, & &1.frags) == Enum.map(result.scores, & &1.frags)
+      assert Enum.map(players, & &1.style) == [nil, nil, "adaptive"]
+    end
+
+    test "has empty plans for those who leave, and the next match has its own", %{tmp_dir: dir} do
+      room_id = create(match_seconds: 0, demo_dir: dir)
+      [ann, bob, _cid] = players = start_match(room_id, 3)
+      for player <- players, do: :ok = put_plan(player, walk(10))
+      :ok = leave(bob)
+      Enum.each(players -- [bob], &set_ready/1)
+      assert_message(ann, :lobby, %{last_result: %{}})
+
+      # Only two players are left for this one.
+      Enum.each(players -- [bob], &set_ready/1)
+      assert_message(ann, :finished, %{})
+      play(players -- [bob], [@empty_plan, @empty_plan])
+      assert_message(ann, :finished, %{})
+
+      walk = Base.encode16(walk(10), case: :lower)
+      assert [%{"plans" => [^walk, "000000", ^walk]}] = read_demo(dir, room_id, 1)["slices"]
+      assert [%{"plans" => ["000000", "000000"]}] = read_demo(dir, room_id, 2)["slices"]
+    end
+
+    test "is written when everyone has left and the room closes", %{tmp_dir: dir} do
+      room_id = create(empty_room_ttl_seconds: 0.02, demo_dir: dir)
+      [ann, bob] = players = start_match(room_id, 2)
+      %{hash: hash} = play(players, [walk(10), walk(20)])
+      room = Process.monitor(Room.whereis(room_id))
+      Enum.each([ann, bob], &leave/1)
+      assert_receive {:DOWN, ^room, :process, _pid, :normal}, @timeout
+
+      demo = read_demo(dir, room_id, 1)
+      assert [%{"hash" => ^hash}] = demo["slices"]
+      assert replay(demo) == [hash]
+    end
+
+    test "is not written without a slice", %{tmp_dir: dir} do
+      lobby_id = create(empty_room_ttl_seconds: 0.02, demo_dir: dir)
+      match_id = create(empty_room_ttl_seconds: 0.02, demo_dir: dir)
+      players = [join!(lobby_id, "Ann") | start_match(match_id, 2)]
+      rooms = for room_id <- [lobby_id, match_id], do: Process.monitor(Room.whereis(room_id))
+      Enum.each(players, &leave/1)
+      for room <- rooms, do: assert_receive({:DOWN, ^room, :process, _pid, :normal}, @timeout)
+
+      assert File.ls!(dir) == []
+    end
+
+    test "that cannot be written does not end the room", %{tmp_dir: dir} do
+      file = Path.join(dir, "file")
+      File.write!(file, "")
+      room_id = create(match_seconds: 0, demo_dir: file)
+      players = start_match(room_id, 2)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          play(players, [@empty_plan, @empty_plan])
+          assert_message(hd(players), :lobby, %{last_result: %{}})
+        end)
+
+      assert log =~ "Demo #{room_id}-1 was not written"
+    end
+  end
+
   test "a room survives messages it does not know" do
     room_id = create()
 
@@ -829,6 +922,33 @@ defmodule FpsGame.RoomsTest do
     :ok = set_ready(human)
     slice = assert_message(human, :slice, %{index: ^index})
     if slice.planning_ms == 0, do: slice, else: play_to_the_end(human, index + 1)
+  end
+
+  # Repeats these plans until the match ends, and returns the hash of every slice.
+  defp play_until_over(players, plans) do
+    slice = play(players, plans)
+    if slice.planning_ms == 0, do: [slice.hash], else: [slice.hash | play_until_over(players, plans)]
+  end
+
+  defp read_demo(dir, room_id, number) do
+    {:ok, path} = Demos.fetch_path(dir, "#{room_id}-#{number}")
+    path |> File.read!() |> JSON.decode!()
+  end
+
+  # The hashes that the seed and the plans of a demo give.
+  defp replay(demo) do
+    map = Application.app_dir(:fps_game, "priv/static/maps/#{demo["map"]}.json")
+    {:ok, sim} = Sim.open(JSON.encode!(demo["config"]), File.read!(map))
+    assert Sim.abi_version(sim) == demo["abi_version"]
+    {:ok, state} = Sim.initial_state(sim, length(demo["players"]), String.to_integer(demo["seed"]))
+
+    {hashes, _state} =
+      Enum.map_reduce(demo["slices"], state, fn %{"plans" => plans}, state ->
+        {:ok, resolved} = Sim.resolve(sim, state, Enum.map(plans, &Base.decode16!(&1, case: :lower)))
+        {resolved.hash, resolved.state}
+      end)
+
+    hashes
   end
 
   defp bot_memories(room_id) do

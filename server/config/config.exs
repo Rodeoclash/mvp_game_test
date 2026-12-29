@@ -33,7 +33,9 @@ config :fps_game, FpsGame.Rooms,
   # The maps that the players of a room choose from, files in priv/static/maps
   maps: ["office01", "campus01"],
   # The one that a new room starts with
-  map: "office01"
+  map: "office01",
+  # Where the demos of matches are written. DEMO_DIR in the environment overrides it.
+  demo_dir: Path.expand("../../demos", __DIR__)
 
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
 # Tests of the core have values of their own in priv/sim_fixtures/config.json, which needs
@@ -101,6 +103,9 @@ config :fps_game, FpsGame.Sim,
     # Whole slices after the one of the throw in which its owner has no grenade
     grenade_cooldown_slices: 2
   ]
+
+# Who can see the recorded matches: :open, {:password, password} or :closed
+config :fps_game, FpsGameWeb.DemoController, access: :closed
 
 # Configure the endpoint
 config :fps_game, FpsGameWeb.Endpoint,

@@ -54,7 +54,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 10
+      assert Sim.abi_version(sim) == 11
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
     end
@@ -516,6 +516,11 @@ defmodule FpsGame.SimTest do
 
     test "gives the plans of the golden adaptive bots, who remember" do
       memories = replay_bots("adaptive", [:adaptive, :camper, :rusher, :adaptive])
+      refute <<>> in memories
+    end
+
+    test "gives the plans of the golden human bots, who remember" do
+      memories = replay_bots("human", [:human, :camper, :human, :adaptive])
       refute <<>> in memories
     end
 

@@ -24,6 +24,13 @@ defmodule FpsGameWeb.Router do
     get "/r/:id", RoomController, :show
     get "/sandbox", SandboxController, :index
     get "/selfcheck", SelfcheckController, :index
+    get "/demos", DemoController, :index
+  end
+
+  scope "/", FpsGameWeb do
+    pipe_through :api
+
+    get "/demos/:id", DemoController, :show
   end
 
   scope "/api", FpsGameWeb do

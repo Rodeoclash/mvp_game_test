@@ -8,14 +8,15 @@ defmodule FpsGame.Rooms.Room do
 
   use GenServer, restart: :temporary
 
+  alias FpsGame.Demos
   alias FpsGame.Rooms.Player
   alias FpsGame.Sim
 
   require Logger
 
   # `players` is in slot order. `map` is the name of the level. `match` is nil in the lobby.
-  # `empty_timer` runs while no human is connected.
-  @enforce_keys [:config, :config_json, :map, :playback_ms]
+  # `match_count` includes the current match. `empty_timer` runs while no human is connected.
+  @enforce_keys [:id, :config, :config_json, :map, :playback_ms]
   defstruct @enforce_keys ++
               [
                 :match,
@@ -23,13 +24,13 @@ defmodule FpsGame.Rooms.Room do
                 :phase_timer,
                 :empty_timer,
                 phase: :lobby,
-                players: []
+                players: [],
+                match_count: 0
               ]
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
-    {room_id, opts} = Keyword.pop!(opts, :id)
-    GenServer.start_link(__MODULE__, opts, name: via(room_id))
+    GenServer.start_link(__MODULE__, opts, name: via(Keyword.fetch!(opts, :id)))
   end
 
   @spec via(room_id :: String.t()) :: GenServer.name()
@@ -47,6 +48,7 @@ defmodule FpsGame.Rooms.Room do
     %{"action_seconds" => action_seconds} = JSON.decode!(config_json)
 
     room = %__MODULE__{
+      id: Keyword.fetch!(opts, :id),
       config: config,
       config_json: config_json,
       map: config.map,
@@ -150,8 +152,7 @@ defmodule FpsGame.Rooms.Room do
 
   def handle_info({:timeout, timer, :empty}, room) do
     if timer == room.empty_timer do
-      # Only an abnormal exit takes the linked simulation down with it.
-      if room.match, do: Sim.close(room.match.sim)
+      if room.match, do: close_match(room)
       {:stop, :normal, room}
     else
       {:noreply, room}
@@ -275,18 +276,26 @@ defmodule FpsGame.Rooms.Room do
 
     match = %{
       sim: sim,
+      seed: seed,
       index: 0,
       resolved: %{state: state, trace: nil, hash: nil},
       scores: scores,
       # By slot, for the bots that have made a plan.
       bot_memories: %{},
+      # What a demo needs of each slice, the latest first.
+      slices: [],
       deadline: now_ms() + to_ms(room.config.match_seconds),
       last_slice?: false
     }
 
     room =
       start_phase(
-        %{room | match: match, players: Enum.map(room.players, &Player.reset/1)},
+        %{
+          room
+          | match: match,
+            match_count: room.match_count + 1,
+            players: Enum.map(room.players, &Player.reset/1)
+        },
         :planning,
         planning_ms(room)
       )
@@ -312,6 +321,7 @@ defmodule FpsGame.Rooms.Room do
           | index: match.index + 1,
             resolved: resolved,
             scores: scores,
+            slices: [recorded_slice(plans, resolved) | match.slices],
             last_slice?: now_ms() >= match.deadline
         }
 
@@ -340,7 +350,7 @@ defmodule FpsGame.Rooms.Room do
 
   defp finish_match(room) do
     :erlang.cancel_timer(room.phase_timer)
-    :ok = Sim.close(room.match.sim)
+    close_match(room)
     result = result(room)
     broadcast(room, fn _slot -> [{:room, :finished, result}] end)
 
@@ -355,6 +365,37 @@ defmodule FpsGame.Rooms.Room do
 
     broadcast_change(room)
     room
+  end
+
+  # Only an abnormal exit of the room would take the linked simulation down with it.
+  defp close_match(room) do
+    if room.match.slices != [], do: record_demo(room)
+    Sim.close(room.match.sim)
+  end
+
+  # A demo that cannot be written is no reason to end the room.
+  defp record_demo(room) do
+    match = room.match
+
+    recording = %{
+      id: "#{room.id}-#{room.match_count}",
+      abi_version: Sim.abi_version(match.sim),
+      map: room.map,
+      config_json: room.config_json,
+      seed: match.seed,
+      players: for({player, score} <- Enum.zip(room.players, match.scores), do: %{style: player.bot, frags: score.frags}),
+      slices: Enum.reverse(match.slices)
+    }
+
+    case Demos.record(room.config.demo_dir, recording) do
+      :ok -> :ok
+      {:error, error} -> Logger.error("Demo #{recording.id} was not written: #{inspect(error)}")
+    end
+  end
+
+  # Encoded right away: a bot's plan is a part of a larger binary, which it would keep in memory.
+  defp recorded_slice(plans, resolved) do
+    %{plans: Enum.map(plans, &Base.encode16(&1, case: :lower)), hash: resolved.hash}
   end
 
   defp result(room) do

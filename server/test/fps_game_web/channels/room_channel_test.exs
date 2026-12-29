@@ -168,8 +168,8 @@ defmodule FpsGameWeb.RoomChannelTest do
       assert_error(push(ann, "add_bot", %{style: "rusher"}), :full)
       assert_error(push(ann, "remove_bot", %{index: 0}), :not_a_bot)
       assert_ok(push(ann, "remove_bot", %{index: 1}))
-      assert_ok(push(ann, "add_bot", %{style: "adaptive"}))
-      assert_event(ann, "lobby", %{players: [_ann, %{name: "Bot Adaptive", bot: :adaptive}]})
+      assert_ok(push(ann, "add_bot", %{style: "human"}))
+      assert_event(ann, "lobby", %{players: [_ann, %{name: "Bot Human", bot: :human}]})
       assert_ok(push(ann, "remove_bot", %{index: 1}))
       assert_error(push(ann, "add_bot", %{style: "sleeper"}), :bad_style)
     end

@@ -12,6 +12,9 @@ defmodule FpsGame.Rooms do
 
   Any player can choose the map in the lobby. The room keeps it from match to match.
 
+  Every match is recorded when it ends, or when its room closes, see `FpsGame.Demos`. Its players
+  and their slots stay the same throughout: one who leaves has empty plans from then on.
+
   A human is connected for as long as the process it joined with lives. The room sends that process
   its messages, see `t:message/0`.
   """

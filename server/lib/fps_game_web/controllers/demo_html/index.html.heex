@@ -1,0 +1,29 @@
+<Layouts.app flash={@flash}>
+  <h1>Demos</h1>
+  <p :if={@demos == []} data-testid="demos-none">No match has been recorded yet.</p>
+  <table :if={@demos != []} class="demos">
+    <thead>
+      <tr>
+        <th>Ended (UTC)</th>
+        <th>Level</th>
+        <th>Players and their frags</th>
+        <th>Slices</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr :for={demo <- @demos} data-testid="demo" data-demo={demo.id}>
+        <td>
+          <time datetime={DateTime.to_iso8601(demo.ended_at)}>
+            {Calendar.strftime(demo.ended_at, "%Y-%m-%d %H:%M")}
+          </time>
+        </td>
+        <td data-testid="demo-map">{demo.map}</td>
+        <td data-testid="demo-players">{Enum.map_join(demo.players, ", ", &player_text/1)}</td>
+        <td data-testid="demo-slices">{demo.slice_count}</td>
+        <td><a href={~p"/demos/#{demo.id}"} data-testid="demo-download">Download</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <p><a href={~p"/"}>Home</a></p>
+</Layouts.app>

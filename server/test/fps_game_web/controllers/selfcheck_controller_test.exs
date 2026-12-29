@@ -16,7 +16,7 @@ defmodule FpsGameWeb.SelfcheckControllerTest do
       assert body |> Map.keys() |> Enum.sort() ==
                ~w(abi_version config_b64 map_path map_paths scenarios wasm_path)
 
-      assert body["abi_version"] == 10
+      assert body["abi_version"] == 11
       assert Base.decode64!(body["config_b64"]) == read_priv!("sim_fixtures/config.json")
       assert %{"scenarios" => body["scenarios"]} == JSON.decode!(read_priv!("sim_fixtures/golden.json"))
     end

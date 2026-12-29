@@ -115,6 +115,17 @@ async function join(page: Page, name: string): Promise<void> {
   await expect(page.getByTestId("room-lobby")).toBeVisible();
 }
 
+/** Adds a bot in the lobby, and waits until it is there. */
+export async function addBot(page: Page, style: string): Promise<void> {
+  const bots = page.locator(
+    `[data-testid="lobby-player"][data-bot="${style}"]`,
+  );
+  const count = await bots.count();
+  await page.getByTestId("lobby-bot-style").selectOption(style);
+  await page.getByTestId("lobby-add-bot").click();
+  await expect(bots).toHaveCount(count + 1);
+}
+
 /** Starts a match from the lobby. */
 export async function startMatch(pages: Page[]): Promise<void> {
   for (const page of pages) await page.getByTestId("lobby-ready").click();

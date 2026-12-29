@@ -15,6 +15,7 @@ services:
       PORT: "4000"
       PLANNING_SECONDS: "120"
       MATCH_SECONDS: "600"
+      DEMOS_PASSWORD: e2e-only
     healthcheck: &healthcheck
       test: ["CMD-SHELL", "curl --fail --silent http://localhost:$$PORT/health/live"]
       interval: 2s

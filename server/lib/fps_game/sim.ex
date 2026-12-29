@@ -29,7 +29,7 @@ defmodule FpsGame.Sim do
   }
 
   # In the order of their numbers in the compiled module.
-  @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger, :adaptive]
+  @bot_styles [:camper, :rusher, :strafer, :peeker, :sieger, :adaptive, :human]
 
   @enforce_keys [:pid, :store, :memory]
   defstruct @enforce_keys
@@ -76,7 +76,7 @@ defmodule FpsGame.Sim do
   @type point :: {float(), float(), float()}
 
   @typedoc "How a bot plays."
-  @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger | :adaptive
+  @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger | :adaptive | :human
 
   @typedoc """
   What a bot remembers of a match, as an opaque binary. A new bot has an empty one.

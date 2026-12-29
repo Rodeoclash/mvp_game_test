@@ -27,6 +27,16 @@ for {variable, key} <- [{"PLANNING_SECONDS", :planning_seconds}, {"MATCH_SECONDS
   config :fps_game, FpsGame.Rooms, [{key, String.to_integer(value)}]
 end
 
+if demo_dir = System.get_env("DEMO_DIR") do
+  config :fps_game, FpsGame.Rooms, demo_dir: demo_dir
+end
+
+demos_password = System.get_env("DEMOS_PASSWORD", "")
+
+if demos_password != "" do
+  config :fps_game, FpsGameWeb.DemoController, access: {:password, demos_password}
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :fps_game, FpsGameWeb.Endpoint,
