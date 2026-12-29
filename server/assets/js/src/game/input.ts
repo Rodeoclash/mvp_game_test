@@ -95,6 +95,10 @@ export function listen(
   const actions: Record<string, () => Refusal | null | undefined> = {
     KeyE: () => session()?.reuseZone(),
     KeyG: () => session()?.toggleThrow(),
+    KeyT: () => {
+      session()?.toggleTrails();
+      return null;
+    },
     KeyH: () => {
       options.onHelp();
       return null;

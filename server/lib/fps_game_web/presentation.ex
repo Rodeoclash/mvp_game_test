@@ -6,7 +6,7 @@ defmodule FpsGameWeb.Presentation do
   alias FpsGame.Rooms
 
   @doc "The configured constants of the client. None of them reach the simulation core."
-  @spec constants() :: %{atom() => number()}
+  @spec constants() :: %{atom() => number() | String.t()}
   def constants do
     rooms = Application.fetch_env!(:fps_game, Rooms)
 

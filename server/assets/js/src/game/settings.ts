@@ -4,6 +4,9 @@ import type { ViewOptions } from "./view";
 /** The simulation's constants. The keys are those of the server's config. */
 export type Constants = Record<string, number>;
 
+/** Whose trails show when a match begins. */
+export const TRAIL_MODES = ["all", "off"] as const;
+
 /** The constants of the client alone, also from the server's config. */
 export type Presentation = {
   playback_speed: number;
@@ -11,6 +14,7 @@ export type Presentation = {
   zone_resize_step_m: number;
   /** Wall-clock time. */
   aim_ease_seconds: number;
+  trail_mode: (typeof TRAIL_MODES)[number];
 };
 
 /** The options of a session for the player at index `player`. */
@@ -29,6 +33,7 @@ export function sessionOptions(
       resizeStep: presentation.zone_resize_step_m,
     },
     aimEaseSeconds: presentation.aim_ease_seconds,
+    showsTrails: presentation.trail_mode === "all",
   };
 }
 

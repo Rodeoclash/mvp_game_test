@@ -78,6 +78,8 @@ defmodule FpsGameWeb.GameComponents do
         <dd>{@enter_help}</dd>
         <dt>V</dt>
         <dd>Watch the last slice again</dd>
+        <dt>T</dt>
+        <dd>Show or hide where the others went</dd>
         {render_slot(@help)}
         <dt>H</dt>
         <dd>Show or hide these keys</dd>

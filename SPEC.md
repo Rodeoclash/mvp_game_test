@@ -35,6 +35,7 @@ flowchart LR
 What a player sees while planning (enemies out of sight are not hidden yet, see section 13):
 
 - Enemies in line of sight, frozen where the last slice ended, each with an indicator of the direction and speed they were moving at that moment.
+- Where every other player went in the slice just played, so that one can guess where they go next: a thin line in the player's colour from a faint body at the start to where they are, with an arrowhead every 10 ticks whose spacing shows the speed. It shows through walls. It ends where a player died, and there is none for somebody who stayed in place, in the first slice, or during the playback. T hides these trails and shows them again, and `TRAIL_MODE` decides whether a match begins with them.
 - Bullets and grenades, frozen (section 5).
 - Nothing about any other player's plan.
 
@@ -89,6 +90,7 @@ Desktop browser, mouse and keyboard, pointer lock. The first click on the view o
 | R | Rewind the ghost to the start of the slice and clear the plan | None |
 | Enter | Ready (locks the plan; pressing again unlocks while the phase is open) | None |
 | V | Re-watch the previous action phase | Restart playback |
+| T | Show or hide where the others went in the previous slice (section 2.1) | The same, for the next planning phase |
 | H | Show or hide the keys | Show or hide the keys |
 | Tab (hold) | Scoreboard, in rooms only | Scoreboard, in rooms only |
 | ` (backquote) | Tuning panel, in the sandbox only | Tuning panel, in the sandbox only |
@@ -143,7 +145,7 @@ A seeded random roll picks the shot's deviation inside that cone. All randomness
 - Shots are aimed at the target's position with lead for its current velocity, then deviated by the spread roll. A shot hits or misses because of where the bullet goes.
 - If two players enter each other's zones in the same slice, both fire. Mutual kills are possible. A player killed mid-slice stops firing; bullets already in flight continue.
 - One weapon: a submachine gun. Unlimited ammunition, no reloading.
-- `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 40: three hits to kill, which take 0.4 s from the first shot to the third at the fire rate to start.
+- `PLAYER_HEALTH` 100, `BULLET_DAMAGE` 40: three hits to kill, which take 0.2 s from the first shot to the third.
 
 ### 5.1 Grenades
 
@@ -289,7 +291,7 @@ The first table is passed into the simulation at match start. The second belongs
 | `SPREAD_OFF_CENTRE_DEG` | 1.5 | Spread added for a target at the edge of the view |
 | `SPREAD_TARGET_SPEED_DEG` | 0 | Spread added for a target running at `MOVE_SPEED` |
 | `SPREAD_ZONE_RADIUS_DEG` | 2 | Spread added for the largest zone |
-| `FIRE_INTERVAL_TICKS` | 12 | Ticks between shots (5 shots per second) |
+| `FIRE_INTERVAL_TICKS` | 6 | Ticks between shots (10 shots per second) |
 | `BULLET_SPEED` | 400 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 40 | Damage per hit |
 | `PLAYER_HEALTH` | 100 | Starting health |
@@ -317,6 +319,7 @@ The first table is passed into the simulation at match start. The second belongs
 | `MOUSE_SENSITIVITY_CDEG_PER_PX` | 10 | Hundredths of a degree turned per pixel of mouse movement |
 | `ZONE_RESIZE_STEP_M` | 0.5 m | What one step of the mouse wheel adds to the radius of a zone |
 | `AIM_EASE_SECONDS` | 0.12 | Wall-clock time in which the camera turns onto what the player aims at during playback |
+| `TRAIL_MODE` | `all` | Whether a match begins with the trails of all other players on show (`all`) or hidden (`off`) |
 
 ## 9. Technical shape
 
@@ -406,7 +409,7 @@ Numbers here come from matches between bots. They compare rules and levels, and 
 
 - **Very little game time per match.** With 10 s of planning and 2 s of playback, a 10-minute match is 50 slices if everyone uses all the time, and 100 if they are ready after 4 s. That is 50 to 100 seconds of game time. Between bots, two make about 5 kills in 80 slices in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 50 slices may end with 3 frags in the office, and with one on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
 - **Turtling.** A zone can be re-used with one key, and whoever stands still hits best. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are `ZONE_REACTION_TICKS`, `SPREAD_ZONE_RADIUS_DEG`, a slice limit on re-use, or an objective.
-- **Fights without a decision.** Three hits kill 32 ticks after a zone first sees its target, about half a slice. Of the bots that are killed, 21% in the office, 27% on the arena, and 17% on the campus were unhurt when the slice began, after 62 to 64% with slices of 2 s, no wait, and twice the fire rate. So most fights have a planning phase in the middle. With a wait of 15 ticks instead of 8 and zones that did not see heads over cover, it was 21%, 34%, and 23%. With `FIRE_INTERVAL_TICKS` 6 on top of that, instead of 12, it was 42%, 46%, and 41%. A bot begins 85% of its slices with nobody in view in the office, 89% on the campus, and 44% on the arena.
+- **Fights without a decision.** Three hits kill 20 ticks after a zone first sees its target, a third of a slice: the owner wants a guess that comes true to end in a kill. The numbers that follow are from `FIRE_INTERVAL_TICKS` 12, when it was 32 ticks, and have not been measured again. Of the bots that are killed, 21% in the office, 27% on the arena, and 17% on the campus were unhurt when the slice began, after 62 to 64% with slices of 2 s, no wait, and twice the fire rate. So most fights have a planning phase in the middle. With a wait of 15 ticks instead of 8 and zones that did not see heads over cover, it was 21%, 34%, and 23%. With `FIRE_INTERVAL_TICKS` 6 on top of that, instead of 12, it was 42%, 46%, and 41%. A bot begins 85% of its slices with nobody in view in the office, 89% on the campus, and 44% on the arena.
 - **Grenade timing.** The fuse ends half a second into the slice after the throw at the earliest, which leaves someone who sees the grenade 5 m to run. Between bots, a grenade hurts an enemy in about one of four throws in the office and one of five on the arena and the campus, and few kill (82 of 875, 101 of 1583, and 28 of 436 throws). The levers are `GRENADE_FUSE_TICKS` and `GRENADE_RADIUS`.
 - **Shots over cover.** A shot at a head over a desk or a low wall has to be exact. With any spread, a part of the shots ends in the cover. In self-play, 17% of the shots go for a chest or a head in the office, 24% on the campus, and 1% on the arena. A zone still does not fire if its anchor is on the cover itself and the target is more than the radius behind that, or if the cover hides the anchor on the way.
 - **No short lobs.** Every throw leaves at 25 m/s, and one that is steep enough to come down close by takes longer than its fuse: from a view of about 17 degrees up, it goes off in the air on level ground. So a grenade does not get over a partition to someone right behind it, except off a wall. If that is missed, a lower `GRENADE_SPEED` is the lever, at the cost of range.
@@ -443,7 +446,7 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Planning ends early when all connected players are Ready. The planning timer starts after the playback.
 - A player whose tab is hidden is still in the match: their draft counts when the timer expires, and the others wait for them no longer than that. When they come back, they are in the current slice.
 - One browser is one player per room. A second tab takes over from the first.
-- There is no hidden information yet. Every client receives the whole world and the full trace, so sections 2.1 and 9.3 are the target there. Nobody receives another player's plan.
+- There is no hidden information yet. Every client receives the whole world and the full trace, so sections 2.1 and 9.3 are the target there. Nobody receives another player's plan. The trails of section 2.1 rely on the full trace: once it is filtered, they can only show where somebody was in sight.
 - Also not built yet, and the target where this spec describes them: the zone variants and `ZONE_MODE` (4.1), the frag lost by falling out of the level (6), the player model (7), the noindex header on every response (9.5), and the demo viewer (9.6).
 - Players block each other and never push. Within a tick everyone moves against the others as they stood before it. If two living players then overlap, both give way: they lose their walk for that tick, then their jump if that is not enough, and at last stay where they were, without their vertical speed. So players who walk into each other stop less than a step apart, in mid-air they fall, and the result does not depend on player order.
 - The dead block nobody. Players can stand on each other.

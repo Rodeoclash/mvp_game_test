@@ -8,6 +8,7 @@ import {
   encodePlan,
   type Frame,
   IDLE_FRAME,
+  type Vec3,
 } from "../../src/wire";
 import { readPriv } from "../priv";
 
@@ -41,6 +42,7 @@ beforeEach(async () => {
       playbackSpeed: 0.5,
       zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
       aimEaseSeconds: 0.12,
+      showsTrails: true,
     },
     {
       onPlanChange: () => {
@@ -553,4 +555,43 @@ test("playback tells who moves in a burst", () => {
   // At half speed, tick 20.
   session.update(40 / TICK_RATE, () => IDLE);
   expect(session.bodies[USER]?.isBurst).toBe(false);
+});
+
+test("the trail of another player is where it went in the last slice", () => {
+  const walk = Array(30).fill({ ...IDLE_FRAME, forward: 1 });
+  expect(session.trails).toEqual([]);
+  session.commit();
+  const { trace, state } = sim.resolve(start, [encodePlan(walk), committed[0]]);
+  session.play(trace, state);
+  // The playback shows it already.
+  expect(session.trails).toEqual([]);
+  session.update(1000, () => IDLE);
+
+  const [{ player, path }, ...others] = session.trails;
+  expect(others).toEqual([]);
+  expect(player).toBe(0);
+  const place = ({ x, y, z }: Vec3) => ({ x, y, z });
+  expect(path.map(place)).toEqual(
+    [decodeState(start), ...decodeTrace(trace)].map(({ players }) =>
+      place(players[0].pose),
+    ),
+  );
+
+  session.replay();
+  expect(session.trails).toEqual([]);
+  session.update(1000, () => IDLE);
+  expect(session.trails).toHaveLength(1);
+  // It tells where somebody went, which a locked plan does not change.
+  session.commit();
+  expect(session.trails).toHaveLength(1);
+  session.toggleTrails();
+  expect(session.trails).toEqual([]);
+  session.toggleTrails();
+  expect(session.trails).toHaveLength(1);
+
+  // Now it stays where it is.
+  const next = resolve(state, committed[1]);
+  session.play(next.trace, next.state);
+  session.update(1000, () => IDLE);
+  expect(session.trails).toEqual([]);
 });

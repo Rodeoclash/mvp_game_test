@@ -12,7 +12,7 @@ export function circleGeometry(sides: number): LineGeometry {
 
 /** A line of `linewidth` pixels that is drawn over everything. */
 export function overlayMaterial(
-  color: number,
+  color: number | string,
   linewidth: number,
 ): LineMaterial {
   return new LineMaterial({

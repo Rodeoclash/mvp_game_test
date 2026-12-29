@@ -39,13 +39,17 @@ import {
   poseAt,
   type Snapshot,
   type Tracer,
+  type Trail,
   tracersAt,
+  trailsOf,
   wrapYaw,
   yawBetween,
 } from "./playback";
 
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
+
+const NO_TRAILS: readonly Trail[] = [];
 
 export type Phase = "planning" | "action" | "replay";
 
@@ -68,6 +72,8 @@ export interface SessionOptions {
   zone: { minRadius: number; maxRadius: number; resizeStep: number };
   /** Wall-clock time in which the playback turns a view onto its target. */
   aimEaseSeconds: number;
+  /** Whether the trails show to begin with. */
+  showsTrails: boolean;
 }
 
 /** What a session tells the driver that owns it. */
@@ -114,6 +120,7 @@ interface PlayedSlice extends Slice {
   acquiring: readonly boolean[];
   snapshots: readonly Snapshot[];
   ticks: readonly Tick[];
+  trails: readonly Trail[];
 }
 
 /** What a slice begins with, and how fast everyone was moving until then. */
@@ -153,6 +160,7 @@ export class Session {
   #frames!: Frame[];
   #planned!: Slice;
   #played: PlayedSlice | null = null;
+  #showsTrails: boolean;
 
   // The ghost before the latest tick, to draw it moving between ticks.
   #previousGhost!: Pose;
@@ -179,6 +187,7 @@ export class Session {
     this.#sim = sim;
     this.#options = options;
     this.#listener = listener;
+    this.#showsTrails = options.showsTrails;
     this.player = options.player;
     this.ticksPerSlice = sim.ticksPerSlice();
     this.startFrom(state);
@@ -214,6 +223,7 @@ export class Session {
       acquiring: acquiringTicks(traced, this.player),
       snapshots,
       ticks,
+      trails: trailsOf(snapshots, this.player),
     };
     this.#startSlice({
       bytes: state,
@@ -291,6 +301,15 @@ export class Session {
    */
   get velocities(): readonly Vec3[] | null {
     return this.#watched ? null : this.#start.velocities;
+  }
+
+  /**
+   * Where the others went in the slice before, while planning and unless the user
+   * has hidden them. The same array for as long as they stay the same.
+   */
+  get trails(): readonly Trail[] {
+    const isShown = this.#showsTrails && this.#phase === "planning";
+    return (isShown && this.#played?.trails) || NO_TRAILS;
   }
 
   /** The bullets in flight. While planning, they hang where the slice began. */
@@ -427,6 +446,11 @@ export class Session {
   removeAction(): void {
     if (!this.#isEditable || this.#takeBackThrow()) return;
     this.#reserve(null, 0);
+  }
+
+  /** Shows the trails of the others, or hides them. Works in every phase. */
+  toggleTrails(): void {
+    this.#showsTrails = !this.#showsTrails;
   }
 
   /** Lets wall-clock time pass. `poll` is called once per planning tick. */

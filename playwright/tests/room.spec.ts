@@ -3,6 +3,7 @@ import {
   armThrow,
   between,
   drawnArc,
+  drawnTrails,
   expectNoOverlaps,
   FUSE_TICKS,
   holdUntil,
@@ -411,6 +412,38 @@ test("one player and a bot play a match", async ({ lobbyOf }) => {
   await expect(bot).toContainText("ready");
   await playSlice(pages, 0);
   await playSlice(pages, 1);
+});
+
+test("a trail shows where a bot went in the last slice", async ({
+  lobbyOf,
+}, testInfo) => {
+  const pages = await lobbyOf("Ann");
+  const [ann] = pages;
+  await addBot(ann, "rusher");
+  await startMatch(pages);
+  expect(await drawnTrails(ann)).toEqual([]);
+  // From (-16, -14), looking east, to the bot in the opposite corner.
+  await look(ann, 44, 2);
+  await playSlice(pages, 0);
+
+  const trails = await drawnTrails(ann);
+  expect(trails).toHaveLength(1);
+  const [{ player, start, end }] = trails;
+  expect(player).toBe(1);
+  expect(between(start, [17, 0, 17.5])).toBeLessThan(0.05);
+  expect(between(start, end)).toBeGreaterThan(1);
+  await ann.screenshot({
+    path: `test-results/room-trail-${testInfo.project.name}.png`,
+  });
+
+  await ann.keyboard.press("t");
+  expect(await drawnTrails(ann)).toEqual([]);
+  await ann.keyboard.press("t");
+  expect(await drawnTrails(ann)).toEqual(trails);
+  // The next one begins where this one ends.
+  await playSlice(pages, 1);
+  const [next] = await drawnTrails(ann);
+  expect(between(next.start, end)).toBeLessThan(0.01);
 });
 
 test.describe("when the clocks run out", () => {

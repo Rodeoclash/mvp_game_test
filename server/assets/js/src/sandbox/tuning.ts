@@ -1,5 +1,9 @@
 import { byTestId } from "../game/dom";
-import type { Constants, Presentation } from "../game/settings";
+import {
+  type Constants,
+  type Presentation,
+  TRAIL_MODES,
+} from "../game/settings";
 import { SimError } from "../sim";
 import { DUMMY_KINDS, type DummyKind, isDummyKind } from "./dummies";
 
@@ -14,6 +18,8 @@ export interface Tuning {
 }
 
 type ConstantGroup = "sim" | "presentation";
+
+type Values = Record<string, number | string>;
 
 // Constants that match nothing here end up in a group of their own.
 const SIM_SECTIONS: [string, RegExp][] = [
@@ -35,10 +41,14 @@ export class TuningError extends Error {
 
 /** The simulation checks its own constants. Nothing else checks these. */
 export function checkPresentation(presentation: Presentation): void {
-  for (const [key, value] of Object.entries(presentation)) {
+  const { trail_mode, ...numbers } = presentation;
+  for (const [key, value] of Object.entries(numbers)) {
     if (!Number.isFinite(value) || value <= 0) {
       throw new TuningError(`bad_presentation: ${key}`);
     }
+  }
+  if (!TRAIL_MODES.includes(trail_mode)) {
+    throw new TuningError("bad_presentation: trail_mode");
   }
 }
 
@@ -59,7 +69,7 @@ export function isRefusal(error: unknown): error is SimError | TuningError {
 export function loadTuning(defaults: Tuning): Tuning {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved === null) return defaults;
-  const edits: Partial<Record<ConstantGroup, Constants>> & {
+  const edits: Partial<Record<ConstantGroup, Values>> & {
     dummies?: string[];
   } = JSON.parse(saved);
   return {
@@ -87,7 +97,7 @@ export function clearTuning(): void {
   localStorage.removeItem(STORAGE_KEY);
 }
 
-function changed(values: Constants, defaults: Constants): Constants {
+function changed(values: Values, defaults: Values): Values {
   return Object.fromEntries(
     Object.entries(values).filter(([key, value]) => value !== defaults[key]),
   );
@@ -95,9 +105,13 @@ function changed(values: Constants, defaults: Constants): Constants {
 
 function mapConstants(
   tuning: Tuning,
-  value: (group: ConstantGroup, key: string, value: number) => number,
+  value: (
+    group: ConstantGroup,
+    key: string,
+    value: number | string,
+  ) => number | string,
 ): Pick<Tuning, ConstantGroup> {
-  const map = <T extends Constants>(group: ConstantGroup, constants: T) =>
+  const map = <T extends Values>(group: ConstantGroup, constants: T) =>
     Object.fromEntries(
       Object.entries(constants).map(([key, old]) => [
         key,
@@ -136,12 +150,12 @@ export class TuningPanel {
     byTestId(root, "tuning-form").addEventListener("submit", (event) => {
       event.preventDefault();
       this.#apply({
-        ...mapConstants(
-          this.#current,
-          (group, key) =>
-            // An empty field becomes NaN, which is refused like any bad value.
-            this.#input(`${group}.${key}`).valueAsNumber,
-        ),
+        ...mapConstants(this.#current, (group, key, value) => {
+          const input = this.#input(`${group}.${key}`);
+          if (typeof value === "string") return input.value.trim();
+          // An empty field becomes NaN, which is refused like any bad value.
+          return input.valueAsNumber;
+        }),
         dummies: this.#input("dummies")
           .value.split(",")
           .map((kind) => kind.trim())
@@ -202,7 +216,7 @@ export class TuningPanel {
       const section = SIM_SECTIONS.find(([, keys]) => keys.test(key));
       const title = section?.[0] ?? "Other";
       const fields = sections.get(title) ?? [];
-      fields.push(numberField("sim", key, value));
+      fields.push(constantField("sim", key, value));
       sections.set(title, fields);
     }
     const kinds = document.createElement("input");
@@ -215,7 +229,7 @@ export class TuningPanel {
       fieldset(
         "Presentation",
         Object.entries(presentation).map(([key, value]) =>
-          numberField("presentation", key, value),
+          constantField("presentation", key, value),
         ),
       ),
       fieldset(`Dummies (${DUMMY_KINDS.join(", ")})`, [kinds]),
@@ -238,15 +252,15 @@ function fieldset(title: string, fields: HTMLElement[]): HTMLElement {
   return element;
 }
 
-function numberField(
+function constantField(
   group: ConstantGroup,
   key: string,
-  value: number,
+  value: number | string,
 ): HTMLElement {
   const label = document.createElement("label");
   const input = document.createElement("input");
-  input.type = "number";
-  input.step = "any";
+  input.type = typeof value === "number" ? "number" : "text";
+  if (typeof value === "number") input.step = "any";
   input.name = `${group}.${key}`;
   input.value = String(value);
   label.append(key, input);

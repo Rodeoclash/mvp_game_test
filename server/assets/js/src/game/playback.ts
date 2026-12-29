@@ -11,6 +11,8 @@ import type {
 
 const FULL_TURN = 36_000;
 const HALF_TURN = FULL_TURN / 2;
+// Metres from the start that a player has to get to leave a trail.
+const MIN_TRAIL_REACH = 0.05;
 
 /** A player as far as others can see it. */
 export type Body = Pick<TracePlayer, "pose" | "health" | "alive"> & {
@@ -39,6 +41,12 @@ export interface Tracer {
   heading: Vec3;
   /** Metres from the muzzle, or `Infinity` if the shot is too long ago to know. */
   flown: number;
+}
+
+/** Where a player went in a slice, with a place for each tick. */
+export interface Trail {
+  player: number;
+  path: readonly Vec3[];
 }
 
 /** An event with the ticks that have passed since. */
@@ -278,6 +286,31 @@ export function finalVelocities(
     if (!body?.alive || !from) return { x: 0, y: 0, z: 0 };
     const { x, y, z } = sub(body.pose, from.pose);
     return { x: x * tickRate, y: y * tickRate, z: z * tickRate };
+  });
+}
+
+/**
+ * Where everyone but `user` went, up to where they died if they did. Leaves out
+ * whoever stayed in place.
+ */
+export function trailsOf(
+  snapshots: readonly Snapshot[],
+  user: number,
+): Trail[] {
+  return [...snapshots[0].players.keys()].flatMap((player) => {
+    const path: Vec3[] = [];
+    if (player === user) return [];
+    for (const { players } of snapshots) {
+      const body = players[player];
+      if (!body) break;
+      path.push(body.pose);
+      if (!body.alive) break;
+    }
+    const hasMoved = path.some((point) => {
+      const { x, y, z } = sub(point, path[0]);
+      return Math.hypot(x, y, z) > MIN_TRAIL_REACH;
+    });
+    return hasMoved ? [{ player, path }] : [];
   });
 }
 

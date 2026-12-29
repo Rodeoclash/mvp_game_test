@@ -35,6 +35,7 @@ import { HeldGun } from "./gun";
 import { buildLevel, disposeLevel, type LevelMap } from "./level";
 import { shotAge } from "./playback";
 import type { Session } from "./session";
+import { type TrailOptions, Trails } from "./trails";
 import { ZoneCone } from "./zone";
 
 const SKY_COLOR = 0xb9c7d6;
@@ -50,7 +51,8 @@ const RADIANS_PER_CENTIDEGREE = Math.PI / 18_000;
 export interface ViewOptions
   extends BodyOptions,
     EffectOptions,
-    GrenadeOptions {
+    GrenadeOptions,
+    TrailOptions {
   arenaScale: number;
   /** Horizontal field of view in degrees. */
   fov: number;
@@ -76,6 +78,7 @@ export class View {
   readonly #marker = startMarker();
   readonly #zone = new ZoneCone();
   readonly #effects = new Effects();
+  readonly #trails = new Trails();
   readonly #grenades = new Grenades((point) => this.#groundBelow(point));
   readonly #down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
   // By player index, without the user.
@@ -100,6 +103,7 @@ export class View {
       this.#marker,
       this.#zone.group,
       this.#effects.group,
+      this.#trails.group,
       this.#grenades.group,
     );
     window.addEventListener("resize", () => this.#resize());
@@ -116,6 +120,7 @@ export class View {
     this.#scene.add(this.#level);
     this.#solids = this.#level.children.filter((part) => part instanceof Mesh);
     this.#effects.load(options);
+    this.#trails.load(options);
     this.#grenades.load(options);
     for (const model of this.#bodies.values()) {
       this.#scene.remove(model.group);
@@ -151,6 +156,7 @@ export class View {
     this.#zone.update(this.#camera.position, zone);
     this.#effects.update(this.#camera, user, tracers, events, planning);
     this.#grenades.update(this.#camera, session);
+    this.#trails.update(session.trails);
     this.#gun.group.visible = bodies[user]?.alive ?? false;
     this.#gun.update(planning ? null : shotAge(events, user));
     this.#path.visible = planning;
@@ -178,6 +184,12 @@ export class View {
       arcEnd: arc ? text(arc.end) : "",
       arcMark: arc ? this.#onScreen(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),
+      // The player, the start, and the end of each.
+      trails: this.#trails.drawn
+        .map(({ player, path }) =>
+          [player, text(path[0]), text(path[path.length - 1])].join(" "),
+        )
+        .join(", "),
       firing: String(this.#gun.isFlashing),
     };
     for (const [key, value] of Object.entries(facts)) {

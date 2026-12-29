@@ -76,7 +76,7 @@ config :fps_game, FpsGame.Sim,
     spread_off_centre_deg: 1.5,
     # Added for the largest zone
     spread_zone_radius_deg: 2.0,
-    fire_interval_ticks: 12,
+    fire_interval_ticks: 6,
     bullet_speed: 400.0,
     bullet_damage: 40,
     player_health: 100,
@@ -125,7 +125,10 @@ config :fps_game, FpsGameWeb.Presentation,
   # Metres that one step of the mouse wheel adds to the radius of a zone
   zone_resize_step_m: 0.5,
   # Seconds of wall-clock time in which the camera turns onto what its player aims at
-  aim_ease_seconds: 0.12
+  aim_ease_seconds: 0.12,
+  # Whether a match begins with the paths of the others in the last slice on show: "all" or "off".
+  # A key toggles them.
+  trail_mode: "all"
 
 config :fps_game, FpsGameWeb.SandboxController,
   # The players to shoot at, in spawn order after the user's. The kinds are in

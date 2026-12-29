@@ -11,6 +11,7 @@ import {
   poseAt,
   shotAge,
   tracersAt,
+  trailsOf,
 } from "../../src/game/playback";
 import { feedLines } from "../../src/sandbox/dummies";
 import type { Pose, Tick, TraceEvent } from "../../src/wire";
@@ -196,6 +197,27 @@ test("the last tick shows how fast the living were moving", () => {
   expect(finalVelocities(snapshots, 10)).toEqual([
     { x: 5, y: 0, z: -5 },
     { x: 0, y: 0, z: 0 },
+  ]);
+});
+
+test("trails end at a death, and leave out who stays in place", () => {
+  const body = (x: number, alive = true) => ({
+    pose: pose(x),
+    health: 100,
+    alive,
+  });
+  const snapshots = [
+    // The user, one who dies, one who is back at the start, one who hardly
+    // moves, one who is out of view from the second tick on, and an unknown one.
+    [body(0), body(0), body(5), body(7), body(1), undefined],
+    [body(1), body(1), body(6), body(7.01), body(2), undefined],
+    [body(2), body(2, false), body(5), body(7.02), undefined, undefined],
+    [body(3), body(2, false), body(5), body(7.02), body(9), undefined],
+  ].map((players) => ({ players, bullets: [], grenades: [] }));
+  expect(trailsOf(snapshots, 0)).toEqual([
+    { player: 1, path: [pose(0), pose(1), pose(2)] },
+    { player: 2, path: [pose(5), pose(6), pose(5), pose(5)] },
+    { player: 4, path: [pose(1), pose(2)] },
   ]);
 });
 

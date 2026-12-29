@@ -234,6 +234,23 @@ export async function drawnArc(page: Page): Promise<Arc> {
   });
 }
 
+export interface Trail {
+  player: number;
+  start: number[];
+  end: number[];
+}
+
+/** Where the others went in the last slice, as it is drawn right now. */
+export async function drawnTrails(page: Page): Promise<Trail[]> {
+  await waitForFrames(page, 3);
+  const text = await page.getByTestId("view").getAttribute("data-trails");
+  if (!text) return [];
+  return text.split(", ").map((trail) => {
+    const [player, ...places] = trail.split(" ").map(Number);
+    return { player, start: places.slice(0, 3), end: places.slice(3) };
+  });
+}
+
 /** Metres between two places. */
 export function between(a: number[], b: number[]): number {
   return Math.hypot(...a.map((value, axis) => value - b[axis]));

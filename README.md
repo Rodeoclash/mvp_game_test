@@ -89,13 +89,14 @@ The page is served without encryption, so only do this on a network that you tru
 | R | Rewind to the start of the slice and clear the plan, with its zone and throw |
 | Enter | Ready; press it again to change the plan while there is time. In the sandbox: play the slice |
 | V | Watch the last slice again |
+| T | Show or hide where the others went in the last slice |
 | H | Show or hide the list of keys |
 | Tab (hold) | Scoreboard, in a match only |
 | ` (backquote) | Open or close the tuning panel, in the sandbox only |
 
 Time in the slice passes only while you walk, jump, turn, throw, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
-The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. While you watch the slice, it is yellow from when you turn to a player in it until your first shot. A player is covered when the middle of the body, the chest, or the head is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast.
+The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. While you watch the slice, it is yellow from when you turn to a player in it until your first shot. A player is covered when the middle of the body, the chest, or the head is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast. A thin line in a player's colour, also seen through walls, shows where it went in the last slice, from the faint body at its start: the farther apart the arrowheads, the faster it was. The line of a player who was killed ends at the place of the death.
 
 A grenade always leaves at the same speed in the direction you look, but twice as steeply when you look up. Only that decides how far it goes: looking up by about 17 degrees gives the longest throw, about 30 m on level ground, and looking higher gives a lob. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan, and it leaves from where you are then. It goes off one and a half seconds of game time after the throw, so always in a later slice. It hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
 

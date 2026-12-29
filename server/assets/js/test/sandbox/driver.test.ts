@@ -23,6 +23,7 @@ const OPTIONS: SessionOptions = {
   playbackSpeed: 0.5,
   zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.25 },
   aimEaseSeconds: 0.12,
+  showsTrails: true,
   dummies: [],
 };
 // Centidegrees down from the eye at spawn 0 to the body at spawn 2.

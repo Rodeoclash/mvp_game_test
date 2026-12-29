@@ -18,6 +18,7 @@ beforeEach(async () => {
     playbackSpeed: 0.5,
     zone: { minRadius: 0.5, maxRadius: 4, resizeStep: 0.5 },
     aimEaseSeconds: 0.12,
+    showsTrails: true,
     dummies: [],
   });
 });
