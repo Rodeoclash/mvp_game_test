@@ -1,8 +1,9 @@
 //! Bots: plans that follow from what a bot sees as its slice begins and from what it
 //! remembers, so that the same arguments always give the same plan.
 //!
-//! [`view`] cuts a state down to what a bot sees, and nothing here or in
-//! [`crate::adaptive`] gets to know any other. The rest is in [`crate::memory`].
+//! [`view`] cuts a state down to what a bot sees, and nothing here, in
+//! [`crate::adaptive`] or in [`crate::human`] gets to know any other. The rest is in
+//! [`crate::memory`].
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -13,10 +14,12 @@ use crate::adaptive::Lessons;
 use crate::combat::{body_center, body_points, center, visible_point};
 use crate::error::SimError;
 use crate::grenade::{self, Blast};
+use crate::human;
 use crate::memory::Memory;
 use crate::plan::{Frame, Plan, Zone};
 use crate::resolve::Ghost;
 use crate::rng::Rng;
+use crate::skill::Skill;
 use crate::state::{Player, State, state_hash};
 use crate::zone::{eye, facing, view_direction};
 
@@ -39,16 +42,20 @@ pub enum Style {
     /// Picks one of the others' ways to play in every slice, by how they have worked
     /// against whom. See [`crate::adaptive`].
     Adaptive = 5,
+    /// Plays like a person: guesses where the others are, follows goals over several
+    /// slices, and errs. See [`crate::human`].
+    Human = 6,
 }
 
 impl Style {
-    pub const ALL: [Style; 6] = [
+    pub const ALL: [Style; 7] = [
         Style::Camper,
         Style::Rusher,
         Style::Strafer,
         Style::Peeker,
         Style::Sieger,
         Style::Adaptive,
+        Style::Human,
     ];
 
     /// The radius of its zone in metres, before the config's limits.
@@ -57,7 +64,7 @@ impl Style {
             Style::Camper => 2.5,
             Style::Rusher => 0.5,
             Style::Strafer => 1.0,
-            Style::Peeker | Style::Sieger | Style::Adaptive => 1.5,
+            Style::Peeker | Style::Sieger | Style::Adaptive | Style::Human => 1.5,
         }
     }
 }
@@ -108,12 +115,12 @@ const THROW_AIMS: [f32; 8] = [1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
 /// It also considers every second point of the way, the last ones first.
 const THROWS_ALONG_THE_WAY: usize = 8;
 
-fn flat(vector: Vector) -> Vector {
+pub fn flat(vector: Vector) -> Vector {
     Vector::new(vector.x, 0.0, vector.z)
 }
 
 /// The same angle in -18000..18000.
-fn wrap(centidegrees: i32) -> i32 {
+pub fn wrap(centidegrees: i32) -> i32 {
     (centidegrees + 18000).rem_euclid(36000) - 18000
 }
 
@@ -223,12 +230,19 @@ pub struct Target {
 }
 
 /// A blast to come, and how many ticks after the beginning of the slice.
-type Coming = (usize, Blast);
+pub type Coming = (usize, Blast);
 
 /// `plan`, with the frames `first` ahead of its own.
 pub fn prefixed(first: &[Frame], mut plan: Plan) -> Plan {
     plan.frames.splice(0..0, first.iter().copied());
     plan
+}
+
+/// Which way the bot at `index` sidesteps first: the other way in every slice, and not
+/// the same way for all bots.
+pub fn side_of(state: &State, index: usize) -> i8 {
+    let turn = state.slice_index.wrapping_add(index as u32);
+    if turn.is_multiple_of(2) { -1 } else { 1 }
 }
 
 /// Plans a slice for the player at `index`, who has to exist. If it is dead, it does
@@ -238,13 +252,14 @@ pub fn plan(
     state: &State,
     index: usize,
     style: Style,
+    skill: &Skill,
     memory: &[u8],
 ) -> (Plan, Vec<u8>) {
     let seen = &view(sim, state, index);
-    // The other way in every slice, and not the same way for all bots.
-    let turn = seen.slice_index.wrapping_add(index as u32);
-    let side = if turn.is_multiple_of(2) { -1 } else { 1 };
-    let bot = Bot::new(sim, seen, index, side);
+    if style == Style::Human {
+        return human::plan(sim, seen, index, skill, memory);
+    }
+    let bot = Bot::new(sim, seen, index, side_of(seen, index));
 
     let (mut memory, more) = Memory::decode(memory, index, seen.players.len())
         .unwrap_or_else(|| (Memory::new(seen, index), &[]));
@@ -300,7 +315,7 @@ impl<'a> Bot<'a> {
 
     /// The point of a body whose feet are at `feet` that `viewer` would shoot at, if it
     /// sees any or would if it turned there.
-    fn mark(&self, viewer: &Player, feet: Vector) -> Option<Vector> {
+    pub fn mark(&self, viewer: &Player, feet: Vector) -> Option<Vector> {
         let Sim { config, level, .. } = self.sim;
         visible_point(eye(viewer, config), feet, config, level)
     }
@@ -318,7 +333,7 @@ impl<'a> Bot<'a> {
     }
 
     /// The nearest enemy that it sees.
-    fn target(&self) -> Option<Target> {
+    pub fn target(&self) -> Option<Target> {
         let enemies = self.state.players.iter().enumerate();
         enemies
             .filter(|(index, player)| *index != self.index && player.is_alive())
@@ -417,7 +432,7 @@ impl<'a> Bot<'a> {
     /// The `plan`, or one that stands if that one leads into a blast. Where the bot
     /// stands it is safe, or it would have to flee. A blast in a later slice counts as
     /// if it came at the end of this one, as there may be no time left to get away.
-    fn avoid(&self, blasts: &[Coming], plan: Plan) -> Plan {
+    pub fn avoid(&self, blasts: &[Coming], plan: Plan) -> Plan {
         let Sim { config, level, .. } = self.sim;
         let is_caught = |(tick, blast): &Coming| {
             let Some(left) = tick.checked_sub(self.elapsed()).filter(|left| *left > 0) else {
@@ -474,7 +489,7 @@ impl<'a> Bot<'a> {
 
     /// Yaw and pitch at which `viewer` looks at `point`. What is too close does not
     /// make it turn.
-    fn towards(&self, viewer: &Player, point: Vector) -> (i32, i32) {
+    pub fn towards(&self, viewer: &Player, point: Vector) -> (i32, i32) {
         let offset = point - eye(viewer, &self.sim.config);
         if offset.length() < TOO_CLOSE_TO_TURN {
             return (viewer.yaw, viewer.pitch);
@@ -507,7 +522,7 @@ impl<'a> Bot<'a> {
 
     /// The frames in which `viewer` stands and turns to a yaw and pitch, but at most
     /// `most`.
-    fn turns(&self, mut viewer: Player, angles: (i32, i32), most: usize) -> Vec<Frame> {
+    pub fn turns(&self, mut viewer: Player, angles: (i32, i32), most: usize) -> Vec<Frame> {
         let mut frames = Vec::new();
         while frames.len() < most {
             let frame = self.turn(&mut viewer, angles);
@@ -584,9 +599,93 @@ impl<'a> Bot<'a> {
         (frames, ghost.player)
     }
 
+    /// The same along a `route` that may have leaps in it, see [`crate::nav::Nav::route`].
+    pub fn travel(
+        &self,
+        mut route: &[Vector],
+        ticks: usize,
+        look_at: Option<Vector>,
+    ) -> (Vec<Frame>, Player) {
+        let is_leap =
+            |pair: &[Vector]| flat(pair[1] - pair[0]).length() > 1.5 * self.sim.nav.cell();
+        let mut frames = Vec::with_capacity(ticks);
+        let mut bot = *self;
+        while let Some(edge) = route.windows(2).position(is_leap) {
+            let (walk, end) = bot.walk(&route[..=edge], ticks - frames.len(), look_at);
+            frames.extend(walk);
+            bot.own = end;
+            let Some((leap, end)) = bot.leap(route[edge + 1], ticks - frames.len()) else {
+                if !frames.is_empty() {
+                    return (frames, bot.own);
+                }
+                // It stands at the edge without the time to get across, so it goes around.
+                let end = route[route.len() - 1];
+                return self.walk(&self.way_to(end.into()), ticks, look_at);
+            };
+            frames.extend(leap);
+            bot.own = end;
+            route = &route[edge + 1..];
+        }
+        let (walk, end) = bot.walk(route, ticks - frames.len(), look_at);
+        frames.extend(walk);
+        (frames, end)
+    }
+
+    /// The frames that take it from the edge that it stands on to above `landing`, and
+    /// itself then. It steps off the edge, or jumps if that does not get it there. `None`
+    /// if that takes more than `ticks`.
+    pub fn leap(&self, landing: Vector, ticks: usize) -> Option<(Vec<Frame>, Player)> {
+        let config = &self.sim.config;
+        let arrived = ARRIVED.max(config.stride(true));
+        // Straight on, and straight up before it goes on, as it gets over what is right
+        // in front of it. In metres per second, how fast it may still rise then.
+        let try_with = |jump: Option<f32>| {
+            let mut ghost = self.ghost();
+            let mut frames = Vec::with_capacity(ticks);
+            let mut has_jumped = false;
+            let way = flat(landing - Vector::from(self.own.pos));
+            let (yaw, _) = facing(way);
+            while frames.len() < ticks {
+                let own = ghost.player;
+                let offset = landing - Vector::from(own.pos);
+                let left = offset.dot(way.normalize_or(Vector::X));
+                if left < arrived {
+                    // It may still stand on the edge with one foot.
+                    let has_left = own.pos[1] + config.step_height / 2.0 < self.own.pos[1];
+                    let is_on_its_way = !own.grounded && (has_left || has_jumped)
+                        || offset.y.abs() < config.step_height;
+                    if is_on_its_way {
+                        return (offset.y < config.step_height).then_some((frames, own));
+                    } else if left < -2.0 * config.player_radius {
+                        return None;
+                    }
+                }
+                let mut turned = own;
+                let turn = self.turn(&mut turned, (yaw, own.pitch));
+                // It has no time to lose in the air, so it turns first.
+                let is_ready = !own.grounded || turned.yaw == yaw;
+                let jumps = jump.is_some() && is_ready && !has_jumped;
+                has_jumped |= jumps;
+                let is_high = |rising: f32| !jumps && own.vel_y <= rising;
+                let frame = Frame {
+                    forward: i8::from(is_ready && jump.is_none_or(is_high)),
+                    jump: jumps,
+                    ..turn
+                };
+                ghost.step(frame);
+                frames.push(frame);
+            }
+            None
+        };
+        let most = config.jump_velocity;
+        try_with(None)
+            .or_else(|| try_with(Some(most)))
+            .or_else(|| try_with(Some(0.3 * most)))
+    }
+
     /// What to watch from where `viewer` stands on the way along `path`: the last place
     /// ahead where it would see somebody, or else the end of the way.
-    fn ahead(&self, viewer: &Player, path: &[Vector]) -> Vector {
+    pub fn ahead(&self, viewer: &Player, path: &[Vector]) -> Vector {
         let config = &self.sim.config;
         let own_center = center(viewer, config);
         let distance = |point: &Vector| point.distance_squared(viewer.pos.into());
@@ -652,7 +751,7 @@ impl<'a> Bot<'a> {
 
     /// The frames of a throw that is going to hurt an enemy who stays where it is, and
     /// its blast, if there is such a throw. It ends with the frame that throws.
-    fn throw(&self, enemy: &Player) -> Option<(Vec<Frame>, Blast)> {
+    pub fn throw(&self, enemy: &Player) -> Option<(Vec<Frame>, Blast)> {
         let Sim {
             config, level, nav, ..
         } = self.sim;
@@ -810,7 +909,9 @@ impl<'a> Bot<'a> {
             let (forward, strafe) = match style {
                 Style::Rusher if distance > RUSH_UNTIL => (1, 0),
                 Style::Rusher | Style::Strafer => (0, side),
-                Style::Peeker | Style::Sieger | Style::Adaptive if tick < ticks / 2 => {
+                Style::Peeker | Style::Sieger | Style::Adaptive | Style::Human
+                    if tick < ticks / 2 =>
+                {
                     (comes_closer, side)
                 }
                 _ => (0, 0),
@@ -835,7 +936,63 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
+    use crate::fixtures::{CAMPUS, CONFIG, MAP, OFFICE, config_with};
     use crate::movement::wish_direction;
+
+    #[test]
+    fn every_leap_gets_a_bot_across() {
+        // As fast as in the game, and as in the other tests.
+        let fast = config_with("move_speed", 10.5.into());
+        let cases = [OFFICE, MAP, CAMPUS].map(|map| [(CONFIG, map), (&fast[..], map)]);
+        let mut total = 0;
+        for (config, map) in cases.into_iter().flatten() {
+            let sim = Sim::new(config, map).unwrap();
+            let state = sim.initial_state(1, 0).unwrap();
+            let mut state = State::decode(&state).unwrap();
+            let (mut count, mut failed) = (0, vec![]);
+            for (from, to) in sim.nav.leaps() {
+                state.players[0].pos = from.into();
+                state.players[0].yaw = facing(to - from).0;
+                let bot = Bot::new(&sim, &state, 0, 1);
+                count += 1;
+                let Some((frames, end)) = bot.leap(to, bot.ticks) else {
+                    failed.push((from, to, None));
+                    continue;
+                };
+                // Then it falls.
+                let mut ghost = bot.ghost();
+                ghost.play(&frames, frames.len() + 60);
+                let landed = Vector::from(ghost.player.pos);
+                let is_off = flat(landed).distance(flat(end.pos.into())) > 0.3;
+                if is_off || (landed.y - to.y).abs() > sim.config.step_height {
+                    failed.push((from, to, Some(landed)));
+                }
+            }
+            assert!(failed.is_empty(), "{count}: {failed:?}");
+            total += count;
+        }
+        assert!(total > 100, "{total}");
+    }
+
+    #[test]
+    fn a_route_leads_down_from_a_gallery_where_a_path_goes_around() {
+        let sim = Sim::new(CONFIG, CAMPUS).unwrap();
+        let mut leaps = sim.nav.leaps();
+        let (from, to) = leaps.find(|(from, to)| from.y - to.y > 3.0).unwrap();
+        let mut state = State::decode(&sim.initial_state(1, 0).unwrap()).unwrap();
+        state.players[0].pos = from.into();
+        let bot = Bot::new(&sim, &state, 0, 1);
+        let route = sim.nav.route(from, to, |_| true).unwrap();
+        assert!(3 * route.len() < bot.way_to(to.into()).len());
+        let (frames, end) = bot.travel(&route, bot.ticks, None);
+        assert!(frames.len() <= bot.ticks);
+        // It may still be falling.
+        assert!(
+            flat(Vector::from(end.pos)).distance(flat(to)) < 1.0,
+            "{end:?}"
+        );
+        assert!(end.pos[1] < from.y - 0.5);
+    }
 
     #[test]
     fn keys_walk_along_the_direction() {

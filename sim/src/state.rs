@@ -260,12 +260,22 @@ impl Player {
     /// A player who just entered the match.
     pub fn at_spawn(spawn: &Spawn, health: u32) -> Player {
         Player {
-            pos: spawn.pos,
-            vel_y: 0.0,
             yaw: spawn.yaw_cdeg,
+            health,
+            ..Player::standing_at(spawn.pos)
+        }
+    }
+
+    /// Somebody with the feet at `pos` of whom nothing else is known, not even whether
+    /// it lives.
+    pub fn standing_at(pos: [f32; 3]) -> Player {
+        Player {
+            pos,
+            vel_y: 0.0,
+            yaw: 0,
             pitch: 0,
             grounded: true,
-            health,
+            health: 0,
             frags: 0,
             cooldown: 0,
             banked: 0,

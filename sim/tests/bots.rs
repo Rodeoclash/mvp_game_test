@@ -8,6 +8,7 @@ use common::{
 };
 use fps_sim::bot::Style;
 use fps_sim::plan::Frame;
+use fps_sim::skill::Skill;
 use fps_sim::state::{Grenade, State, state_hash};
 use fps_sim::trace::EventKind;
 use fps_sim::{Sim, SimError};
@@ -122,7 +123,8 @@ fn plans_are_valid_whatever_the_constants() {
             let mut state = State::decode(&bytes).unwrap();
             let mut bots = Bots(vec![vec![]; 6]);
             for _ in 0..8 {
-                let plans = bots.plan(&sim, &state, |player| Style::ALL[player]);
+                // All but the camper.
+                let plans = bots.plan(&sim, &state, |player| Style::ALL[player + 1]);
                 state = play(&sim, &state, &plans).0;
             }
         }
@@ -209,8 +211,13 @@ fn a_bot_deals_with_an_enemy_as_soon_as_it_is_within_45_degrees_of_its_view() {
         for (off, is_seen) in [(4300, true), (-4300, true), (4700, false), (-4700, false)] {
             let state = corridor((EAST + off).rem_euclid(36000), IN_THE_EAST);
             let plan = bot_plan(&sim, &state.encode(), 0, style);
-            // An adaptive one may decide to get away and watch from there.
-            let reacts = watches(&plan, IN_THE_EAST);
+            let reacts = if style == Style::Human {
+                // It does not aim as well.
+                let anchor = plan.zone.unwrap().anchor;
+                distance(anchor, [IN_THE_EAST[0], 0.9, IN_THE_EAST[2]]) < 2.0
+            } else {
+                watches(&plan, IN_THE_EAST)
+            };
             assert_eq!(reacts, is_seen, "{style:?} {off}: {plan:?}");
         }
     }
@@ -249,7 +256,9 @@ fn a_bot_that_is_hurt_by_somebody_it_does_not_see_turns_around() {
     let before = corridor(WEST, IN_THE_EAST);
     let mut hurt = before.clone();
     hurt.players[0].health = 75;
-    for style in Style::ALL {
+    // A human one thinks about where the shot came from instead.
+    for style in &Style::ALL[..6] {
+        let style = *style;
         let plan = next_plan(&sim, style, &before, &hurt);
         let (end, ticks) = play(&sim, &hurt, &[plan, idle()]);
         assert_eq!(end.players[0].yaw, EAST, "{style:?}");
@@ -580,17 +589,7 @@ fn a_perch_over_the_lobby_is_used_by_an_adaptive_bot() {
 fn an_adaptive_bot_beats_the_plain_styles() {
     // Both sides of a short match against each. Any one of them is too short to say
     // much, but all of them together are not.
-    let sim = sim_on_with(
-        ARENA,
-        &[
-            // Fights as quick as in the game.
-            ("turn_rate_deg_per_s", 720.0),
-            ("move_speed", 10.5),
-            ("bullet_speed", 400.0),
-            ("bullet_damage", 40.0),
-            ("spread_zone_radius_deg", 4.0),
-        ],
-    );
+    let sim = sim_on_with(ARENA, &QUICK);
     let mut frags = [0; 2];
     for plain in &Style::ALL[..5] {
         for adaptive in [0, 1] {
@@ -612,4 +611,99 @@ fn an_adaptive_bot_beats_the_plain_styles() {
         }
     }
     assert!(2 * frags[0] > 3 * frags[1], "{frags:?}");
+}
+
+/// The constants of the test config with fights as quick as in the game.
+const QUICK: [(&str, f64); 5] = [
+    ("turn_rate_deg_per_s", 720.0),
+    ("move_speed", 10.5),
+    ("bullet_speed", 400.0),
+    ("bullet_damage", 40.0),
+    ("spread_zone_radius_deg", 4.0),
+];
+
+#[test]
+fn a_human_bot_beats_each_of_the_plain_styles() {
+    let sim = sim_on_with(ARENA, &QUICK);
+    for plain in &Style::ALL[..5] {
+        let mut frags = [0; 2];
+        for seed in 0..6 {
+            // From other places every time, and from both sides.
+            let human = seed % 2;
+            let mut state = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
+            let places = [[0, 3], [1, 6], [2, 7]][seed / 2];
+            state.players = places.map(|place| state.players[place]).to_vec();
+            let mut bots = Bots(vec![vec![]; 2]);
+            for _ in 0..30 {
+                let style_of = |player| {
+                    if player == human {
+                        Style::Human
+                    } else {
+                        *plain
+                    }
+                };
+                let plans = bots.plan(&sim, &state, style_of);
+                state = play(&sim, &state, &plans).0;
+            }
+            frags[0] += state.players[human].frags;
+            frags[1] += state.players[1 - human].frags;
+        }
+        println!("{plain:?} {frags:?}");
+        assert!(frags[0] > frags[1], "{plain:?} {frags:?}");
+    }
+}
+
+#[test]
+fn a_human_bot_of_less_skill_is_slower_to_react() {
+    let sim = sim_on(OFFICE);
+    // It sees somebody who has not been there before.
+    let state = corridor(EAST - 1500, IN_THE_EAST).encode();
+    let [novice, average, expert] = Skill::PRESETS.map(|(_, skill)| {
+        let answer = sim
+            .bot_plan_with(&state, 0, Style::Human, &skill, &[])
+            .unwrap();
+        assert_eq!(sim.validate_plan(&state, 0, &answer.plan), Ok(()));
+        let frames = common::decode_plan(&answer.plan).frames;
+        frames.iter().take_while(|frame| **frame == IDLE).count()
+    });
+    assert!(
+        novice > average && average > expert && expert > 0,
+        "{novice} {average} {expert}"
+    );
+    // Rooms play with the average.
+    assert_eq!(
+        sim.bot_plan(&state, 0, Style::Human, &[]),
+        sim.bot_plan_with(&state, 0, Style::Human, &Skill::AVERAGE, &[])
+    );
+}
+
+#[test]
+fn a_human_bot_does_not_know_what_goes_on_out_of_its_view() {
+    let sim = sim_on(OFFICE);
+    // Four slices in which an enemy, who was in view at first, goes one way or another.
+    let after = |places: [[f32; 3]; 3], health| {
+        let mut memory = vec![];
+        let mut plans = vec![];
+        for (slice, enemy) in [IN_THE_EAST].into_iter().chain(places).enumerate() {
+            let mut state = corridor(EAST, enemy);
+            state.slice_index = slice as u32;
+            if slice > 0 {
+                state.players[1].health = health;
+                state.players[1].banked = health as u16 / 2;
+                state.rng = fps_sim::rng::Rng(health.into());
+                state.grenades = vec![Grenade {
+                    wait: 2,
+                    ..grenade(1, [16.0, 0.05, -16.0])
+                }];
+            }
+            let (plan, new_memory) =
+                remembering_plan(&sim, &state.encode(), 0, Style::Human, &memory);
+            memory = new_memory;
+            plans.push(plan);
+        }
+        (plans, memory)
+    };
+    let still = after([BEHIND_THE_WALL; 3], 100);
+    let gone = after([BEHIND_THE_WALL, [0.0, 0.0, 0.0], [16.0, 0.0, 0.0]], 40);
+    assert!(still == gone);
 }

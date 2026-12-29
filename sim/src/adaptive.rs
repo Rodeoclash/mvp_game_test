@@ -10,8 +10,8 @@
 //! Of everyone out of its view it knows only where it saw them last. It plays through
 //! as if the enemy it goes for were still there, and nobody else around.
 //!
-//! What it has learned stands behind the memory that every bot has, see
-//! [`crate::memory`]. Little-endian: `u8 tactic` that it picked in the slice before, or
+//! What it has learned stands at the end of the memory that every bot has, see
+//! [`crate::memory`], also in that of a human one, see [`crate::human`]. Little-endian: `u8 tactic` that it picked in the slice before, or
 //! 255, `u8 target`, the index of the enemy it dealt with, `u8 contact` (0 or 1),
 //! whether it saw that enemy, `u8 quiet`, the slices since anything happened to it,
 //! then per player:
@@ -42,7 +42,7 @@ const NO_TACTIC: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-enum Tactic {
+pub enum Tactic {
     /// Stands and watches the enemy, or the way it has to come.
     Hold = 0,
     /// Goes to where it sees the enemy, stops, and shoots.
@@ -116,7 +116,7 @@ const MOST_LEAD: i32 = 5;
 /// A whole slice banked before it crosses what someone who stands watches.
 const GATHERED: f32 = 20.0;
 /// How much of what a tactic has brought before is added to the forecast.
-const EXPERIENCE: f32 = 0.6;
+pub const EXPERIENCE: f32 = 0.6;
 /// Two tactics closer to each other than this are as good as the same.
 const WHIM: f32 = 5.0;
 /// What it expects of everyone, whatever their habits, and the least chance that is
@@ -141,11 +141,11 @@ impl Score {
 /// How much a player tends to do something in a slice, up to 255. New slices count
 /// a quarter.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Habits {
-    still: u8,
-    rushes: u8,
-    retreats: u8,
-    dodges: u8,
+pub struct Habits {
+    pub still: u8,
+    pub rushes: u8,
+    pub retreats: u8,
+    pub dodges: u8,
 }
 
 /// What it has learned about a player.
@@ -164,6 +164,14 @@ struct Last {
     target: usize,
     /// Whether it saw the target.
     contact: bool,
+}
+
+/// Whether a player who was `before` a slice ago has died since and is back.
+pub fn is_reborn(before: &Player, now: &Player, config: &Config, spawns: &[Spawn]) -> bool {
+    // Nobody walks onto a spawn point that exactly.
+    now.health == config.player_health
+        && spawns.iter().any(|spawn| spawn.pos == now.pos)
+        && Vector::from(now.pos).distance(before.pos.into()) > 0.01
 }
 
 /// What it has learned in the match.
@@ -242,12 +250,7 @@ impl Lessons {
         let is_next = seen.slice_index == before.slice_index.wrapping_add(1);
         let last = self.last.take().filter(|_| is_next);
         if is_next {
-            let died = |before: &Player, now: &Player| {
-                // Nobody walks onto a spawn point that exactly.
-                now.health == config.player_health
-                    && spawns.iter().any(|spawn| spawn.pos == now.pos)
-                    && Vector::from(now.pos).distance(before.pos.into()) > 0.01
-            };
+            let died = |before: &Player, now: &Player| is_reborn(before, now, config, spawns);
             self.watch_habits(before, seen, config, died);
             self.reward(last, before, seen, config, died);
         }
@@ -341,8 +344,36 @@ impl Lessons {
         }
     }
 
+    pub fn habits(&self, player: usize) -> Habits {
+        self.records[player].habits
+    }
+
+    /// The slices since anything happened to it.
+    pub fn quiet(&self) -> u8 {
+        self.quiet
+    }
+
+    /// The tactic that has just failed against that player.
+    pub fn failed(&self, player: usize) -> Option<Tactic> {
+        self.records[player].failed
+    }
+
+    /// The tactic that it picked last.
+    pub fn last(&self) -> Option<Tactic> {
+        self.last.map(|last| last.tactic)
+    }
+
+    /// Remembers that it picks `tactic` against `target`.
+    pub fn pick(&mut self, tactic: Tactic, target: &Target) {
+        self.last = Some(Last {
+            tactic,
+            target: target.index,
+            contact: !target.is_hidden,
+        });
+    }
+
     /// What a tactic has brought so far, against the target and against anyone.
-    fn learned(&self, tactic: Tactic, target: &Target, seat: usize) -> f32 {
+    pub fn learned(&self, tactic: Tactic, target: &Target, seat: usize) -> f32 {
         let [score, general] = [target.index, seat].map(|index| {
             let scores = &self.records[index].scores[usize::from(!target.is_hidden)];
             scores[tactic as usize]
@@ -357,11 +388,7 @@ impl Lessons {
     /// once `bot` has played the frames `first`. Remembers the tactic.
     pub fn choose(&mut self, bot: &Bot, rest: &Bot, first: &[Frame], target: &Target) -> Plan {
         let (tactic, plan) = self.best(bot, rest, first, target);
-        self.last = Some(Last {
-            tactic,
-            target: target.index,
-            contact: !target.is_hidden,
-        });
+        self.pick(tactic, target);
         plan
     }
 
@@ -372,7 +399,7 @@ impl Lessons {
         if options.len() > 1 {
             options.retain(|(tactic, _)| Some(*tactic) != record.failed);
         }
-        let forecast = Forecast::new(bot, target, self);
+        let forecast = foresee(bot, target, self);
         let still = f32::from(record.habits.still) / 255.0;
         let banked = f32::from(bot.own.banked) / bot.ticks as f32;
         let worth = |(tactic, plan): &(Tactic, Plan)| {
@@ -433,7 +460,7 @@ impl Record {
 }
 
 /// Everything that it could do now.
-fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
+pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
     let enemy = &target.player;
     let path = bot.way_to(enemy.pos);
     let mut options = Vec::with_capacity(TACTICS.len());
@@ -511,7 +538,7 @@ fn detour(bot: &Bot, enemy: &Player, path: &[Vector]) -> Option<Vec<Vector>> {
 
 /// The nearest place out of the enemy's sight, if it is in sight now, and the best
 /// place to shoot at the enemy from. Both within reach of this slice.
-fn places(bot: &Bot, enemy: &Player) -> [Option<Vector>; 2] {
+pub fn places(bot: &Bot, enemy: &Player) -> [Option<Vector>; 2] {
     let config = &bot.sim.config;
     let own_pos = Vector::from(bot.own.pos);
     let near: Vec<Vector> = bot
@@ -542,87 +569,115 @@ fn places(bot: &Bot, enemy: &Player) -> [Option<Vector>; 2] {
     [cover, vantage]
 }
 
-/// What may happen in the slice, whatever the bot does.
-struct Forecast<'a> {
-    bot: &'a Bot<'a>,
-    target: usize,
-    /// What everyone may do, by player, and how likely that is. The own plan is empty.
-    cases: Vec<(f32, Vec<Plan>)>,
-    state: State,
-    /// Metres to walk to the target from a point.
-    distance: Box<dyn Fn(Vector) -> f32 + 'a>,
-    /// How much it wants something to happen.
-    impatience: f32,
-    /// How much more it minds losing than it likes winning.
-    caution: f32,
+/// One thing that may happen in a slice, whatever the bot does.
+pub struct Case {
+    pub chance: f32,
+    /// As the slice begins.
+    pub state: State,
+    /// What everyone does, by player. The own plan is empty.
+    pub plans: Vec<Plan>,
 }
 
-impl<'a> Forecast<'a> {
-    fn new(bot: &'a Bot<'a>, target: &Target, lessons: &Lessons) -> Forecast<'a> {
-        let mut state = bot.state.clone();
-        // It may be out of view.
-        state.players[target.index] = target.player;
+/// What may happen in the slice, whatever the bot does.
+pub struct Forecast<'a> {
+    pub bot: &'a Bot<'a>,
+    pub target: usize,
+    pub cases: Vec<Case>,
+    /// Metres to walk from a point to where it wants to be.
+    pub distance: Box<dyn Fn(Vector) -> f32 + 'a>,
+    /// How much it wants something to happen.
+    pub impatience: f32,
+    /// How much more it minds losing than it likes winning.
+    pub caution: f32,
+}
 
-        // Whoever else sees the bot is taken to stand and shoot at it.
-        let bystander = |index: usize| {
-            let other = Bot::new(bot.sim, &state, index, 1);
-            let itself = other.target_at(bot.index);
-            let is_enemy = index != bot.index && index != target.index && other.own.is_alive();
-            if is_enemy && !itself.is_hidden {
-                other.fight(&itself, Style::Camper)
-            } else {
-                Plan::default()
-            }
-        };
-        let plans: Vec<Plan> = (0..state.players.len()).map(bystander).collect();
-        let cases = guesses(
-            bot,
-            &state,
-            target.index,
-            lessons.records[target.index].habits,
-        )
+/// How much a bot wants to get closer after some `quiet` slices.
+pub fn impatience(quiet: u8) -> f32 {
+    METRE + IMPATIENCE * f32::from(quiet)
+}
+
+/// How much more a bot minds losing than it likes winning, by the frags in `state`.
+pub fn caution(state: &State, seat: usize) -> f32 {
+    let others = state.players.iter().enumerate();
+    let best = others
+        .filter(|(index, _)| *index != seat)
+        .map(|(_, player)| player.frags)
+        .max();
+    let lead = state.players[seat].frags.saturating_sub(best.unwrap_or(0));
+    1.0 + CAUTION * lead.clamp(-MOST_LEAD, MOST_LEAD) as f32
+}
+
+/// The plans of everyone but `target` in `state`: whoever else sees the bot is taken to
+/// stand and shoot at it.
+pub fn bystanders(bot: &Bot, state: &State, target: usize) -> Vec<Plan> {
+    let bystander = |index: usize| {
+        let other = Bot::new(bot.sim, state, index, 1);
+        let itself = other.target_at(bot.index);
+        let is_enemy = index != bot.index && index != target && other.own.is_alive();
+        if is_enemy && !itself.is_hidden {
+            other.fight(&itself, Style::Camper)
+        } else {
+            Plan::default()
+        }
+    };
+    (0..state.players.len()).map(bystander).collect()
+}
+
+fn foresee<'a>(bot: &'a Bot<'a>, target: &Target, lessons: &Lessons) -> Forecast<'a> {
+    let mut state = bot.state.clone();
+    // It may be out of view.
+    state.players[target.index] = target.player;
+    let plans = bystanders(bot, &state, target.index);
+    let habits = lessons.records[target.index].habits;
+    let cases = guesses(bot, &state, target.index, habits)
         .into_iter()
         .map(|(chance, plan)| {
             let mut plans = plans.clone();
             plans[target.index] = plan;
-            (chance, plans)
+            Case {
+                chance,
+                state: state.clone(),
+                plans,
+            }
         })
         .collect();
-
-        let others = state.players.iter().enumerate();
-        let best = others
-            .filter(|(index, _)| *index != bot.index)
-            .map(|(_, player)| player.frags)
-            .max();
-        let lead = bot.own.frags.saturating_sub(best.unwrap_or(0));
-        Forecast {
-            bot,
-            target: target.index,
-            cases,
-            state,
-            distance: Box::new(bot.sim.nav.distances(target.player.pos.into())),
-            impatience: METRE + IMPATIENCE * f32::from(lessons.quiet),
-            caution: 1.0 + CAUTION * lead.clamp(-MOST_LEAD, MOST_LEAD) as f32,
-        }
+    Forecast {
+        bot,
+        target: target.index,
+        cases,
+        distance: Box::new(bot.sim.nav.distances(target.player.pos.into())),
+        impatience: impatience(lessons.quiet),
+        caution: caution(bot.state, bot.index),
     }
+}
 
+impl Forecast<'_> {
     /// What `plan` promises, in percent of a life.
     fn worth(&self, plan: &Plan) -> f32 {
-        let case = |(chance, plans): &(f32, Vec<Plan>)| {
-            let mut plans = plans.clone();
-            plans[self.bot.index] = plan.clone();
-            let mut state = self.state.clone();
-            resolve::play(self.bot.sim, &mut state, &plans, |_| {});
-            chance * self.outcome(&state)
-        };
-        let banks = plan.banks(&self.bot.sim.config);
-        let banks = f32::from(banks.expect("bots only make valid plans"));
-        self.cases.iter().map(case).sum::<f32>() + BANKED * banks / self.bot.ticks as f32
+        let cases = self.cases.iter();
+        cases.map(|case| self.worth_in(case, plan)).sum::<f32>() + self.banks(plan)
     }
 
-    fn outcome(&self, end: &State) -> f32 {
+    /// What `plan` brings in one case, by how likely that is.
+    pub fn worth_in(&self, case: &Case, plan: &Plan) -> f32 {
+        let mut plans = case.plans.clone();
+        plans[self.bot.index] = plan.clone();
+        let mut state = case.state.clone();
+        resolve::play(self.bot.sim, &mut state, &plans, |_| {});
+        case.chance * self.outcome(&case.state, &state)
+    }
+
+    /// What the time that `plan` banks is worth.
+    pub fn banks(&self, plan: &Plan) -> f32 {
+        let banks = plan.banks(&self.bot.sim.config);
+        let banks = f32::from(banks.expect("bots only make valid plans"));
+        BANKED * banks / self.bot.ticks as f32
+    }
+
+    /// What a slice that began with `start` and ended with `end` has brought.
+    pub fn outcome(&self, start: &State, end: &State) -> f32 {
         let config = &self.bot.sim.config;
-        let before = &self.state.players;
+        let before = &start.players;
         let (own, enemy) = (&end.players[self.bot.index], &end.players[self.target]);
         let lost = |index: usize| {
             percent(before[index].health, config) - percent(end.players[index].health, config)
@@ -655,60 +710,101 @@ impl<'a> Forecast<'a> {
             EDGE + FOCUS * share
         };
         let position = edge(self.bot.index, self.target) - edge(self.target, self.bot.index);
-        let closed = (self.distance)(self.bot.own.pos.into()) - (self.distance)(own.pos.into());
+        let from = before[self.bot.index].pos;
+        let closed = (self.distance)(from.into()) - (self.distance)(own.pos.into());
         fight + position + self.impatience * closed
     }
 }
 
-/// What the target may do in `state` and how likely that is, by its habits: what the
-/// bot would do in its place, if it stood, came closer, dodged, or got away. The target
-/// is taken to know where the bot is, but it may have to turn there first.
-fn guesses(bot: &Bot, state: &State, target: usize, habits: Habits) -> Vec<(f32, Plan)> {
-    // Which way it is going to dodge is anyone's guess.
-    let side = if state_hash(&state.slice_index.to_be_bytes()) & 1 == 0 {
-        1
-    } else {
-        -1
-    };
-    let enemy = Bot::new(bot.sim, state, target, side);
-    let first = enemy.flee(&enemy.blasts()).unwrap_or_default();
-    let enemy = enemy.after(&first);
-    let itself = enemy.target_at(bot.index);
-    let own = &itself.player;
+/// What the target may do in a slice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Move {
+    Stand,
+    Come,
+    Dodge,
+    Retreat,
+}
+
+/// How likely each move is, by the habits of the target.
+pub fn chances(habits: Habits) -> [(Move, f32); 4] {
     let habit = |habit: u8| UNKNOWN + f32::from(habit) / 255.0;
     let [still, comes, dodges] = [habits.still, habits.rushes, habits.dodges].map(habit);
     let retreats = f32::from(habits.retreats) / 255.0;
     let sum = still + comes + dodges + retreats;
-    let path = enemy.way_to(own.pos);
-    let move_by = |style: Style| {
-        if itself.is_hidden {
-            enemy.approach(&path, style)
+    [
+        (Move::Stand, still / sum),
+        (Move::Come, comes / sum),
+        (Move::Dodge, dodges / sum),
+        (Move::Retreat, retreats / sum),
+    ]
+}
+
+/// The player `target` of `state` in front of its next slice, as the bot sees it.
+pub struct Rival<'a> {
+    /// Once it has run from grenades.
+    itself: Bot<'a>,
+    first: Vec<Frame>,
+    /// The bot, as its target.
+    bot: Target,
+    path: Vec<Vector>,
+}
+
+impl<'a> Rival<'a> {
+    /// With the bot out of sight, it walks towards `place`, or watches the way there. It
+    /// may have to turn there first.
+    pub fn new(bot: &Bot<'a>, state: &'a State, target: usize, place: [f32; 3]) -> Rival<'a> {
+        // Which way it is going to dodge is anyone's guess.
+        let side = if state_hash(&state.slice_index.to_be_bytes()) & 1 == 0 {
+            1
         } else {
-            enemy.fight(&itself, style)
+            -1
+        };
+        let enemy = Bot::new(bot.sim, state, target, side);
+        let first = enemy.flee(&enemy.blasts()).unwrap_or_default();
+        let itself = enemy.after(&first);
+        let bot = itself.target_at(bot.index);
+        let path = itself.way_to(place);
+        Rival {
+            itself,
+            first,
+            bot,
+            path,
         }
-    };
-    let mut guesses = vec![
-        (still / sum, move_by(Style::Camper)),
-        (comes / sum, move_by(Style::Rusher)),
-        (
-            dodges / sum,
-            move_by(if itself.is_hidden {
-                Style::Peeker
-            } else {
-                Style::Strafer
-            }),
-        ),
-    ];
-    if retreats > 0.0
-        && let [Some(cover), _] = places(&enemy, own)
-    {
-        guesses.push((retreats / sum, go(&enemy, own, cover)));
     }
-    // Not worth the time.
-    guesses.retain(|(chance, _)| *chance > LEAST_CHANCE);
-    let guesses = guesses.into_iter();
-    guesses
-        .map(|(chance, plan)| (chance, prefixed(&first, plan)))
+
+    /// What it does if it makes that move, which is what the bot would do in its place.
+    /// `None` if there is nowhere to retreat to.
+    pub fn plan(&self, next: Move) -> Option<Plan> {
+        let is_hidden = self.bot.is_hidden;
+        let style = match next {
+            Move::Stand => Style::Camper,
+            Move::Come => Style::Rusher,
+            Move::Dodge if is_hidden => Style::Peeker,
+            Move::Dodge => Style::Strafer,
+            Move::Retreat => {
+                let [cover, _] = places(&self.itself, &self.bot.player);
+                let plan = go(&self.itself, &self.bot.player, cover?);
+                return Some(prefixed(&self.first, plan));
+            }
+        };
+        let plan = if is_hidden {
+            self.itself.approach(&self.path, style)
+        } else {
+            self.itself.fight(&self.bot, style)
+        };
+        Some(prefixed(&self.first, plan))
+    }
+}
+
+/// What the target may do in `state` and how likely that is, by its habits.
+fn guesses(bot: &Bot, state: &State, target: usize, habits: Habits) -> Vec<(f32, Plan)> {
+    // It is taken to know where the bot is.
+    let rival = Rival::new(bot, state, target, state.players[bot.index].pos);
+    chances(habits)
+        .into_iter()
+        // Not worth the time.
+        .filter(|(_, chance)| *chance > LEAST_CHANCE)
+        .filter_map(|(next, chance)| Some((chance, rival.plan(next)?)))
         .collect()
 }
 
@@ -736,7 +832,14 @@ mod tests {
 
     /// Plans for player 0. Returns its new memory, too, and what that has learned.
     fn plan_for(sim: &Sim, state: &State, memory: &[u8]) -> (Plan, Vec<u8>, Lessons) {
-        let (plan, memory) = bot::plan(sim, state, 0, Style::Adaptive, memory);
+        let (plan, memory) = bot::plan(
+            sim,
+            state,
+            0,
+            Style::Adaptive,
+            &crate::skill::Skill::AVERAGE,
+            memory,
+        );
         let players = state.players.len();
         let (_, more) = Memory::decode(&memory, 0, players).unwrap();
         let lessons = Lessons::decode(more, players);

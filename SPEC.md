@@ -197,6 +197,7 @@ What a bot does with an enemy in sight, unless the table says otherwise:
 | Peeker | Does the same for the first half of what the zone leaves, then stands, with a medium zone |
 | Sieger | A peeker that also throws its grenade as the slice begins, at an enemy who does not look its way or whom it saw no longer than a slice ago, when the blast is going to hurt enough |
 | Adaptive | In every slice picks one of eight tactics, by playing each of them through against what its enemy is likely to do, and by what has worked against whom in this match |
+| Human | Plays like a person: guesses where the others are, follows a goal over several slices, learns habits, and errs. It uses the adaptive bot's tactics |
 
 With no enemy in sight, a bot does the first of these that applies:
 
@@ -208,7 +209,7 @@ On the way it looks where it walks, and at the end it turns to the farthest plac
 
 Every bot, the camper included, runs from a grenade that it knows of and that would reach it, towards shelter or as far away as there is time for. Once it has gone off, the bot does as usual for the rest of the slice.
 
-Bots find their way on a grid with a layer for every floor and ramp, linked where a player can walk from one to the next. They do not jump, and they do not walk off ledges on the way to an enemy out of sight. A rusher that sees an enemy on another height goes there by the ramps instead of straight ahead.
+Bots find their way on a grid with a layer for every floor and ramp, linked where a player can walk from one to the next. They do not jump, and they do not walk off ledges on the way to an enemy out of sight. Only the human one does both, where that is shorter: it steps or jumps off a gallery, and jumps over what is low enough. A rusher that sees an enemy on another height goes there by the ramps instead of straight ahead.
 
 Bots turn within the turn rate like anyone, and pay for it with their time. The five plain styles do not plan for a burst. They spend what they happen to have banked, as anyone does whose next frames are not idle: a peeker banks the second half of what its zone leaves, and starts the next slice with a burst.
 
@@ -239,6 +240,13 @@ It also remembers, for each player:
 
 A small whim, which follows from the slice number, keeps it from being predictable when two tactics are about as good.
 
+The human bot sees no more than the others, and adds four things to the adaptive one:
+
+- **Where everyone may be.** For each enemy out of view it keeps a probability for every patch of about 2 x 2 m of the floors. In a slice that spreads as far as a player can run in a burst, more along the ways that this enemy has been seen to take, and less for one who tends to stay. It is cleared where the bot sees the floor and nobody is there, and is all in one place when the bot sees the enemy. A bullet in view, a grenade just thrown, and being hurt by somebody unseen shift it to where that can have come from. An enemy who has died is at the spawn points far from everybody that the bot sees. The bot watches where somebody is likeliest to come into view, and throws grenades at where somebody very likely is.
+- **Goals for several slices.** It hunts an enemy where that one most likely is, flanks by a way around, holds a place that overlooks the way the enemy would come, recovers out of sight after it was hurt or killed, or denies a place with a grenade. To pick one, it plays each through for three slices against enemies where they may be. It keeps the goal until it gets there, until that has taken too long, or until it no longer believes that the enemy is there. An enemy in sight comes first. The tactics of the single slice are those of the adaptive bot, and walking on or watching for the goal.
+- **Habits of each enemy.** Beside those that the adaptive bot counts: the ways it takes, how long it holds a place, whether it is found again where it was before, and whether it throws grenades at somebody who stands.
+- **Human limits.** When something new comes into view, it loses a part of the slice. It puts its zone a little off and too large, forgets a part of what it believes in every slice, weighs only some of its options, misjudges them a little, and takes more risks after a death. There are three levels of skill, novice, average, and expert. Bots in rooms are average; the others are for `just selfplay`.
+
 The memory is a block of bytes that the core hands out with each plan and gets back with the next state. The server keeps it and never looks inside. A memory that is damaged, or from another version, counts as empty.
 
 ### 7.2 The campus
@@ -258,7 +266,7 @@ The level is 70 x 60 m, inside a wall of 8 m, and looks the same when it is turn
 
 Every value below lives in one config file, `server/config/config.exs`, under its name in lower case. Changing a value must not require touching code.
 
-The first table is passed into the simulation at match start. The second belongs to the rooms and the client, and the simulation never sees it. Demos are to store what they were played with (not built yet).
+The first table is passed into the simulation at match start. The second belongs to the rooms and the client, and the simulation never sees it. Demos store the first.
 
 | Constant | Start value | Meaning |
 | --- | --- | --- |
@@ -324,9 +332,9 @@ The first table is passed into the simulation at match start. The second belongs
 ### 9.2 Server
 
 - Elixir and Phoenix, following the conventions used in `~/Sites/code/super_api`: tasks in a justfile, Biome for JavaScript, domain logic in contexts reached only through their top-level module, no compile-time xref cycles, no renamed aliases. Tool versions are pinned in Docker images, and mise pins only `just`.
-- One process per room under a dynamic supervisor, registered by room id. It owns the phase timers, the plans, and the world state. The seed goes into the world state at match start and is not kept apart; demos will need it.
+- One process per room under a dynamic supervisor, registered by room id. It owns the phase timers, the plans, and the world state. The seed goes into the world state at match start, and the room keeps it for the demo.
 - Clients connect over Phoenix Channels.
-- No database. Rooms live in memory. Demos are to be written to disk (not built yet).
+- No database. Rooms live in memory. Demos are files on disk.
 
 ### 9.3 Anti-cheat
 
@@ -347,12 +355,13 @@ The first table is passed into the simulation at match start. The second belongs
 
 ### 9.6 Demos
 
-Not built yet. Only the golden demos exist, which test the simulation (`server/priv/sim_fixtures/golden.json`).
+Recording and the list are built, the viewer is not. Apart from these, there are the golden demos, which test the simulation (`server/priv/sim_fixtures/golden.json`).
 
-- A demo is the config, map id, seed, and every player's plan for every slice, plus the server's state hash per slice.
-- Every match is recorded and saved when it ends.
-- A demo page lists all finished matches. It sits behind a shared secret set in the server environment, since it exposes every room's games.
-- The viewer re-simulates the match in the browser with the WASM module and checks each slice against the stored hash. It offers slice-by-slice scrubbing, variable speed, a free camera, and following any player's first-person view.
+- A demo is the config, map id, seed, and every player's plan for every slice, plus the server's state hash per slice. It names the kind of each player and the style of each bot, but no names.
+- Every match is recorded and saved when it ends, or when its room closes because everyone has left. A match without a resolved slice leaves no demo, and neither does one that a restart of the server cuts short.
+- A player who has left has empty plans in the demo, as in the match.
+- A demo page, `/demos`, lists all finished matches, with a link to download each as JSON. It sits behind a shared secret set in the server environment, since it exposes every room's games.
+- The viewer is to re-simulate the match in the browser with the WASM module and check each slice against the stored hash. It is to offer slice-by-slice scrubbing, variable speed, a free camera, and following any player's first-person view.
 
 ## 10. Out of scope
 
@@ -363,7 +372,7 @@ Not built yet. Only the golden demos exist, which test the simulation (`server/p
 - Sound and music.
 - Art beyond greybox geometry and one basic animated player model.
 - Teams and any mode other than free-for-all deathmatch.
-- Bots that learn beyond a match, plan together, or have a difficulty setting.
+- Bots that learn beyond a match, plan together, or have a difficulty that players can choose.
 - Touch, mobile, and gamepad controls.
 - Spectating a live match.
 - Any map editor.
@@ -378,7 +387,7 @@ Build order, riskiest first. Each step is usable for testing before the next beg
 1. **Single-player sandbox.** [Done] Rust core and WASM build, the greybox arena, ghost walk with the budget timeline, zone placement, and local resolve against stationary and scripted moving dummies. This answers the first question (is planning a slice in first person pleasant?) with no networking at all. If this step does not feel good, stop and rework it before building anything else.
 2. **Networked loop.** [Done, except filtered traces] Phoenix rooms, channels, phase timers, server-side resolve through Wasmex, plan validation, filtered traces, action-phase playback, re-watch.
 3. **Deathmatch rules.** [Done, except the frag for falling out of the level] Health, bullets, frags, respawn, scoreboard, match timer, end screen.
-4. **Demos.** [Not started] Recording, the protected list page, the viewer.
+4. **Demos.** [Done, except the viewer] Recording, the protected list page, the viewer.
 5. **Readability pass.** [Partly done: velocity arrows, tracers, and hit and kill markers, but no model and no animations] Player model and animations, velocity indicators, bullet tracers, hit and death feedback.
 6. **Zone variants.** [Not started] `screen_fixed` and `after_move`, selectable per room.
 
@@ -393,7 +402,7 @@ A playtest needs steps 1 to 5. Step 6 follows the first playtest.
 
 ## 12. Risks and open questions
 
-Numbers here come from matches between bots. They compare rules and levels, and do not say how people play.
+Numbers here come from matches between bots. They compare rules and levels, and do not say how people play. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
 
 - **Very little game time per match.** With 10 s of planning and 2 s of playback, a 10-minute match is 50 slices if everyone uses all the time, and 100 if they are ready after 4 s. That is 50 to 100 seconds of game time. Between bots, two make about 5 kills in 80 slices in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 50 slices may end with 3 frags in the office, and with one on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
 - **Turtling.** A zone can be re-used with one key, and whoever stands still hits best. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are `ZONE_REACTION_TICKS`, `SPREAD_ZONE_RADIUS_DEG`, a slice limit on re-use, or an objective.
@@ -401,7 +410,7 @@ Numbers here come from matches between bots. They compare rules and levels, and 
 - **Grenade timing.** The fuse ends half a second into the slice after the throw at the earliest, which leaves someone who sees the grenade 5 m to run. Between bots, a grenade hurts an enemy in about one of four throws in the office and one of five on the arena and the campus, and few kill (82 of 875, 101 of 1583, and 28 of 436 throws). The levers are `GRENADE_FUSE_TICKS` and `GRENADE_RADIUS`.
 - **Shots over cover.** A shot at a head over a desk or a low wall has to be exact. With any spread, a part of the shots ends in the cover. In self-play, 17% of the shots go for a chest or a head in the office, 24% on the campus, and 1% on the arena. A zone still does not fire if its anchor is on the cover itself and the target is more than the radius behind that, or if the cover hides the anchor on the way.
 - **No short lobs.** Every throw leaves at 25 m/s, and one that is steep enough to come down close by takes longer than its fuse: from a view of about 17 degrees up, it goes off in the air on level ground. So a grenade does not get over a partition to someone right behind it, except off a wall. If that is missed, a lower `GRENADE_SPEED` is the lever, at the cost of range.
-- **What bots cannot show.** They never jump, they notice nothing in the middle of a slice, and they do not guess where someone went. So they say little about hiding, about surprise, or about dropping from a gallery.
+- **What bots cannot show.** They notice nothing in the middle of a slice, so they say little about surprise. The human bot guesses where someone went and may jump down from a gallery, but rarely does: five times on the arena and once on the campus in a match of 80 slices with six of them, and never in the office, where nothing leads down. It hears nothing, does not bluff, and aims no throw at a wall to get it around a corner. With average skill it wins its duels on the arena (557:325 frags against all others, 10 matches of 80 slices for each pair) and on the campus (70:59), and is even in the office (159:154), where it loses to the camper (18:45). In office matches of more players it scores less than a peeker (5.6 to 7.5 frags per match).
 - **No hidden information.** Every client receives the full state and trace until traces are filtered. A modified client sees everyone, so playtests need players who trust each other.
 - **Zone mode.** Which of the three variants is fun is unknown. World-anchored is the starting guess, and the only one built.
 - **Planning load.** Ten seconds to ghost-walk one second, place a zone, and press Ready may be too tight for new players or too slow for experienced ones.
@@ -435,7 +444,7 @@ These were not asked in the interview. Each is a starting position and can be ch
 - A player whose tab is hidden is still in the match: their draft counts when the timer expires, and the others wait for them no longer than that. When they come back, they are in the current slice.
 - One browser is one player per room. A second tab takes over from the first.
 - There is no hidden information yet. Every client receives the whole world and the full trace, so sections 2.1 and 9.3 are the target there. Nobody receives another player's plan.
-- Also not built yet, and the target where this spec describes them: the zone variants and `ZONE_MODE` (4.1), the frag lost by falling out of the level (6), the player model (7), the noindex header on every response (9.5), and demos (9.6).
+- Also not built yet, and the target where this spec describes them: the zone variants and `ZONE_MODE` (4.1), the frag lost by falling out of the level (6), the player model (7), the noindex header on every response (9.5), and the demo viewer (9.6).
 - Players block each other and never push. Within a tick everyone moves against the others as they stood before it. If two living players then overlap, both give way: they lose their walk for that tick, then their jump if that is not enough, and at last stay where they were, without their vertical speed. So players who walk into each other stop less than a step apart, in mid-air they fall, and the result does not depend on player order.
 - The dead block nobody. Players can stand on each other.
 - The ghost walk is blocked by the other players where they stood when the slice began, so the action can go differently.

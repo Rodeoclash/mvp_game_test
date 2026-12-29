@@ -1,7 +1,9 @@
 //! Where bots can walk: a grid over the level, with a place on every floor and
 //! ramp that a player can stand on.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::iter;
 use std::ops::Range;
 
 use rapier3d::parry::bounding_volume::Aabb;
@@ -28,6 +30,22 @@ const SAME_HEIGHT: f32 = 1e-3;
 /// may be falling.
 const CLIMB_WEIGHT: f32 = 4.0;
 const FALL_WEIGHT: f32 = 0.5;
+
+/// Cells along one side of a patch.
+const PATCH: usize = 4;
+/// Share of the height of a jump that a leap may have to clear.
+const LEAP_SHARE: f32 = 0.85;
+/// The longest leap, as a share of what a jump at walking speed covers on level ground,
+/// and in metres.
+const LEAP_LENGTH_SHARE: f32 = 0.7;
+const LONGEST_LEAP: f32 = 4.0;
+/// The deepest leap in metres.
+const DEEPEST_LEAP: f32 = 6.0;
+/// What the ways between cells cost: a step to the side, one to a corner, and what a leap
+/// costs on top of its length.
+const STRAIGHT: u32 = 10;
+const DIAGONAL: u32 = 14;
+const LEAP: u32 = 30;
 
 const UNREACHED: u32 = u32::MAX;
 const NOWHERE: u32 = u32::MAX;
@@ -117,7 +135,8 @@ fn solids(map: &Map) -> Vec<Solid> {
 }
 
 /// A cell has a place on each surface above it that is not too steep, leaves a
-/// player room to stand, and does not end under its feet, and links to the places of the cells around it that are
+/// player room to stand, and does not end under its feet, and links to the places of the
+/// cells around it that are
 /// no higher or lower than a step or the slope of the surface explains. Only the
 /// places that a player can walk to from some spawn, without jumping or falling,
 /// are kept.
@@ -131,6 +150,21 @@ pub struct Nav {
     /// same x lie together.
     first: Vec<u32>,
     places: Vec<Place>,
+    /// From where to where a jump or a step off a ledge leads that is no walk, by place,
+    /// ordered by where they start.
+    leaps: Vec<(u32, u32)>,
+    patches: Vec<Patch>,
+    /// By place.
+    patch_of: Vec<u32>,
+}
+
+/// Places next to each other that count as one where it does not have to be exact.
+pub struct Patch {
+    /// Where the feet are in about the middle of it.
+    pub feet: Vector,
+    /// The patches next to it, and those that a leap leads to, with the distance in
+    /// centimetres.
+    pub links: Vec<(u32, u32)>,
 }
 
 struct Place {
@@ -146,6 +180,32 @@ struct Flood {
     steps: Vec<u32>,
     /// The place before, by place. The start is its own parent.
     parents: Vec<u32>,
+}
+
+/// See [`Nav::ways_to`].
+pub struct Ways<'a> {
+    nav: &'a Nav,
+    flood: Flood,
+}
+
+impl Ways<'_> {
+    /// The places on the way from `point`, each with a number of its own, so that what
+    /// several ways have in common can be told. Empty if there is no way.
+    pub fn from(&self, point: Vector) -> impl Iterator<Item = (usize, Vector)> {
+        let start = self.nav.snap(point);
+        let start = start.filter(|place| self.flood.steps[*place] != UNREACHED);
+        iter::successors(start, |place| {
+            let next = self.flood.parents[*place] as usize;
+            (next != *place).then_some(next)
+        })
+        .map(|place| (place, self.nav.feet(place)))
+    }
+
+    /// How many metres it is to walk from `point`, more or less. 0 if there is no way.
+    pub fn distance(&self, point: Vector) -> f32 {
+        let steps = self.nav.snap(point).map(|place| self.flood.steps[place]);
+        steps.filter(|steps| *steps != UNREACHED).unwrap_or(0) as f32 * self.nav.cell
+    }
 }
 
 fn flat_distance(a: Vector, b: Vector) -> f32 {
@@ -169,11 +229,251 @@ impl Nav {
             depth,
             first: vec![0],
             places: Vec::new(),
+            leaps: Vec::new(),
+            patches: Vec::new(),
+            patch_of: Vec::new(),
         };
-        let slopes = nav.add_places(&solids(map), config);
+        let solids = solids(map);
+        let slopes = nav.add_places(&solids, config);
         nav.link(&slopes, config.step_height);
         nav.keep_reachable(map.spawns.iter().map(|spawn| spawn.pos.into()));
+        nav.add_patches();
+        nav.add_leaps(&solids, config);
         nav
+    }
+
+    /// Groups the places that are linked with each other within a square of cells.
+    fn add_patches(&mut self) {
+        let square = |place: &Place| {
+            let cell = place.cell as usize;
+            (cell / self.depth / PATCH, cell % self.depth / PATCH)
+        };
+        let mut patch_of = vec![NOWHERE; self.places.len()];
+        let mut patches = Vec::new();
+        for start in 0..self.places.len() {
+            if patch_of[start] != NOWHERE {
+                continue;
+            }
+            patch_of[start] = patches.len() as u32;
+            let mut members = vec![start];
+            let mut next = 0;
+            while let Some(place) = members.get(next).map(|index| &self.places[*index]) {
+                next += 1;
+                for link in place.links.iter().filter(|link| **link != NOWHERE) {
+                    let index = *link as usize;
+                    if patch_of[index] == NOWHERE && square(&self.places[index]) == square(place) {
+                        patch_of[index] = patches.len() as u32;
+                        members.push(index);
+                    }
+                }
+            }
+            let sum: Vector = members.iter().map(|place| self.feet(*place)).sum();
+            let middle = sum / members.len() as f32;
+            let distance = |place: usize| self.feet(place).distance_squared(middle);
+            let nearest = members
+                .into_iter()
+                .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+            patches.push(Patch {
+                feet: self.feet(nearest.unwrap_or(start)),
+                links: Vec::new(),
+            });
+        }
+        (self.patches, self.patch_of) = (patches, patch_of);
+        for place in 0..self.places.len() {
+            for link in self.places[place].links {
+                if link != NOWHERE {
+                    self.link_patches(place, link as usize);
+                }
+            }
+        }
+    }
+
+    fn link_patches(&mut self, from: usize, to: usize) {
+        let (from, to) = (self.patch_of[from], self.patch_of[to]);
+        let distance = self.patches[from as usize]
+            .feet
+            .distance(self.patches[to as usize].feet);
+        let links = &mut self.patches[from as usize].links;
+        if from != to && !links.iter().any(|(patch, _)| *patch == to) {
+            links.push((to, (distance * 100.0) as u32));
+        }
+    }
+
+    /// Finds where a player gets by a jump straight along the grid, or a step off a
+    /// ledge, from places with no way on.
+    fn add_leaps(&mut self, solids: &[Solid], config: &Config) {
+        let apex = config.jump_velocity * config.jump_velocity / (2.0 * config.gravity);
+        let climb = LEAP_SHARE * apex;
+        let across = 2.0 * config.jump_velocity / config.gravity * config.move_speed;
+        let length = (LEAP_LENGTH_SHARE * across).min(LONGEST_LEAP);
+        let mut leaps = Vec::new();
+        for (index, place) in self.places.iter().enumerate() {
+            let cell = place.cell as usize;
+            let (column, row) = (cell / self.depth, cell % self.depth);
+            for (direction, (columns, rows)) in NEIGHBOURS[..4].iter().enumerate() {
+                if place.links[direction] != NOWHERE {
+                    continue;
+                }
+                let landing = (2..=(length / self.cell) as isize).find_map(|cells| {
+                    let column = column.checked_add_signed(cells * columns)?;
+                    let row = row.checked_add_signed(cells * rows)?;
+                    if column >= self.width || row >= self.depth {
+                        return None;
+                    }
+                    let heights = place.height - DEEPEST_LEAP..=place.height + climb;
+                    // The highest of them, as whoever falls lands on that one.
+                    self.places_of(column, row)
+                        .filter(|next| heights.contains(&self.places[*next].height))
+                        .max_by(|a, b| self.places[*a].height.total_cmp(&self.places[*b].height))
+                });
+                let Some(landing) = landing else { continue };
+                let [from, to] = [index, landing].map(|place| self.patch_of[place]);
+                let links = &self.patches[from as usize].links;
+                if from == to || links.iter().any(|(patch, _)| *patch == to) {
+                    continue;
+                }
+                let (start, end) = (self.feet(index), self.feet(landing));
+                let margin = config.player_radius + CLEARANCE;
+                let (min, max) = (start.min(end), start.max(end));
+                let is_in_the_way = |solid: &Solid| {
+                    solid.min.x < max.x + margin
+                        && solid.max.x > min.x - margin
+                        && solid.min.z < max.z + margin
+                        && solid.max.z > min.z - margin
+                        && solid.max.y > place.height + climb
+                        && solid.min.y < place.height + config.player_height + apex
+                };
+                // Nothing may catch it on the way down either.
+                let is_below = |solid: &Solid| {
+                    solid.is_near_x(end.x, margin)
+                        && solid.is_near_z(end.z, margin)
+                        && solid.max.y > end.y + config.step_height
+                        && solid.min.y < start.y
+                };
+                if !solids
+                    .iter()
+                    .any(|solid| is_in_the_way(solid) || is_below(solid))
+                {
+                    leaps.push((index as u32, landing as u32));
+                }
+            }
+        }
+        for (from, to) in &leaps {
+            self.link_patches(*from as usize, *to as usize);
+        }
+        self.leaps = leaps;
+    }
+
+    /// In no certain order. There are none if there is no place at all.
+    pub fn patches(&self) -> &[Patch] {
+        &self.patches
+    }
+
+    /// The index of the patch where someone with the feet at `point` stands.
+    pub fn patch_at(&self, point: Vector) -> Option<usize> {
+        self.snap(point).map(|place| self.patch_of[place] as usize)
+    }
+
+    /// Edge length of a patch, in metres.
+    pub fn patch_size(&self) -> f32 {
+        self.cell * PATCH as f32
+    }
+
+    /// Metres to walk, more or less, to the nearest of the patches `starts` from each
+    /// patch that is not farther than `limit` from it, by the links of the patches. Infinite
+    /// for the others.
+    pub fn patch_distances(&self, starts: impl Iterator<Item = usize>, limit: f32) -> Vec<f32> {
+        let limit = (limit * 100.0) as u32;
+        let mut costs = vec![UNREACHED; self.patches.len()];
+        let mut queue = BinaryHeap::new();
+        for start in starts {
+            costs[start] = 0;
+            queue.push(Reverse((0, start)));
+        }
+        while let Some(Reverse((cost, patch))) = queue.pop() {
+            if cost > costs[patch] {
+                continue;
+            }
+            for (next, distance) in &self.patches[patch].links {
+                let (next, cost) = (*next as usize, cost.saturating_add(*distance));
+                if cost <= limit && cost < costs[next] {
+                    costs[next] = cost;
+                    queue.push(Reverse((cost, next)));
+                }
+            }
+        }
+        let metres = |cost: u32| match cost {
+            UNREACHED => f32::INFINITY,
+            cost => cost as f32 / 100.0,
+        };
+        costs.into_iter().map(metres).collect()
+    }
+
+    /// The shortest way from `from` to `to` through points that are `allowed`, for
+    /// someone who also leaps. A leap leads from one point to the next that is more
+    /// than a cell away. `None` if there is no way.
+    pub fn route(
+        &self,
+        from: Vector,
+        to: Vector,
+        allowed: impl Fn(Vector) -> bool,
+    ) -> Option<Vec<Vector>> {
+        let (start, goal) = (self.snap(from)?, self.snap(to)?);
+        let mut costs = vec![UNREACHED; self.places.len()];
+        let mut parents = vec![0; self.places.len()];
+        costs[start] = 0;
+        let mut queue = BinaryHeap::from([Reverse((0, start))]);
+        while let Some(Reverse((cost, place))) = queue.pop() {
+            if place == goal {
+                break;
+            }
+            if cost > costs[place] {
+                continue;
+            }
+            let walks = self.places[place].links.iter().enumerate();
+            let walks = walks
+                .map(|(direction, next)| (*next, if direction < 4 { STRAIGHT } else { DIAGONAL }));
+            let first = self.leaps.partition_point(|leap| (leap.0 as usize) < place);
+            let leaps = self.leaps[first..].iter();
+            let leaps = leaps
+                .take_while(|leap| leap.0 as usize == place)
+                .map(|leap| {
+                    let length = flat_distance(self.feet(place), self.feet(leap.1 as usize));
+                    (leap.1, LEAP + (length / self.cell) as u32 * STRAIGHT)
+                });
+            for (next, step) in walks.filter(|(next, _)| *next != NOWHERE).chain(leaps) {
+                let (next, cost) = (next as usize, cost + step);
+                if cost < costs[next] && allowed(self.feet(next)) {
+                    costs[next] = cost;
+                    parents[next] = place;
+                    queue.push(Reverse((cost, next)));
+                }
+            }
+        }
+        (costs[goal] != UNREACHED).then(|| {
+            let mut route: Vec<_> = iter::successors(Some(goal), |place| {
+                (*place != start).then(|| parents[*place])
+            })
+            .map(|place| self.feet(place))
+            .collect();
+            route.reverse();
+            route
+        })
+    }
+
+    /// From where to where the leaps lead.
+    #[cfg(test)]
+    pub fn leaps(&self) -> impl Iterator<Item = (Vector, Vector)> {
+        let ends = self.leaps.iter();
+        ends.map(|(from, to)| (self.feet(*from as usize), self.feet(*to as usize)))
+    }
+
+    /// The shortest ways to `to` on foot, from everywhere.
+    pub fn ways_to(&self, to: Vector) -> Ways<'_> {
+        Ways {
+            nav: self,
+            flood: self.flood(self.snap(to).as_slice(), UNREACHED - 1, None, |_| true),
+        }
     }
 
     /// Finds the places of every cell. Returns the slope of the surface of each.
@@ -425,13 +725,8 @@ impl Nav {
 
     /// How many metres it is to walk to `to`, more or less, from any point.
     pub fn distances(&self, to: Vector) -> impl Fn(Vector) -> f32 {
-        let flood = self.flood(self.snap(to).as_slice(), UNREACHED - 1, None, |_| true);
-        move |from| {
-            let steps = self.snap(from).map_or(0, |place| flood.steps[place]);
-            // From where there is no way it does not get any closer either.
-            let steps = if steps == UNREACHED { 0 } else { steps };
-            steps as f32 * self.cell
-        }
+        let ways = self.ways_to(to);
+        move |from| ways.distance(from)
     }
 
     /// Every point within about `distance` metres of walking, on all floors.

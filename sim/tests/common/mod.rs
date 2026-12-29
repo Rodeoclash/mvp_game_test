@@ -428,7 +428,7 @@ pub struct Scenario {
     pub slices: Vec<Vec<Plan>>,
 }
 
-pub fn scenarios() -> [Scenario; 9] {
+pub fn scenarios() -> [Scenario; 10] {
     [
         Scenario {
             name: "solo_walk_turn_jump",
@@ -484,6 +484,12 @@ pub fn scenarios() -> [Scenario; 9] {
             map: CAMPUS,
             seed: 5,
             slices: adaptive(5),
+        },
+        Scenario {
+            name: "human",
+            map: OFFICE,
+            seed: 9,
+            slices: human(9),
         },
     ]
 }
@@ -673,7 +679,13 @@ fn adaptive(seed: u64) -> Vec<Vec<Plan>> {
     played_by(&styles, &sim_on(CAMPUS), seed, 16)
 }
 
-/// One bot of each style but the adaptive one.
+/// Two bots that play like people, an adaptive one and a camper.
+fn human(seed: u64) -> Vec<Vec<Plan>> {
+    let styles = [Style::Human, Style::Camper, Style::Human, Style::Adaptive];
+    played_by(&styles, &sim_on(OFFICE), seed, 16)
+}
+
+/// One bot of each plain style.
 fn bots(seed: u64) -> Vec<Vec<Plan>> {
     played_by(&Style::ALL[..5], &sim_on(OFFICE), seed, 16)
 }

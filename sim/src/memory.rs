@@ -12,8 +12,8 @@
 //! - `age: u8`, how many slices ago that was, or 255 if it does not know anything. The
 //!   record of its own seat is about itself and always 0 slices old.
 //!
-//! Then comes what only an adaptive bot remembers, see [`crate::adaptive`]. It is
-//! empty for the others. At the end is a `u64` checksum of everything before it. A
+//! Then comes what only an adaptive or a human bot remembers, see [`crate::adaptive`] and
+//! [`crate::human`]. It is empty for the others. At the end is a `u64` checksum of everything before it. A
 //! memory that is damaged or belongs to something else counts as empty.
 
 use rapier3d::prelude::Vector;
@@ -22,7 +22,7 @@ use crate::map::Spawn;
 use crate::rng::Rng;
 use crate::state::{Player, State, put_vector, state_hash};
 
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 const HEADER_LEN: usize = 33;
 const SIGHTING_LEN: usize = 21;
 const CHECKSUM_LEN: usize = 8;
@@ -65,16 +65,10 @@ impl Sighting {
     /// The player as it was then, standing still.
     pub fn player(&self, frags: i32) -> Player {
         Player {
-            pos: self.pos,
-            vel_y: 0.0,
             yaw: self.yaw,
-            pitch: 0,
-            grounded: true,
             health: self.health,
             frags,
-            cooldown: 0,
-            banked: 0,
-            focus: None,
+            ..Player::standing_at(self.pos)
         }
     }
 
@@ -134,6 +128,18 @@ impl Memory {
     pub fn in_view(&self, index: usize) -> Option<Player> {
         let sighting = &self.sightings[index];
         (sighting.age == 0).then(|| sighting.player(0))
+    }
+
+    /// Where the player at `index` was seen last, and how many slices ago.
+    pub fn last_seen_at(&self, index: usize) -> Option<([f32; 3], u8)> {
+        let (sighting, age) = self.sighting(index)?;
+        Some((sighting.pos, age))
+    }
+
+    /// The player at `index` as it was seen last, and how many slices ago.
+    pub fn sighting(&self, index: usize) -> Option<(Sighting, u8)> {
+        let sighting = self.sightings[index];
+        (sighting.age != UNKNOWN).then_some((sighting, sighting.age))
     }
 
     /// Whether the player at `index` was in view now or a slice ago.

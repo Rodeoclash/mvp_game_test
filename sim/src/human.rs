@@ -1,0 +1,1799 @@
+//! The bot that plays like a person. Four things set it apart from the adaptive one,
+//! whose tactics and forecast it uses, see [`crate::adaptive`]:
+//!
+//! 1. For every enemy out of view it has a [`Belief`] of where that one may be. It
+//!    watches where somebody is likely to show first, not only whom it sees.
+//! 2. It has a goal for several slices: to hunt, to flank, to hold a place, to recover
+//!    out of sight, or to deny a place with a grenade. It picks one by playing each
+//!    through for a few slices against enemies where they may be, and drops it when it
+//!    is reached, takes too long, or no longer fits what it believes. The tactics of a
+//!    single slice carry it out.
+//! 3. It learns the habits of each enemy: beside what the adaptive bot learns, the ways
+//!    that they take, how long they hold a place, whether they come back to a corner, and
+//!    whether they throw grenades at somebody who stands.
+//! 4. It has the limits of a [`Skill`]: it is slow when something new shows up, puts its
+//!    zone a little off, forgets, and weighs only so much.
+//!
+//! Like every bot it knows nothing but its view as a slice begins and its memory.
+//!
+//! What it remembers beside what every bot does stands behind that, little-endian:
+//! `u8 kind` of its goal, or 255, `u8 target`, the index of the enemy that it is about,
+//! `u8 age` in slices, `u8 hope`, how sure it was of the enemy as it picked the goal, up
+//! to 255, `place: 3 x f32`, `shun: 3 x f32`, what the way there stays away from, `u8
+//! since_death` in slices, `u8 repeats`, how often in a row it has picked the same tactic,
+//! `went: 2 x 3 x f32`, where its last plan leads after half of the slice and at the end,
+//! then per player:
+//!
+//! - `frags: i32`,
+//! - `streak: u8`, for how many slices it has seen that player hold a place, `holds: u8`,
+//!   how long that one usually does, in sixteenths of a slice, `returns: u8`, how much it
+//!   tends to come back to where it was seen last, `throws: u8`, how much it tends to throw
+//!   at somebody who stands, both up to 255,
+//! - per patch of the grid `trail: u8`, how much that player has been seen there,
+//! - per patch `share: u16`, the belief.
+//!
+//! The record of its own seat means nothing. Then follow the lessons of an adaptive bot.
+
+use std::collections::BTreeMap;
+
+use rapier3d::prelude::Vector;
+
+use crate::Sim;
+use crate::adaptive::{
+    Case, EXPERIENCE, Forecast, Lessons, Move, Rival, Tactic, bystanders, caution, chances,
+    impatience, is_reborn, options,
+};
+use crate::belief::{Belief, SHARE_LEN};
+use crate::bot::{Bot, Coming, Style, Target, flat, is_body_in_view, prefixed, side_of};
+use crate::grenade::Blast;
+use crate::memory::Memory;
+use crate::nav::Ways;
+use crate::plan::{Frame, Plan, Zone};
+use crate::resolve;
+use crate::rng::Rng;
+use crate::skill::Skill;
+use crate::state::{Player, State, put_vector, state_hash};
+use crate::zone::{Cone, eye};
+
+const HEADER_LEN: usize = 54;
+const HABITS_LEN: usize = 8;
+const NO_GOAL: u8 = u8::MAX;
+
+/// Closer to a place than this, in metres, it has got there.
+const REACHED: f32 = 3.0;
+/// Slices after which it gives up on a way.
+const PATIENCE: u8 = 12;
+/// Slices for which it holds a place, before chance and what it knows of the enemy.
+const HOLD_FOR: u8 = 2;
+/// A goal is off once less than this share of what it hoped for is left.
+const DOUBTFUL: f32 = 0.4;
+/// Metres around a place in which somebody counts as there.
+const AROUND: f32 = 5.0;
+/// How far a flank stays from where the enemy would see it first, and how many times
+/// as long as the shortest way it is at most.
+const DETOUR_RADIUS: f32 = 5.0;
+const LONGEST_DETOUR: usize = 3;
+/// How sure it has to be that somebody is close to a place to throw there.
+const WORTH_A_GRENADE: f32 = 0.35;
+/// How sure to fight an enemy out of view as if it were there.
+const SURE: f32 = 0.5;
+
+/// Share of the slice for which everybody stays where they are, and what is added for
+/// those who tend to stand, to hold a place for long, and to be found where they were
+/// before.
+const STAYS: f32 = 0.15;
+const STILL_STAYS: f32 = 0.3;
+const HOLDS_STAYS: f32 = 0.15;
+const RETURNS_STAYS: f32 = 0.35;
+/// How much a trail and somebody's tendency to rush draw them along.
+const TRAIL_PULL: f32 = 3.0;
+const RUSH_PULL: f32 = 2.0;
+/// What a sighting adds to a trail, and the share that it loses in a slice.
+const TRAIL: u8 = 64;
+const TRAIL_FADES: u8 = 32;
+/// How much it trusts what it concludes from a bullet, a grenade, and being hurt.
+const TRUST_BULLET: f32 = 0.97;
+const TRUST_GRENADE: f32 = 0.5;
+const TRUST_HURT: f32 = 0.8;
+
+/// How likely it has to have been that somebody was where it is hurt from for that to be
+/// no surprise, and what that adds to the trail there.
+const EXPECTED: f32 = 0.3;
+const HURT_TRAIL: f32 = 48.0;
+
+/// How many of the likeliest places it thinks about, all enemies together.
+const SPOTS: usize = 20;
+/// How much less it minds where somebody would show than where somebody may be in sight.
+const SHOWS: f32 = 0.7;
+/// Somebody this many metres away matters half as much as next to it.
+const NEARNESS: f32 = 20.0;
+/// The zones it thinks of, in metres, before the limits of the config.
+const RADII: [f32; 4] = [0.5, 1.0, 1.75, 3.0];
+/// How much worse the largest zone is than the smallest.
+const LARGE: f32 = 0.5;
+/// What a whole slice of turning costs of all that there is to watch.
+const TURNING: f32 = 0.8;
+/// The zone that it leaves time for when it walks.
+const WALKING_RADIUS: f32 = 1.0;
+/// Nobody watches a place closer than this.
+const NEAREST_WATCHED: f32 = 1.5;
+
+/// What a tactic that serves the goal is worth on top of what it brings, in percent of a
+/// life, and what every repetition of a tactic costs.
+const PURPOSE: f32 = 6.0;
+const REPETITION: f32 = 4.0;
+/// What the next slice counts, compared with this one, when it plays a goal through.
+const LATER: f32 = 0.8;
+/// Enemies farther away than this do not matter for the slice, nor do those out of view
+/// but for the nearest few.
+const FAR: f32 = 45.0;
+const IMAGINED: usize = 2;
+/// Slices for which a death makes it reckless.
+const TILTED_FOR: u8 = 3;
+/// How many places it looks at for one to hold.
+const PLACES: usize = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Kind {
+    /// Goes to where the enemy most likely is.
+    Hunt = 0,
+    /// The same by another way than the shortest.
+    Flank = 1,
+    /// Watches from a good place how the enemy would come.
+    Hold = 2,
+    /// Gets out of sight, banks time, and waits there.
+    Recover = 3,
+    /// Throws a grenade at where the enemy most likely is, and waits.
+    Deny = 4,
+}
+
+const KINDS: [Kind; 5] = [
+    Kind::Hunt,
+    Kind::Flank,
+    Kind::Hold,
+    Kind::Recover,
+    Kind::Deny,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Goal {
+    kind: Kind,
+    /// Whom it is about.
+    target: usize,
+    age: u8,
+    /// Share of the belief that was around the enemy's place as it was picked.
+    hope: u8,
+    /// Where it leads.
+    place: [f32; 3],
+    /// Where the enemy would be. For a flank, where the shortest way comes into its view.
+    shun: [f32; 3],
+}
+
+/// What it knows of another player, beside the lessons.
+#[derive(Clone, Debug, PartialEq)]
+struct Opponent {
+    frags: i32,
+    streak: u8,
+    holds: u8,
+    returns: u8,
+    throws: u8,
+    trail: Vec<u8>,
+    belief: Belief,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Mind {
+    goal: Option<Goal>,
+    since_death: u8,
+    repeats: u8,
+    /// Where its last plan leads after half of the slice and at the end.
+    went: [[f32; 3]; 2],
+    /// By player index.
+    opponents: Vec<Opponent>,
+}
+
+fn share(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}
+
+/// A tendency after another chance to show it, which counts a quarter.
+fn tend(habit: &mut u8, is_so: bool) {
+    let goal = if is_so { u16::from(u8::MAX) } else { 0 };
+    *habit = ((3 * u16::from(*habit) + goal) / 4) as u8;
+}
+
+/// Somebody of whom only the place matters.
+fn someone_at(feet: Vector, player: &Player) -> Player {
+    Player {
+        pos: feet.into(),
+        ..*player
+    }
+}
+
+impl Mind {
+    /// Before it has seen anything: everyone is at some spawn point.
+    fn new(sim: &Sim, seen: &State) -> Mind {
+        let count = sim.nav.patches().len();
+        let mut spawns = vec![0.0; count];
+        for spawn in &sim.spawns {
+            if let Some(patch) = sim.nav.patch_at(spawn.pos.into()) {
+                spawns[patch] = 1.0;
+            }
+        }
+        let belief = Belief::over(spawns);
+        let opponent = |player: &Player| Opponent {
+            frags: player.frags,
+            streak: 0,
+            holds: 0,
+            returns: 0,
+            throws: 0,
+            trail: vec![0; count],
+            belief: belief.clone(),
+        };
+        Mind {
+            goal: None,
+            since_death: u8::MAX,
+            repeats: 0,
+            went: [[0.0; 3]; 2],
+            opponents: seen.players.iter().map(opponent).collect(),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let (header, places) = self
+            .goal
+            .map_or(([NO_GOAL, 0, 0, 0], [[0.0; 3]; 2]), |goal| {
+                let header = [goal.kind as u8, goal.target as u8, goal.age, goal.hope];
+                (header, [goal.place, goal.shun])
+            });
+        bytes.extend(header);
+        for place in places {
+            put_vector(&mut bytes, place);
+        }
+        bytes.extend([self.since_death, self.repeats]);
+        for place in self.went {
+            put_vector(&mut bytes, place);
+        }
+        for opponent in &self.opponents {
+            bytes.extend(opponent.frags.to_le_bytes());
+            bytes.extend([
+                opponent.streak,
+                opponent.holds,
+                opponent.returns,
+                opponent.throws,
+            ]);
+            bytes.extend(&opponent.trail);
+            opponent.belief.encode(&mut bytes);
+        }
+        bytes
+    }
+
+    /// The mind at the start of `bytes`, and what comes after it.
+    fn decode(bytes: &[u8], player_count: usize, patch_count: usize) -> Option<(Mind, &[u8])> {
+        let (header, bytes) = bytes.split_first_chunk::<HEADER_LEN>()?;
+        let ([kind, target, age, hope], header) = header.split_first_chunk()?;
+        let (places, header) = header.split_first_chunk::<24>()?;
+        let ([since_death, repeats], went) = header.split_first_chunk()?;
+        let place = |bytes: &[u8], index: usize| {
+            let (words, _) = bytes.as_chunks::<4>();
+            let place = [0, 1, 2].map(|axis| f32::from_le_bytes(words[3 * index + axis]));
+            place.iter().all(|value| value.is_finite()).then_some(place)
+        };
+        let goal = if *kind == NO_GOAL {
+            None
+        } else {
+            Some(Goal {
+                kind: *KINDS.get(usize::from(*kind))?,
+                target: usize::from(*target),
+                age: *age,
+                hope: *hope,
+                place: place(places, 0)?,
+                shun: place(places, 1)?,
+            })
+        };
+        if usize::from(*target) >= player_count {
+            return None;
+        }
+        let record_len = HABITS_LEN + (1 + SHARE_LEN) * patch_count;
+        let (records, lessons) = bytes.split_at_checked(record_len * player_count)?;
+        let opponent = |record: &[u8]| {
+            let (frags, record) = record.split_first_chunk()?;
+            let ([streak, holds, returns, throws], record) = record.split_first_chunk()?;
+            let (trail, belief) = record.split_at_checked(patch_count)?;
+            Some(Opponent {
+                frags: i32::from_le_bytes(*frags),
+                streak: *streak,
+                holds: *holds,
+                returns: *returns,
+                throws: *throws,
+                trail: trail.to_vec(),
+                belief: Belief::decode(belief),
+            })
+        };
+        let mind = Mind {
+            goal,
+            since_death: *since_death,
+            repeats: *repeats,
+            went: [place(went, 0)?, place(went, 1)?],
+            opponents: records
+                .chunks_exact(record_len)
+                .map(opponent)
+                .collect::<Option<_>>()?,
+        };
+        Some((mind, lessons))
+    }
+
+    /// Takes in what the bot sees as a slice begins, and what may have happened since it
+    /// planned the one `before`. Returns whether anything of that is new to it.
+    fn observe(&mut self, bot: &Bot, before: &Memory, lessons: &Lessons, skill: &Skill) -> bool {
+        let Bot { sim, own, .. } = *bot;
+        let Sim { config, nav, .. } = sim;
+        let seen = &bot.state.players;
+        let was = before.own();
+        let has_died = is_reborn(&was, &own, config, &sim.spawns);
+        let is_hurt = has_died || own.health < was.health;
+        self.since_death = if has_died {
+            0
+        } else {
+            self.since_death.saturating_add(1)
+        };
+        if let Some(goal) = &mut self.goal {
+            goal.age = goal.age.saturating_add(1);
+        }
+        let elapsed = bot.state.slice_index.wrapping_sub(before.slice_index);
+        let is_in_view = |index: usize| index != bot.index && seen[index].is_alive();
+        let sees_anyone = (0..seen.len()).any(is_in_view);
+
+        // What everyone has scored since, and so how likely each has died.
+        let scored: Vec<i32> = self
+            .opponents
+            .iter()
+            .zip(seen)
+            .map(|(opponent, player)| player.frags.saturating_sub(opponent.frags).max(0))
+            .collect();
+        let was_in_view = |index: usize| before.in_view(index).is_some();
+        let gone = |index: usize| was_in_view(index) && !is_in_view(index);
+        let gone_count = (0..seen.len())
+            .filter(|index| *index != bot.index && gone(*index))
+            .count();
+        let unseen_count = (0..seen.len())
+            .filter(|index| *index != bot.index && !is_in_view(*index))
+            .count();
+        let died = |index: usize| {
+            // Whom it saw is whom it shot, as a rule.
+            let own_kills = scored[bot.index] as f32;
+            let by_own = match gone_count {
+                0 => own_kills / unseen_count.max(1) as f32,
+                count if gone(index) => own_kills / count as f32,
+                _ => 0.0,
+            };
+            let others = scored.iter().enumerate();
+            let others: i32 = others
+                .filter(|(other, _)| *other != bot.index && *other != index)
+                .map(|(_, scored)| scored)
+                .sum();
+            let others = (others - i32::from(has_died)).max(0) as f32;
+            let by_others = others / (seen.len() as f32 - 2.0).max(1.0);
+            (by_own + by_others).min(1.0)
+        };
+
+        let eye_height = Vector::Y * config.eye_height;
+        let patches = nav.patches();
+        let empty: Vec<bool> = patches
+            .iter()
+            .map(|patch| is_body_in_view(sim, &own, &someone_at(patch.feet, &own)))
+            .collect();
+        let own_patch = nav.patch_at(own.pos.into());
+        let to_own = nav.patch_distances(own_patch.into_iter(), f32::INFINITY);
+        let most_ticks = usize::from(config.ticks_per_slice);
+        let reach = most_ticks as f32 * config.stride(true) * elapsed as f32;
+        let reborn = self.reborn(sim, bot);
+        // Who can have hurt it: who sees where it is, or where it was.
+        let hurt_from: Option<Vec<f32>> = (is_hurt && !sees_anyone).then(|| {
+            // Most fights are late in a slice, when somebody has got somewhere.
+            let weigh = |feet: Vector| {
+                let other = someone_at(feet, &own);
+                let sees = |place: [f32; 3], weight: f32| {
+                    if bot.is_seen_at(place.into(), &other) {
+                        weight
+                    } else {
+                        0.0
+                    }
+                };
+                let [middle, end] = self.went;
+                sees(was.pos, 0.2) + sees(middle, 0.4) + sees(end, 0.4)
+            };
+            patches.iter().map(|patch| weigh(patch.feet)).collect()
+        });
+        let is_standing = flat(Vector::from(own.pos) - Vector::from(was.pos)).length()
+            < config.stride(false) * 10.0;
+
+        let mut has_news = is_hurt && !sees_anyone;
+        for (index, opponent) in self.opponents.iter_mut().enumerate() {
+            let player = &seen[index];
+            opponent.frags = player.frags;
+            if index == bot.index {
+                continue;
+            }
+            for trail in &mut opponent.trail {
+                *trail -= trail.div_ceil(TRAIL_FADES);
+            }
+            let is_owner = |owner: u8| usize::from(owner) == index;
+            let grenades = bot.state.grenades.iter();
+            // One that was thrown in the slice before.
+            let thrown = grenades.copied().find(|grenade| {
+                is_owner(grenade.owner) && grenade.wait == config.grenade_cooldown_slices
+            });
+            has_news |= thrown.is_some_and(|grenade| grenade.is_live());
+            if is_standing && (thrown.is_some() || is_in_view(index)) {
+                tend(&mut opponent.throws, thrown.is_some());
+            }
+
+            if is_in_view(index) {
+                has_news |= !was_in_view(index);
+                if let Some(patch) = nav.patch_at(player.pos.into()) {
+                    opponent.sight(sim, patch, before.last_seen_at(index), player);
+                }
+                continue;
+            }
+            opponent.end_streak();
+            let has_died = died(index);
+            let habits = lessons.habits(index);
+            let stay = STAYS
+                + STILL_STAYS * share(habits.still)
+                + HOLDS_STAYS * share(opponent.holds)
+                + RETURNS_STAYS * share(opponent.returns);
+            let rushes = share(habits.rushes);
+            let Opponent { trail, belief, .. } = opponent;
+            belief.spread(nav, reach, stay, |from, to| {
+                let comes = if to_own[to] < to_own[from] {
+                    1.0 + RUSH_PULL * rushes
+                } else {
+                    1.0
+                };
+                comes * (1.0 + TRAIL_PULL * share(trail[to]))
+            });
+            belief.mix(&reborn, has_died);
+            belief.clear(&empty);
+
+            let bullets = bot.state.bullets.iter();
+            for bullet in bullets.filter(|bullet| is_owner(bullet.owner)) {
+                let (pos, back) = (Vector::from(bullet.pos), -Vector::from(bullet.vel));
+                let back = back.normalize_or(Vector::Y);
+                let wall = sim
+                    .level
+                    .cast_ray(pos, back, FAR * 4.0)
+                    .unwrap_or(FAR * 4.0);
+                let is_on_line = |feet: Vector| {
+                    let eye = feet + eye_height;
+                    let along = (eye - pos).dot(back).clamp(0.0, wall);
+                    let aside = pos + back * along - eye;
+                    // Not on the other side of a wall beside it.
+                    aside.length() < nav.patch_size()
+                        && sim.level.cast_ray(eye, aside, 1.0).is_none()
+                };
+                let weigh = |feet: Vector| if is_on_line(feet) { 1.0 } else { 0.0 };
+                let evidence: Vec<f32> = patches.iter().map(|patch| weigh(patch.feet)).collect();
+                belief.heed(&evidence, TRUST_BULLET);
+                belief.clear(&empty);
+            }
+            if let Some(grenade) = thrown {
+                let ticks = i32::from(config.grenade_fuse_ticks) - grenade.fuse;
+                let pos = Vector::from(grenade.pos);
+                let flown = config.grenade_speed * config.dt * ticks.max(1) as f32;
+                let weigh = |feet: Vector| {
+                    let eye = feet + eye_height;
+                    let above = pos + eye_height;
+                    let is_near = eye.distance(pos) < flown;
+                    let is_open = || sim.level.cast_ray(eye, above - eye, 1.0).is_none();
+                    if is_near && is_open() { 1.0 } else { 0.0 }
+                };
+                let evidence: Vec<f32> = patches.iter().map(|patch| weigh(patch.feet)).collect();
+                belief.heed(&evidence, TRUST_GRENADE);
+                belief.clear(&empty);
+            }
+            if let Some(evidence) = &hurt_from {
+                // If that is where it thought, the enemy is one who stays.
+                let expected: f32 = belief.weigh(evidence);
+                if unseen_count == 1 {
+                    tend(&mut opponent.returns, expected > EXPECTED);
+                    for (trail, weight) in opponent.trail.iter_mut().zip(evidence) {
+                        *trail = trail.saturating_add((HURT_TRAIL * weight) as u8);
+                    }
+                }
+                belief.heed(evidence, TRUST_HURT / unseen_count.max(1) as f32);
+                belief.clear(&empty);
+            }
+            // Forgets a little.
+            let anywhere = |is_empty: &bool| if *is_empty { 0.0 } else { 1.0 };
+            let anywhere = Belief::over(empty.iter().map(anywhere).collect());
+            belief.mix(&anywhere, skill.blur);
+        }
+        if hurt_from.is_some() {
+            self.goal = None;
+        }
+        has_news
+    }
+
+    /// Where somebody would be who has just died: at the spawn point that is farthest from
+    /// everybody else, of whom it knows where some are.
+    fn reborn(&self, sim: &Sim, bot: &Bot) -> Belief {
+        let mut weights = vec![0.0; sim.nav.patches().len()];
+        let living = || bot.state.players.iter().filter(|player| player.is_alive());
+        let nearest = |pos: [f32; 3]| {
+            living()
+                .map(|player| Vector::from(player.pos).distance(pos.into()))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let farthest = sim
+            .spawns
+            .iter()
+            .map(|spawn| nearest(spawn.pos))
+            .fold(0.0, f32::max);
+        for spawn in &sim.spawns {
+            if let Some(patch) = sim.nav.patch_at(spawn.pos.into()) {
+                let share = nearest(spawn.pos) / farthest.max(1.0);
+                weights[patch] += share * share * share * share;
+            }
+        }
+        Belief::over(weights)
+    }
+}
+
+impl Opponent {
+    /// Sees that it is at `patch`, and that it was at `last` some slices ago.
+    fn sight(&mut self, sim: &Sim, patch: usize, last: Option<([f32; 3], u8)>, now: &Player) {
+        let nav = &sim.nav;
+        self.belief = Belief::at(patch, self.trail.len());
+        let mut patches = vec![patch];
+        if let Some((pos, age)) = last {
+            let moved = Vector::from(pos).distance(now.pos.into());
+            if age == 0 {
+                if moved < sim.config.player_radius {
+                    self.streak = self.streak.saturating_add(1);
+                } else {
+                    self.end_streak();
+                }
+                let path = nav.path(pos.into(), now.pos.into());
+                let on_the_way = path.into_iter().filter_map(|feet| nav.patch_at(feet));
+                patches.extend(on_the_way);
+                patches.sort_unstable();
+                patches.dedup();
+            } else {
+                self.end_streak();
+                tend(&mut self.returns, moved < REACHED);
+            }
+        }
+        for patch in patches {
+            self.trail[patch] = self.trail[patch].saturating_add(TRAIL);
+        }
+    }
+
+    fn end_streak(&mut self) {
+        if self.streak > 0 {
+            let slices = u16::from(self.streak.min(15)) * 16;
+            self.holds = ((u16::from(self.holds) + slices) / 2) as u8;
+            self.streak = 0;
+        }
+    }
+}
+
+/// Plans a slice for the player at `index` of `seen`, which is its view.
+pub fn plan(
+    sim: &Sim,
+    seen: &State,
+    index: usize,
+    skill: &Skill,
+    memory: &[u8],
+) -> (Plan, Vec<u8>) {
+    let count = seen.players.len();
+    let bot = Bot::new(sim, seen, index, side_of(seen, index));
+    let decoded = Memory::decode(memory, index, count).and_then(|(memory, more)| {
+        let (mind, lessons) = Mind::decode(more, count, sim.nav.patches().len())?;
+        Some((memory, mind, Lessons::decode(lessons, count)))
+    });
+    let is_first = decoded.is_none();
+    let (mut memory, mut mind, mut lessons) = decoded.unwrap_or_else(|| {
+        let lessons = Lessons::decode(&[], count);
+        (Memory::new(seen, index), Mind::new(sim, seen), lessons)
+    });
+
+    lessons.learn(&memory, seen, &sim.config, &sim.spawns);
+    let is_new = is_first || memory.slice_index != seen.slice_index;
+    // The same state again tells it nothing.
+    let is_surprised = is_new && mind.observe(&bot, &memory, &lessons, skill);
+    memory.update(seen, &sim.spawns, true);
+    let plan = if bot.own.is_alive() {
+        Thinker::new(&bot, &memory, &mut mind, &mut lessons, skill).act(is_surprised)
+    } else {
+        Plan::default()
+    };
+    let more = [mind.encode(), lessons.encode()].concat();
+    (plan, memory.encode(&more))
+}
+
+/// Somewhere an enemy out of view may be.
+struct Spot {
+    feet: Vector,
+    /// How likely it is there, and how much that matters.
+    weight: f32,
+    player: usize,
+}
+
+/// A goal with what it takes to follow it.
+struct Way {
+    goal: Goal,
+    route: Vec<Vector>,
+    /// The frames of the throw and its blast, for [`Kind::Deny`].
+    throw: Option<(Vec<Frame>, Blast)>,
+}
+
+/// The bot in front of its slice, with all that it knows.
+struct Thinker<'a> {
+    bot: &'a Bot<'a>,
+    memory: &'a Memory,
+    mind: &'a mut Mind,
+    lessons: &'a mut Lessons,
+    skill: &'a Skill,
+    spots: Vec<Spot>,
+    /// The ways to where it is.
+    ways: Ways<'a>,
+}
+
+impl<'a> Thinker<'a> {
+    fn new(
+        bot: &'a Bot<'a>,
+        memory: &'a Memory,
+        mind: &'a mut Mind,
+        lessons: &'a mut Lessons,
+        skill: &'a Skill,
+    ) -> Thinker<'a> {
+        let nav = &bot.sim.nav;
+        let ways = nav.ways_to(bot.own.pos.into());
+        let unseen = || {
+            let players = bot.state.players.iter().enumerate();
+            let unseen =
+                players.filter(|(index, player)| *index != bot.index && !player.is_alive());
+            unseen.map(|(index, _)| index)
+        };
+        let most = SPOTS / unseen().count().max(1);
+        let mut spots = Vec::new();
+        for player in unseen() {
+            for (patch, share) in mind.opponents[player].belief.spots(most.max(4)) {
+                let feet = nav.patches()[patch].feet;
+                let weight = share / (1.0 + ways.distance(feet) / NEARNESS);
+                spots.push(Spot {
+                    feet,
+                    weight,
+                    player,
+                });
+            }
+        }
+        Thinker {
+            bot,
+            memory,
+            mind,
+            lessons,
+            skill,
+            spots,
+            ways,
+        }
+    }
+
+    /// Chance, which is the same whenever it sees the same.
+    fn dice(&self, salt: u8) -> Rng {
+        let own = &self.bot.own;
+        let mut bytes = self.bot.state.slice_index.to_le_bytes().to_vec();
+        bytes.extend([self.bot.index as u8, salt]);
+        bytes.extend(own.frags.to_le_bytes());
+        put_vector(&mut bytes, own.pos);
+        Rng(state_hash(&bytes))
+    }
+
+    fn act(&mut self, is_surprised: bool) -> Plan {
+        let bot = self.bot;
+        let mut blasts = bot.blasts();
+        let mut first = Vec::new();
+        if is_surprised {
+            let ticks = self.skill.hesitation * bot.ticks as f32;
+            first.resize((ticks as usize).min(bot.ticks), Frame::default());
+        }
+        let rest = bot.after(&first);
+        let waited = first.len();
+        let coming: Vec<Coming> = blasts
+            .iter()
+            .filter_map(|(tick, blast)| Some((tick.checked_sub(waited)?, *blast)))
+            .collect();
+        let mut throw = None;
+        if let Some(escape) = rest.flee(&coming) {
+            first.extend(escape);
+        } else {
+            let unaware = rest.target().filter(|target| {
+                target.is_hidden || !is_body_in_view(bot.sim, &target.player, &bot.own)
+            });
+            // Also at where it is fairly sure that somebody is.
+            let supposed = || {
+                let (player, place) = self.likeliest()?;
+                let is_likely = self.is_worth_a_grenade(player, place);
+                (is_likely && rest.target().is_none()).then(|| self.target_at(&rest, player, place))
+            };
+            throw = unaware
+                .or_else(supposed)
+                .and_then(|target| rest.throw(&target.player));
+            if rest.target().is_none()
+                && let Some(goal) = self.mind.goal
+                && !self.is_worthwhile(&goal)
+            {
+                self.mind.goal = None;
+            }
+            if rest.target().is_none()
+                && self.mind.goal.is_none()
+                && let Some(way) = self.pick_goal(&rest)
+            {
+                self.mind.goal = Some(way.goal);
+                throw = way.throw.or(throw);
+            }
+        }
+        if let Some((frames, blast)) = throw {
+            blasts.push((
+                first.len() + frames.len() + usize::from(bot.sim.config.grenade_fuse_ticks),
+                blast,
+            ));
+            first.extend(frames);
+        }
+        let rest = bot.after(&first);
+
+        let target = rest.target().or_else(|| self.prey(&rest));
+        let plan = match target {
+            Some(target) => self.choose(&rest, &first, &target),
+            // Nobody else plays.
+            None => rest.approach(&rest.way_to(self.memory.goal), Style::Human),
+        };
+        let plan = self.blunder(&rest, plan);
+        let plan = prefixed(&first, rest.avoid(&blasts, plan));
+        let (first, last) = plan.frames.split_at(plan.frames.len().min(bot.ticks / 2));
+        let middle = bot.after(first);
+        self.mind.went = [middle.own.pos, middle.after(last).own.pos];
+        plan
+    }
+
+    /// The enemy out of view that it is after, where that one most likely is.
+    fn prey(&self, rest: &Bot) -> Option<Target> {
+        let (player, place) = match self.mind.goal {
+            Some(goal) if matches!(goal.kind, Kind::Hunt | Kind::Flank) => {
+                (goal.target, goal.place.into())
+            }
+            _ => self.likeliest()?,
+        };
+        Some(self.target_at(rest, player, place))
+    }
+
+    /// The `player` as a target out of view at `place`.
+    fn target_at(&self, rest: &Bot, player: usize, place: Vector) -> Target {
+        let frags = self.bot.state.players[player].frags;
+        let known = self.memory.sighting(player).filter(|(_, age)| {
+            let has_died = place.distance(rest.own.pos.into()) > FAR;
+            *age <= self.skill.forgets_after && !has_died
+        });
+        let known = known.map(|(sighting, _)| sighting.player(frags));
+        let health = known.map_or(self.bot.sim.config.player_health, |player| player.health);
+        let to_bot = Vector::from(rest.own.pos) - place;
+        Target {
+            index: player,
+            player: Player {
+                yaw: known.map_or(crate::zone::facing(to_bot).0, |player| player.yaw),
+                health,
+                frags,
+                ..Player::standing_at(place.into())
+            },
+            is_hidden: true,
+            distance: to_bot.length(),
+        }
+    }
+
+    /// Where it most likely finds somebody soon, and whom.
+    fn likeliest(&self) -> Option<(usize, Vector)> {
+        let nav = &self.bot.sim.nav;
+        let value = |spot: &Spot| {
+            let belief = &self.mind.opponents[spot.player].belief;
+            belief.near(nav, spot.feet, AROUND) / (NEARNESS + self.ways.distance(spot.feet))
+        };
+        let spots = self.spots.iter().map(|spot| (value(spot), spot));
+        let (_, best) = spots.rev().max_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some((best.player, best.feet))
+    }
+
+    /// Whether the player is likely enough to be at `place` to throw there.
+    fn is_worth_a_grenade(&self, player: usize, place: Vector) -> bool {
+        let belief = &self.mind.opponents[player].belief;
+        belief.near(&self.bot.sim.nav, place, AROUND / 2.0) > WORTH_A_GRENADE
+    }
+
+    /// Whether it goes on with a goal.
+    fn is_worthwhile(&self, goal: &Goal) -> bool {
+        let own = Vector::from(self.bot.own.pos);
+        let is_there = own.distance(goal.place.into()) < REACHED;
+        let opponent = &self.mind.opponents[goal.target];
+        let enemy = match goal.kind {
+            Kind::Hunt | Kind::Flank => goal.place,
+            _ => goal.shun,
+        };
+        let left = opponent
+            .belief
+            .near(&self.bot.sim.nav, enemy.into(), AROUND);
+        let is_likely = left >= DOUBTFUL * share(goal.hope);
+        match goal.kind {
+            Kind::Hunt | Kind::Flank => is_likely && !is_there && goal.age < PATIENCE,
+            Kind::Hold | Kind::Recover => {
+                // Not for long in front of somebody who throws, but longer for one who
+                // comes back.
+                let luck = (self.dice(1).unit() * 3.0) as u8;
+                let throws = u8::from(opponent.throws > 60);
+                let returns = u8::from(opponent.returns > 120);
+                let patience = HOLD_FOR + luck + returns - throws;
+                // The way there does not count.
+                let patience = if is_there { patience } else { PATIENCE };
+                is_likely && goal.age < patience
+            }
+            Kind::Deny => goal.age == 0,
+        }
+    }
+
+    /// The goal that comes out best, played through for some slices.
+    fn pick_goal(&self, rest: &Bot) -> Option<Way> {
+        let mut ways = self.goals(rest)?;
+        // Always the hunt, and what comes to its mind of the rest.
+        let mut dice = self.dice(2);
+        while ways.len() > self.skill.goals.max(1) {
+            let index = 1 + (dice.unit() * (ways.len() - 1) as f32) as usize;
+            ways.remove(index);
+        }
+        if ways.len() == 1 {
+            return ways.pop();
+        }
+        let count = self.skill.cases.clamp(1, 2);
+        let starts: Vec<State> = (0..count)
+            .map(|number| self.imagine(rest, number, count, None))
+            .collect();
+        let caution = self.caution();
+        let worth = |way: &Way| {
+            let sum: f32 = starts
+                .iter()
+                .map(|start| self.play_through(rest, way, start, caution))
+                .sum();
+            sum / count as f32
+        };
+        let values: Vec<f32> = ways
+            .iter()
+            .map(|way| worth(way) + self.skill.whim * dice.unit())
+            .collect();
+        let best = (0..ways.len())
+            .rev()
+            .max_by(|a, b| values[*a].total_cmp(&values[*b]))?;
+        Some(ways.swap_remove(best))
+    }
+
+    /// The goals that it could have now, the hunt first. `None` without anyone to think
+    /// of.
+    fn goals(&self, rest: &Bot) -> Option<Vec<Way>> {
+        let nav = &rest.sim.nav;
+        let own = Vector::from(rest.own.pos);
+        let (target, enemy) = self.likeliest()?;
+        let belief = &self.mind.opponents[target].belief;
+        let hope = (belief.near(nav, enemy, AROUND) * 255.0) as u8;
+        let goal = |kind, place: Vector, shun: Vector| Goal {
+            kind,
+            target,
+            age: 0,
+            hope,
+            place: place.into(),
+            shun: shun.into(),
+        };
+        let way = |goal: Goal| Way {
+            route: self.route(&goal),
+            goal,
+            throw: None,
+        };
+        let hunt = way(goal(Kind::Hunt, enemy, enemy));
+        let target = self.target_at(rest, target, enemy);
+        let mut ways = Vec::new();
+
+        let seen = hunt
+            .route
+            .iter()
+            .find(|feet| rest.is_seen_at(**feet, &target.player));
+        if let Some(seen) = seen.copied()
+            && [own, enemy]
+                .iter()
+                .all(|end| end.distance(seen) > DETOUR_RADIUS)
+        {
+            let flank = way(goal(Kind::Flank, enemy, seen));
+            if flank.route.len() > hunt.route.len()
+                && flank.route.len() <= LONGEST_DETOUR * hunt.route.len()
+            {
+                ways.push(flank);
+            }
+        }
+        let [post, shelter] = self.posts(rest, &hunt.route);
+        ways.extend(post.map(|place| way(goal(Kind::Hold, place, enemy))));
+        if rest.own.health < rest.sim.config.player_health || self.mind.since_death < TILTED_FOR {
+            ways.extend(shelter.map(|place| way(goal(Kind::Recover, place, enemy))));
+        }
+        if self.is_worth_a_grenade(target.index, enemy)
+            && let Some(throw) = rest.throw(&target.player)
+        {
+            ways.push(Way {
+                throw: Some(throw),
+                ..way(goal(Kind::Deny, own, enemy))
+            });
+        }
+        ways.insert(0, hunt);
+        Some(ways)
+    }
+
+    /// The way to a goal, over ledges and what it can jump over where that is shorter.
+    fn route(&self, goal: &Goal) -> Vec<Vector> {
+        let nav = &self.bot.sim.nav;
+        let (own, place) = (self.bot.own.pos.into(), goal.place.into());
+        let shun = Vector::from(goal.shun);
+        let around = |feet: Vector| feet.distance(shun) > DETOUR_RADIUS;
+        let flank = (goal.kind == Kind::Flank)
+            .then(|| nav.route(own, place, around))
+            .flatten();
+        flank
+            .or_else(|| nav.route(own, place, |_| true))
+            .unwrap_or_else(|| nav.path(own, place))
+    }
+
+    /// The best place nearby to watch how somebody comes along `route` from its end, and
+    /// the best one out of sight of all that it thinks of.
+    fn posts(&self, rest: &Bot, route: &[Vector]) -> [Option<Vector>; 2] {
+        let own = Vector::from(rest.own.pos);
+        let near: Vec<Vector> = rest
+            .sim
+            .nav
+            .reachable(own, rest.range(rest.ticks))
+            .collect();
+        // What comes into view closer than that leaves no time.
+        let approach: Vec<Vector> = route.iter().rev().step_by(4).take(12).copied().collect();
+        let all: f32 = self.spots.iter().map(|spot| spot.weight).sum();
+        let (mut post, mut best_post) = (None, f32::NEG_INFINITY);
+        let (mut shelter, mut best_shelter) = (None, f32::NEG_INFINITY);
+        for feet in near.iter().step_by(near.len().div_ceil(PLACES).max(1)) {
+            let viewer = someone_at(*feet, &rest.own);
+            let exposed: f32 = self
+                .spots
+                .iter()
+                .filter(|spot| rest.is_seen_at(*feet, &someone_at(spot.feet, &rest.own)))
+                .map(|spot| spot.weight)
+                .sum();
+            let exposed = exposed / all.max(f32::MIN_POSITIVE);
+            let away = feet.distance(own) / rest.range(rest.ticks).max(1.0);
+            let watched = approach
+                .iter()
+                .filter(|point| point.distance(*feet) > AROUND)
+                .filter(|point| rest.is_seen_at(**point, &viewer))
+                .count();
+            let watched = watched as f32 / approach.len().max(1) as f32;
+            // A narrow view of the way is enough, and safer than one of all of it.
+            let value = watched.min(0.4) * 2.0 - exposed - 0.3 * away;
+            if watched > 0.0 && value > best_post {
+                (post, best_post) = (Some(*feet), value);
+            }
+            let value = -2.0 * exposed - 0.3 * away - 0.5 * watched;
+            if value > best_shelter {
+                (shelter, best_shelter) = (Some(*feet), value);
+            }
+        }
+        [post, shelter]
+    }
+
+    /// The state with those out of view who are close somewhere they may be, the `number`th
+    /// of `count` different ones. `target` is where it says.
+    fn imagine(&self, rest: &Bot, number: usize, count: usize, target: Option<&Target>) -> State {
+        let mut state = self.bot.state.clone();
+        let mut dice = self.dice(3);
+        let mut close = Vec::new();
+        for (index, player) in state.players.iter().enumerate() {
+            if index == self.bot.index || player.is_alive() {
+                continue;
+            }
+            // Spread evenly over what is possible.
+            let roll = (number as f32 + dice.unit()) / count as f32;
+            let belief = &self.mind.opponents[index].belief;
+            if let Some(patch) = belief.sample(roll.min(1.0)) {
+                let feet = self.bot.sim.nav.patches()[patch].feet;
+                let distance = feet.distance(self.bot.own.pos.into());
+                if distance < FAR {
+                    close.push((distance, index, feet));
+                }
+            }
+        }
+        close.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, index, feet) in close.into_iter().take(IMAGINED) {
+            state.players[index] = self.target_at(rest, index, feet).player;
+        }
+        if let Some(target) = target {
+            state.players[target.index] = target.player;
+        }
+        state
+    }
+
+    /// How much more it minds losing than it likes winning.
+    fn caution(&self) -> f32 {
+        let left = TILTED_FOR.saturating_sub(self.mind.since_death);
+        let tilt = self.skill.tilt * f32::from(left) / f32::from(TILTED_FOR);
+        caution(self.bot.state, self.bot.index) * (1.0 - tilt)
+    }
+
+    /// What following a goal for some slices from `start` on brings, in percent of a life.
+    /// It does not use what it cannot know: it fights whom it gets to see, and else goes
+    /// on.
+    fn play_through(&self, rest: &Bot, way: &Way, start: &State, caution: f32) -> f32 {
+        let sim = rest.sim;
+        let place = Vector::from(way.goal.place);
+        let mut state = start.clone();
+        let mut value = 0.0;
+        let mut weight = 1.0;
+        let mut route = way.route.clone();
+        for slice in 0..self.skill.depth.max(1) {
+            let begin = state.clone();
+            let own = Bot::new(sim, &begin, rest.index, rest.side);
+            let mut nearest: Option<Target> = None;
+            let mut plans = vec![Plan::default(); begin.players.len()];
+            for (index, player) in begin.players.iter().enumerate() {
+                if index == rest.index || !player.is_alive() {
+                    continue;
+                }
+                if is_body_in_view(sim, &own.own, player) {
+                    let target = own.target_at(index);
+                    if nearest
+                        .as_ref()
+                        .is_none_or(|last| target.distance < last.distance)
+                    {
+                        nearest = Some(target);
+                    }
+                }
+                let other = Bot::new(sim, &begin, index, 1);
+                let itself = other.target_at(rest.index);
+                let style = self.style_of(index);
+                plans[index] = if !itself.is_hidden {
+                    other.fight(&itself, style)
+                } else {
+                    let to = self.headed_for(index, own.own.pos);
+                    other.approach(&other.way_to(to), style)
+                };
+            }
+            let throw = way.throw.as_ref().filter(|_| slice == 0);
+            plans[rest.index] = if let Some((frames, _)) = throw {
+                let after = own.after(frames);
+                prefixed(frames, after.hold(&[way.goal.shun.into()], 1.5))
+            } else if let Some(target) = &nearest {
+                own.fight(target, Style::Peeker)
+            } else if Vector::from(own.own.pos).distance(place) > REACHED {
+                if slice > 0 {
+                    route = sim.nav.path(own.own.pos.into(), place);
+                }
+                own.approach(&route, Style::Peeker)
+            } else {
+                own.hold(&own.way_to(way.goal.shun), 1.5)
+            };
+            resolve::play(sim, &mut state, &plans, |_| {});
+            let forecast = Forecast {
+                bot: rest,
+                target: way.goal.target,
+                cases: Vec::new(),
+                distance: Box::new(|_| 0.0),
+                impatience: 0.0,
+                caution,
+            };
+            value += weight * forecast.outcome(&begin, &state);
+            weight *= LATER;
+            if !state.players[rest.index].is_alive() {
+                break;
+            }
+            for (player, plan) in state.players.iter_mut().zip(&plans) {
+                player.banked = plan.banks(&sim.config).unwrap_or(0);
+            }
+        }
+        // Quiet slices make it want to meet somebody.
+        let end = Vector::from(state.players[rest.index].pos);
+        let hunted = Vector::from(way.goal.shun);
+        let hunted = if way.goal.kind == Kind::Flank {
+            place
+        } else {
+            hunted
+        };
+        let closed = hunted.distance(rest.own.pos.into()) - hunted.distance(end);
+        value + impatience(self.lessons.quiet()) * closed
+    }
+
+    /// Where a player goes who does not see the bot, which is at `own`: there if that one
+    /// may know, or else to some spawn point, like anyone who looks around.
+    fn headed_for(&self, player: usize, own: [f32; 3]) -> [f32; 3] {
+        let spawns = &self.bot.sim.spawns;
+        if self.lessons.quiet() == 0 {
+            return own;
+        }
+        let roll = self.dice(7 + player as u8).unit();
+        spawns[(roll * spawns.len() as f32) as usize].pos
+    }
+
+    /// How a player tends to play, as one of the plain styles.
+    fn style_of(&self, player: usize) -> Style {
+        let likely = chances(self.lessons.habits(player));
+        let (likeliest, _) = likely
+            .into_iter()
+            .rev()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("there are four");
+        match likeliest {
+            Move::Stand | Move::Retreat => Style::Camper,
+            Move::Come => Style::Rusher,
+            Move::Dodge => Style::Peeker,
+        }
+    }
+
+    /// The best thing to do with the `rest` of the slice.
+    fn choose(&mut self, rest: &Bot, first: &[Frame], target: &Target) -> Plan {
+        let goal = self.mind.goal.filter(|_| target.is_hidden);
+        let route = goal.map_or_else(Vec::new, |goal| {
+            let here = Goal { ..goal };
+            self.route_from(rest, &here)
+        });
+        let mut all = self.options(rest, target, goal.as_ref(), &route);
+        let failed = self.lessons.failed(target.index);
+        if all.iter().any(|(tactic, _)| Some(*tactic) != failed) {
+            all.retain(|(tactic, _)| Some(*tactic) != failed);
+        }
+        let mut dice = self.dice(4);
+        while all.len() > self.skill.options.max(1) {
+            all.remove((dice.unit() * all.len() as f32) as usize);
+        }
+
+        let to = goal.map_or(target.player.pos, |goal| goal.place);
+        let distances = rest.sim.nav.distances(to.into());
+        let forecast = Forecast {
+            bot: self.bot,
+            target: target.index,
+            cases: self.cases(rest, target),
+            distance: Box::new(distances),
+            impatience: impatience(self.lessons.quiet()),
+            caution: self.caution(),
+        };
+        let last = self.lessons.last();
+        // What no case shows.
+        let mut prior = |(tactic, plan): &(Tactic, Plan)| {
+            let serves = goal.is_some_and(|goal| match goal.kind {
+                Kind::Hunt => matches!(tactic, Tactic::Push | Tactic::Peek),
+                Kind::Flank => *tactic == Tactic::Flank,
+                Kind::Hold | Kind::Deny => *tactic == Tactic::Hold,
+                Kind::Recover => matches!(tactic, Tactic::FallBack | Tactic::Gather),
+            });
+            let repeats = if last == Some(*tactic) {
+                f32::from(self.mind.repeats)
+            } else {
+                0.0
+            };
+            forecast.banks(plan)
+                + if serves { PURPOSE } else { 0.0 }
+                + EXPERIENCE * self.lessons.learned(*tactic, target, self.bot.index)
+                - REPETITION * repeats
+                + self.skill.whim * dice.unit()
+        };
+        for option in &mut all {
+            option.1 = prefixed(first, std::mem::take(&mut option.1));
+        }
+        let priors: Vec<f32> = all.iter().map(&mut prior).collect();
+        // What comes off badly in the first case is not worth a second thought.
+        let mut left: Vec<usize> = (0..all.len()).collect();
+        let mut sums = vec![0.0; all.len()];
+        let mut chance = 0.0;
+        for case in &forecast.cases {
+            chance += case.chance;
+            for index in &left {
+                sums[*index] += forecast.worth_in(case, &all[*index].1);
+            }
+            let value = |index: usize| sums[index] / chance + priors[index];
+            left.sort_by(|a, b| value(*b).total_cmp(&value(*a)));
+            left.truncate(left.len().div_ceil(2).max(2));
+        }
+        let best = left[0];
+        drop(forecast);
+        let (tactic, mut plan) = all.swap_remove(best);
+        plan.frames.drain(..first.len());
+        self.mind.repeats = if last == Some(tactic) {
+            self.mind.repeats.saturating_add(1).min(5)
+        } else {
+            0
+        };
+        self.lessons.pick(tactic, target);
+        plan
+    }
+
+    fn route_from(&self, rest: &Bot, goal: &Goal) -> Vec<Vector> {
+        let is_moved = Vector::from(rest.own.pos).distance(self.bot.own.pos.into()) > 1.0;
+        if is_moved {
+            rest.way_to(goal.place)
+        } else {
+            self.route(goal)
+        }
+    }
+
+    /// What it could do now.
+    fn options(
+        &self,
+        rest: &Bot,
+        target: &Target,
+        goal: Option<&Goal>,
+        route: &[Vector],
+    ) -> Vec<(Tactic, Plan)> {
+        let mut all = vec![(Tactic::Hold, self.march(rest, route, 0.0, false))];
+        if let Some(goal) = goal {
+            let tactic = match goal.kind {
+                Kind::Hunt => Tactic::Push,
+                Kind::Flank => Tactic::Flank,
+                Kind::Hold | Kind::Deny => Tactic::Climb,
+                Kind::Recover => Tactic::FallBack,
+            };
+            let is_there = Vector::from(rest.own.pos).distance(goal.place.into()) < 1.0;
+            if !is_there {
+                all.push((tactic, self.march(rest, route, 1.0, false)));
+                all.push((tactic, self.march(rest, route, 1.0, true)));
+                all.push((Tactic::Peek, self.march(rest, route, 0.5, false)));
+            }
+        }
+        // As if it knew, if it nearly does.
+        let is_sure = || {
+            let belief = &self.mind.opponents[target.index].belief;
+            let place = Vector::from(target.player.pos);
+            belief.near(&rest.sim.nav, place, AROUND) > SURE
+                && self.ways.distance(place) < 2.0 * rest.range(rest.ticks)
+        };
+        if !target.is_hidden || is_sure() {
+            all.extend(options(rest, target));
+        }
+        all
+    }
+
+    /// Follows the `route` for a `part` of the time that a zone leaves, and watches where
+    /// somebody would show then. With its eyes `fixed` it also looks at where somebody
+    /// would show now while it walks.
+    fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
+        let (_, free) = rest.watch(rest.own.pos.into(), WALKING_RADIUS);
+        let walk = (free as f32 * part) as usize;
+        let (mut frames, mut end) = if walk == 0 || route.is_empty() {
+            (Vec::new(), rest.own)
+        } else {
+            let look_at = fixed.then(|| self.aim(rest, &rest.own, route).0);
+            rest.travel(route, walk, look_at)
+        };
+        let (mut anchor, mut radius) = self.aim(rest, &end, route);
+        let mut turns = rest.turns(end, rest.towards(&end, anchor), free);
+        if frames.len() + turns.len() > free {
+            // It has to stop earlier to have time to look there.
+            frames.truncate(free - turns.len());
+            end = rest.after(&frames).own;
+            (anchor, radius) = self.aim(rest, &end, route);
+            turns = rest.turns(end, rest.towards(&end, anchor), free - frames.len());
+        }
+        frames.extend(turns);
+        Plan {
+            zone: Some(zone_in(rest, frames.len(), anchor, radius)),
+            frames,
+        }
+    }
+
+    /// Where somebody shows, seen from where `viewer` stands, and how much each of that
+    /// matters: where they are if that is in sight, or else where they come into sight on
+    /// the way to the bot.
+    fn shows(&self, rest: &Bot, viewer: &Player) -> Vec<(Vector, f32)> {
+        let cell = rest.sim.nav.cell();
+        let steps = (rest.range(rest.ticks) / cell) as usize / 2;
+        let own_eye = eye(viewer, &rest.sim.config);
+        let mut marks: BTreeMap<usize, Option<Vector>> = BTreeMap::new();
+        let mut shows = Vec::new();
+        for player in &self.bot.state.players {
+            let is_other = player.pos != self.bot.own.pos;
+            if player.is_alive() && is_other {
+                shows.extend(rest.mark(viewer, player.pos.into()).map(|mark| (mark, 1.0)));
+            }
+        }
+        for spot in &self.spots {
+            if let Some(mark) = rest.mark(viewer, spot.feet) {
+                shows.push((mark, spot.weight));
+                continue;
+            }
+            let mut way = self.ways.from(spot.feet).step_by(2).skip(1).take(steps);
+            let mark = way.find_map(|(place, feet)| {
+                *marks
+                    .entry(place)
+                    .or_insert_with(|| rest.mark(viewer, feet))
+            });
+            shows.extend(mark.map(|mark| (mark, SHOWS * spot.weight)));
+        }
+        shows.retain(|(mark, _)| mark.distance(own_eye) > NEAREST_WATCHED);
+        shows
+    }
+
+    /// Where `viewer` best puts its zone, and how large: over as much as possible of what
+    /// may show, but not larger or farther to turn to than that is worth. Without
+    /// anything, on the way ahead.
+    fn aim(&self, rest: &Bot, viewer: &Player, route: &[Vector]) -> (Vector, f32) {
+        let config = &rest.sim.config;
+        let shows = self.shows(rest, viewer);
+        let all: f32 = shows.iter().map(|(_, weight)| weight).sum();
+        let own_eye = eye(viewer, config);
+        let mut best = None;
+        let mut best_value = f32::NEG_INFINITY;
+        for (anchor, _) in &shows {
+            let offset = *anchor - own_eye;
+            let axis = offset.normalize_or(Vector::X);
+            let (yaw, pitch) = rest.towards(viewer, *anchor);
+            let turn = crate::bot::wrap(yaw - viewer.yaw).abs() + (pitch - viewer.pitch).abs();
+            let ticks = turn as f32 / config.turn_cap.max(1) as f32;
+            let turning = TURNING * all * (ticks / f32::from(config.ticks_per_slice)).min(2.0);
+            for radius in RADII {
+                let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
+                let cone = Cone {
+                    eye: own_eye,
+                    axis,
+                    length: offset.length(),
+                    radius,
+                    view: axis,
+                };
+                let covered: f32 = shows
+                    .iter()
+                    .filter(|(mark, _)| cone.contains(*mark))
+                    .map(|(_, weight)| weight)
+                    .sum();
+                let value = covered * (1.0 - LARGE * config.zone_size(radius) as f32) - turning;
+                if value > best_value {
+                    (best, best_value) = (Some((*anchor, radius)), value);
+                }
+            }
+        }
+        best.unwrap_or_else(|| (rest.ahead(viewer, route), WALKING_RADIUS))
+    }
+
+    /// What may happen in the slice, in a few cases.
+    fn cases(&self, rest: &Bot, target: &Target) -> Vec<Case> {
+        let count = self.skill.cases.max(1);
+        let mut likely = chances(self.lessons.habits(target.index));
+        likely.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut dice = self.dice(5);
+        let mut cases = Vec::with_capacity(count);
+        for number in 0..count {
+            // Whom it sees is where it is, but what that one does is open. Of the
+            // others, both are.
+            let (next, chance) = if target.is_hidden {
+                let mut left = dice.unit();
+                let is_it = |(_, chance): &&(Move, f32)| {
+                    left -= chance;
+                    left < 0.0
+                };
+                let next = likely.iter().find(is_it).unwrap_or(&likely[0]);
+                (next.0, 1.0)
+            } else if let Some((next, chance)) = likely.get(number) {
+                (*next, *chance)
+            } else {
+                break;
+            };
+            let known = (!target.is_hidden).then_some(target);
+            let state = self.imagine(rest, number, count, known);
+            let mut plans = bystanders(self.bot, &state, target.index);
+            if state.players[target.index].is_alive() {
+                let to = self.headed_for(target.index, self.bot.own.pos);
+                let rival = Rival::new(self.bot, &state, target.index, to);
+                let plan = rival.plan(next).or_else(|| rival.plan(Move::Stand));
+                plans[target.index] = plan.unwrap_or_default();
+            }
+            cases.push(Case {
+                chance,
+                state,
+                plans,
+            });
+        }
+        let sum: f32 = cases.iter().map(|case| case.chance).sum();
+        for case in &mut cases {
+            case.chance /= sum;
+        }
+        cases
+    }
+
+    /// Puts the zone of a plan a little off, and makes it larger than it should be.
+    fn blunder(&self, rest: &Bot, plan: Plan) -> Plan {
+        let Some(zone) = plan.zone else { return plan };
+        let Sim { config, level, .. } = rest.sim;
+        let mut dice = self.dice(6);
+        // Two dice make small errors likelier than large ones.
+        let mut off = || dice.unit() + dice.unit() - 1.0;
+        let end = rest.after(&plan.frames).own;
+        let meant = Vector::from(zone.anchor);
+        let is_clear = |eye: Vector, point: Vector| {
+            let wall = level.cast_ray(eye, point - eye, 1.0);
+            // Anchors may be on a surface.
+            wall.is_none_or(|share| share > 0.99)
+        };
+        // It puts the zone there from where it sees the place: in the end, or as it
+        // begins.
+        let eyes = [end, rest.own].map(|viewer| eye(&viewer, config));
+        let from = eyes.into_iter().find(|eye| is_clear(*eye, meant));
+        let own_eye = from.unwrap_or(eyes[0]);
+        let offset = meant - own_eye;
+        let across = offset.cross(Vector::Y).normalize_or(Vector::X);
+        // People are better at how high to aim than how far to the side.
+        let error = 2.0 * self.skill.aim_error * offset.length();
+        let aimed = offset + across * (error * off()) + Vector::Y * (0.5 * error * off());
+        // Not into a wall that is closer than that.
+        let wall = from.and_then(|eye| level.cast_ray(eye, aimed, 1.0));
+        let anchor = own_eye + aimed * wall.unwrap_or(1.0);
+        let radius = zone.radius * (1.0 + self.skill.zone_error * dice.unit());
+        Plan {
+            zone: Some(zone_in(rest, plan.frames.len(), anchor, radius)),
+            ..plan
+        }
+    }
+}
+
+/// A zone of at most `radius` that fits behind `used` ticks of the `rest` of a slice.
+fn zone_in(rest: &Bot, used: usize, anchor: Vector, radius: f32) -> Zone {
+    let left = Bot {
+        ticks: rest.ticks - used,
+        ..*rest
+    };
+    left.watch(anchor, radius).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{CAMPUS, CONFIG, OFFICE};
+    use crate::state::Bullet;
+
+    const EAST: i32 = 27000;
+    const WEST: i32 = 9000;
+    /// In the corridor in the south, and behind the wall north of it.
+    const IN_THE_WEST: [f32; 3] = [-9.0, 0.0, 13.5];
+    const IN_THE_EAST: [f32; 3] = [3.0, 0.0, 13.5];
+    const BEHIND_THE_WALL: [f32; 3] = [3.0, 0.0, 9.0];
+
+    fn sim() -> Sim {
+        Sim::new(CONFIG, OFFICE).unwrap()
+    }
+
+    /// The bot in the corridor, and an enemy.
+    fn duel(sim: &Sim, yaw: i32, enemy: [f32; 3]) -> State {
+        let state = sim.initial_state(2, 0).unwrap();
+        let mut state = State::decode(&state).unwrap();
+        for (player, pos, yaw) in [(0, IN_THE_WEST, yaw), (1, enemy, WEST)] {
+            state.players[player].pos = pos;
+            state.players[player].yaw = yaw;
+        }
+        state
+    }
+
+    /// Plans for player 0. Returns its new memory, too, and its mind.
+    fn plan_with(sim: &Sim, state: &State, skill: &Skill, memory: &[u8]) -> (Plan, Vec<u8>, Mind) {
+        let (plan, memory) = crate::bot::plan(sim, state, 0, Style::Human, skill, memory);
+        let count = state.players.len();
+        let (_, more) = Memory::decode(&memory, 0, count).unwrap();
+        let (mind, _) = Mind::decode(more, count, sim.nav.patches().len()).unwrap();
+        (plan, memory, mind)
+    }
+
+    fn plan_for(sim: &Sim, state: &State, memory: &[u8]) -> (Plan, Vec<u8>, Mind) {
+        plan_with(sim, state, &Skill::AVERAGE, memory)
+    }
+
+    /// The minds after each of these states, one slice after the other.
+    fn minds(sim: &Sim, states: &[State]) -> Vec<Mind> {
+        let mut memory = vec![];
+        let mut slices = 0..;
+        let mind = |state: &State| {
+            let mut state = state.clone();
+            state.slice_index = slices.next().unwrap();
+            let mind;
+            (_, memory, mind) = plan_for(sim, &state, &memory);
+            mind
+        };
+        states.iter().map(mind).collect()
+    }
+
+    /// The share of the belief about player 1 at the patches that `is_in` holds for.
+    fn believed(sim: &Sim, mind: &Mind, is_in: impl Fn(Vector) -> bool) -> f32 {
+        let patches = sim.nav.patches().iter();
+        let shares = patches.zip(mind.opponents[1].belief.shares());
+        shares
+            .filter(|(patch, _)| is_in(patch.feet))
+            .map(|(_, share)| share)
+            .sum()
+    }
+
+    fn near(place: [f32; 3], metres: f32) -> impl Fn(Vector) -> bool {
+        move |feet| feet.distance(place.into()) < metres
+    }
+
+    #[test]
+    fn a_sighting_collapses_the_belief_and_then_it_spreads() {
+        let sim = sim();
+        let hidden = duel(&sim, EAST, BEHIND_THE_WALL);
+        let minds = minds(
+            &sim,
+            &[
+                hidden.clone(),
+                duel(&sim, EAST, IN_THE_EAST),
+                hidden.clone(),
+                hidden,
+            ],
+        );
+        let around = |mind, metres| believed(&sim, mind, near(IN_THE_EAST, metres));
+        assert!(around(&minds[0], 3.0) < 0.1);
+        assert!(around(&minds[1], 1.5) > 0.99);
+        // It cannot be farther away than it can run in a slice, but for a little that is
+        // forgotten.
+        let run = 60.0 * sim.config.stride(true) + sim.nav.patch_size();
+        assert!(around(&minds[2], run) > 0.9, "{}", around(&minds[2], run));
+        let half = run / 2.0;
+        assert!(around(&minds[3], half) < around(&minds[2], half));
+    }
+
+    #[test]
+    fn a_floor_in_view_with_nobody_there_is_cleared() {
+        let sim = sim();
+        let state = duel(&sim, EAST, BEHIND_THE_WALL);
+        let own = state.players[0];
+        for mind in minds(&sim, &[state.clone(), state.clone(), state]) {
+            let is_seen = |feet| is_body_in_view(&sim, &own, &someone_at(feet, &own));
+            assert_eq!(believed(&sim, &mind, is_seen), 0.0);
+            assert!((believed(&sim, &mind, |_| true) - 1.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_bullet_in_view_tells_where_it_came_from() {
+        let sim = sim();
+        // It has flown over the head of the bot, which looks the other way.
+        let quiet = duel(&sim, WEST, IN_THE_EAST);
+        let mut shot = quiet.clone();
+        shot.bullets = vec![Bullet {
+            id: 0,
+            pos: [-11.0, 1.7, 13.5],
+            vel: [-60.0, 0.0, 0.0],
+            owner: 1,
+        }];
+        let in_the_corridor = |feet: Vector| feet.x > -11.0 && (feet.z - 13.5).abs() < 2.5;
+        let [before, after] = [quiet, shot].map(|state| {
+            let minds = minds(&sim, &[duel(&sim, WEST, IN_THE_EAST), state]);
+            believed(&sim, &minds[1], in_the_corridor)
+        });
+        assert!(after > 0.7 && after > 3.0 * before, "{before} {after}");
+    }
+
+    #[test]
+    fn whoever_hurts_it_is_somewhere_with_a_view_of_it() {
+        let sim = sim();
+        let well = duel(&sim, WEST, IN_THE_EAST);
+        let mut hurt = well.clone();
+        hurt.players[0].health = 75;
+        let sees_it = |feet: Vector| {
+            let state = duel(&sim, WEST, IN_THE_EAST);
+            let bot = Bot::new(&sim, &state, 0, 1);
+            bot.is_seen_at(bot.own.pos.into(), &someone_at(feet, &bot.own))
+        };
+        let [before, after] = [&well, &hurt].map(|state| {
+            let minds = minds(&sim, &[well.clone(), state.clone()]);
+            believed(&sim, &minds[1], sees_it)
+        });
+        assert!(after > 1.5 * before && after > 0.4, "{before} {after}");
+    }
+
+    #[test]
+    fn whoever_it_has_killed_is_back_at_a_spawn_point() {
+        let sim = sim();
+        let mut killed = duel(&sim, EAST, BEHIND_THE_WALL);
+        killed.players[0].frags = 1;
+        let minds = minds(&sim, &[duel(&sim, EAST, IN_THE_EAST), killed]);
+        let is_at_spawn = |feet: Vector| {
+            let mut spawns = sim.spawns.iter();
+            spawns.any(|spawn| feet.distance(spawn.pos.into()) < 2.0)
+        };
+        let share = believed(&sim, &minds[1], is_at_spawn);
+        assert!(share > 0.8, "{share}");
+    }
+
+    #[test]
+    fn a_goal_lasts_for_slices_and_is_dropped_when_its_enemy_is_not_there() {
+        let sim = sim();
+        let mut state = duel(&sim, EAST, [16.0, 0.0, -16.5]);
+        let mut memory = vec![];
+        let mut goals: Vec<Goal> = vec![];
+        // Until it has gone after something for a while. The other one stands.
+        loop {
+            let (plan, new_memory, mind) = plan_for(&sim, &state, &memory);
+            memory = new_memory;
+            goals.extend(mind.goal);
+            assert!(goals.len() < 40);
+            let goal = goals[goals.len() - 1];
+            if goal.kind == Kind::Hunt && goal.age >= 2 {
+                break;
+            }
+            let plans = [plan.encode(), Plan::default().encode()].concat();
+            state = State::decode(&sim.resolve(&state.encode(), &plans).unwrap().state).unwrap();
+        }
+        let [.., before, last] = &goals[..] else {
+            panic!("{goals:?}")
+        };
+        assert_eq!((last.place, last.age), (before.place, before.age + 1));
+
+        // It comes into sight of the place, and the other one has left long ago.
+        let place = Vector::from(last.place);
+        let far = |spawn: &&crate::map::Spawn| place.distance(spawn.pos.into()) > 25.0;
+        state.players[1].pos = sim.spawns.iter().find(far).unwrap().pos;
+        let viewer = |feet: &Vector| {
+            let mut viewer = someone_at(*feet, &state.players[0]);
+            (viewer.yaw, viewer.pitch) = crate::zone::facing(place - *feet);
+            viewer.pitch = 0;
+            viewer
+        };
+        let is_good = |player: &Player| {
+            let there = someone_at(place, player);
+            place.distance(player.pos.into()) > REACHED + 2.0
+                && is_body_in_view(&sim, player, &there)
+                && !is_body_in_view(&sim, player, &state.players[1])
+        };
+        let near: Vec<Vector> = sim.nav.reachable(place, 9.0).collect();
+        state.players[0] = near.iter().map(viewer).find(is_good).unwrap();
+        state.slice_index += 1;
+        let (_, _, mind) = plan_for(&sim, &state, &memory);
+        let goal = mind.goal.unwrap();
+        assert_eq!(goal.age, 0);
+        assert!(place.distance(goal.shun.into()) > 1.0, "{last:?} {goal:?}");
+    }
+
+    #[test]
+    fn it_learns_habits_that_can_be_used_against_a_player() {
+        let sim = sim();
+        let seen = duel(&sim, EAST, IN_THE_EAST);
+        let hidden = duel(&sim, EAST, BEHIND_THE_WALL);
+        let elsewhere = duel(&sim, EAST, [-1.0, 0.0, 13.5]);
+        // It comes back to the same corner, or not.
+        let peeks = |back: &State| {
+            let states = [&seen, &hidden, back, &hidden, &seen, &hidden, back];
+            let last = minds(&sim, &states.map(State::clone)).pop().unwrap();
+            last.opponents[1].returns
+        };
+        assert!(peeks(&seen) > 100 && peeks(&elsewhere) == 0);
+
+        // It holds a place for three slices, and then leaves it.
+        let states = [&seen, &seen, &seen, &seen, &elsewhere];
+        let minds_after = minds(&sim, &states.map(State::clone));
+        assert_eq!(minds_after[3].opponents[1].streak, 3);
+        let opponent = &minds_after[4].opponents[1];
+        assert_eq!((opponent.streak, opponent.holds), (0, 24));
+        // Its way is remembered, and leads through between.
+        let between = sim.nav.patch_at(Vector::new(1.0, 0.0, 13.5)).unwrap();
+        assert!(opponent.trail[between] > 0);
+
+        // It throws at somebody who stands.
+        let mut thrown = seen.clone();
+        thrown.grenades = vec![crate::state::Grenade {
+            owner: 1,
+            pos: [-3.0, 0.05, 13.5],
+            vel: [0.0; 3],
+            angvel: [0.0; 3],
+            fuse: 50,
+            at_rest: true,
+            wait: sim.config.grenade_cooldown_slices,
+        }];
+        let throws =
+            |last: &State| minds(&sim, &[seen.clone(), last.clone()])[1].opponents[1].throws;
+        assert!(throws(&thrown) > 0 && throws(&seen) == 0);
+    }
+
+    #[test]
+    fn a_death_makes_it_reckless_for_a_while() {
+        let sim = sim();
+        let mut died = duel(&sim, EAST, BEHIND_THE_WALL);
+        died.players[0].pos = sim.spawns[3].pos;
+        let alive = duel(&sim, EAST, BEHIND_THE_WALL);
+        let states = [&alive, &alive, &died, &died, &died, &died];
+        let minds = minds(&sim, &states.map(State::clone));
+        let caution = |mind: &Mind| {
+            let (mut mind, mut lessons) = (mind.clone(), Lessons::decode(&[], 2));
+            let (memory, bot) = (Memory::new(&died, 0), Bot::new(&sim, &died, 0, 1));
+            Thinker::new(&bot, &memory, &mut mind, &mut lessons, &Skill::AVERAGE).caution()
+        };
+        assert_eq!(caution(&minds[1]), 1.0);
+        assert!(caution(&minds[2]) < 0.8);
+        assert!(caution(&minds[2]) < caution(&minds[3]));
+        assert_eq!(caution(&minds[5]), 1.0);
+    }
+
+    #[test]
+    fn less_skill_puts_the_zone_farther_off_and_makes_it_larger() {
+        let sim = sim();
+        let [novice, average, expert] = Skill::PRESETS.map(|(_, skill)| {
+            let (mut off, mut radius) = (0.0, 0.0);
+            for slice in 0..40 {
+                let mut state = duel(&sim, EAST, IN_THE_EAST);
+                state.slice_index = slice;
+                let bot = Bot::new(&sim, &state, 0, 1);
+                let mut mind = Mind::new(&sim, &state);
+                let (memory, mut lessons) = (Memory::new(&state, 0), Lessons::decode(&[], 2));
+                let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &skill);
+                let plan = bot.fight(&bot.target_at(1), Style::Peeker);
+                let meant = plan.zone.unwrap();
+                let zone = thinker.blunder(&bot, plan).zone.unwrap();
+                off += Vector::from(zone.anchor).distance(meant.anchor.into()) / 40.0;
+                radius += zone.radius / 40.0;
+            }
+            (off, radius)
+        });
+        for (worse, better) in [(novice, average), (average, expert)] {
+            assert!(worse.0 > 1.5 * better.0, "{worse:?} {better:?}");
+            assert!(worse.1 > better.1, "{worse:?} {better:?}");
+        }
+        // An average player is off by half a metre at 12 m, and not by a body.
+        assert!((0.1..1.0).contains(&average.0), "{average:?}");
+    }
+
+    #[test]
+    fn a_mind_survives_encoding() {
+        let sim = Sim::new(CONFIG, CAMPUS).unwrap();
+        let state = State::decode(&sim.initial_state(3, 0).unwrap()).unwrap();
+        let (_, _, mind) = plan_for(&sim, &state, &[]);
+        let patches = sim.nav.patches().len();
+        let bytes = mind.encode();
+        let (again, rest) = Mind::decode(&bytes, 3, patches).unwrap();
+        assert!(rest.is_empty() && again.goal == mind.goal && again.went == mind.went);
+        for (a, b) in again.opponents.iter().zip(&mind.opponents) {
+            assert_eq!((&a.trail, a.returns), (&b.trail, b.returns));
+        }
+        // No such goal, no such player, no such place, and too short.
+        for (index, value) in [(0, 5), (1, 3), (7, 0x7f), (6, 0xff)] {
+            let mut wrong = bytes.clone();
+            wrong[index] = value;
+            wrong[6] |= if index == 7 { 0x80 } else { 0 };
+            let is_known = index == 6;
+            assert_eq!(Mind::decode(&wrong, 3, patches).is_some(), is_known);
+        }
+        assert!(Mind::decode(&bytes[..bytes.len() - 1], 3, patches).is_none());
+    }
+
+    #[test]
+    fn everything_that_it_weighs_is_a_valid_plan() {
+        let sim = sim();
+        for enemy in [IN_THE_EAST, BEHIND_THE_WALL] {
+            let state = duel(&sim, EAST, enemy);
+            let seen = crate::bot::view(&sim, &state, 0);
+            let bot = Bot::new(&sim, &seen, 0, 1);
+            let mut mind = Mind::new(&sim, &seen);
+            let patch = sim.nav.patch_at(enemy.into()).unwrap();
+            mind.opponents[1].belief = Belief::at(patch, sim.nav.patches().len());
+            let mut lessons = Lessons::decode(&[], 2);
+            let memory = Memory::new(&seen, 0);
+            let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &Skill::EXPERT);
+            let ways = thinker.goals(&bot);
+            let target = bot.target().or_else(|| thinker.prey(&bot)).unwrap();
+            let is_valid = |plan: &Plan| {
+                let plan = thinker.blunder(&bot, plan.clone());
+                sim.validate_plan(&state.encode(), 0, &plan.encode()) == Ok(())
+            };
+            for way in ways.iter().flatten() {
+                for (tactic, plan) in thinker.options(&bot, &target, Some(&way.goal), &way.route) {
+                    assert!(is_valid(&plan), "{:?} {tactic:?}", way.goal);
+                }
+            }
+            if enemy == BEHIND_THE_WALL {
+                let kinds: Vec<Kind> = ways.iter().flatten().map(|way| way.goal.kind).collect();
+                assert!(
+                    kinds.contains(&Kind::Hunt) && kinds.contains(&Kind::Hold),
+                    "{kinds:?}"
+                );
+            }
+        }
+    }
+}

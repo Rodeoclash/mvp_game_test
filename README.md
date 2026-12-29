@@ -49,10 +49,19 @@ Anyone in the lobby can add bots: choose a style and press "Add bot". "Remove" n
 | Peeker | Walks for a moment, then stands and shoots |
 | Sieger | Throws grenades at players who look the other way or have just gone out of sight, and otherwise plays like a peeker |
 | Adaptive | Picks a new tactic every slice, such as holding, flanking, or getting above you, and learns during the match what works against whom |
+| Human | Plays like a person: goes after a goal for several slices, works out where you probably are, picks up your habits, and makes mistakes |
 
 Bots see only what is in front of them, in a cone of 90 degrees, and not through walls. When they see nobody, all but the camper go to where they last saw someone, or search the level, other floors included. Every bot runs from a grenade that it sees.
 
-To see how the styles do against each other, run `just selfplay`. It plays bots against bots on every level and prints the results. `just selfplay map=office01 matches=4` is quicker, and `move_speed=9` or any other constant tries out a value.
+To see how the styles do against each other, run `just selfplay`. It plays bots against bots on every level and prints the results. `just selfplay map=office01 matches=4` is quicker, and `move_speed=9` or any other constant tries out a value. `skill=novice` and `skill=expert` change how well the Human bots play.
+
+### Recorded matches
+
+The server records every match when it ends, and lists the recordings under `/demos`, where you can download each one as a JSON file. A recording holds the constants, the level, and everyone's plans for every slice, which is enough to play the match again exactly. There is no viewer yet. Names are not recorded. A match that a restart of the server cuts short is lost.
+
+With `just start` the files are in the directory `demos/`, and the list is open. On the live server it asks for a password, see "Deploy".
+
+To see how people play and which bots come close to that, put recordings into `demos/` and run `just demostats demos`. For each level it prints how far the people and each style of bot walk, how they place zones, how long their fights last, and more, and the distance between people and each style, from 0 for the same to 1. `just demostats demos predict=all` also has every style plan the slices of the people, and scores how alike the plans are. To try it before anybody has played, `just selfplay matches=2 demos=demos/try` writes recordings of bots, and `just demostats demos/try people=human` takes one style for the people. A recording from before a change to the rules or to a level cannot be played again, and is left out.
 
 ### On the local network
 
@@ -136,6 +145,10 @@ Environment variables:
 | `PHX_HOST` | the public domain, without `https://`. It must be the one that players open, or the server refuses their connections to rooms |
 | `PLANNING_SECONDS` | optional, whole seconds to plan a slice (10) |
 | `MATCH_SECONDS` | optional, whole seconds that a match lasts (600) |
+| `DEMOS_PASSWORD` | the password for `/demos`, with any user name. Without it, matches are still recorded, but `/demos` answers 404 |
+| `DEMO_DIR` | optional, the directory for the recordings (`/app/demos`) |
+
+Storage: add a volume mount with the destination path `/app/demos`, under Persistent Storage. Without one, every deploy deletes the recorded matches. A volume belongs to the right user by itself; a directory of the server that you mount instead has to be writable for the user with the ID 65534. A long match with six players takes about a megabyte, and nothing deletes old ones. To delete one, delete both of its files, `<id>.json` and `<id>.summary`.
 
 **2. GitHub.** In the repository, under Settings > Secrets and variables > Actions, create:
 

@@ -4,6 +4,7 @@
 pub mod abi;
 mod adaptive;
 pub mod angle;
+mod belief;
 mod blocking;
 pub mod bot;
 mod cast;
@@ -13,6 +14,7 @@ pub mod error;
 #[cfg(test)]
 mod fixtures;
 mod grenade;
+mod human;
 mod level;
 pub mod map;
 mod memory;
@@ -22,6 +24,7 @@ mod physics;
 pub mod plan;
 pub mod resolve;
 pub mod rng;
+pub mod skill;
 pub mod state;
 pub mod trace;
 mod zone;
@@ -36,6 +39,7 @@ use crate::nav::Nav;
 use crate::plan::Plan;
 pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
+use crate::skill::Skill;
 use crate::state::{Player, State};
 
 /// What a plan so far makes of a player's banked time. See [`Sim::burst`].
@@ -142,9 +146,22 @@ impl Sim {
         style: Style,
         memory: &[u8],
     ) -> Result<BotPlan, SimError> {
+        self.bot_plan_with(state, player, style, &Skill::AVERAGE, memory)
+    }
+
+    /// The same for a bot of a certain `skill`, which only the style `human` has. For
+    /// the others it changes nothing.
+    pub fn bot_plan_with(
+        &self,
+        state: &[u8],
+        player: u32,
+        style: Style,
+        skill: &Skill,
+        memory: &[u8],
+    ) -> Result<BotPlan, SimError> {
         let mut state = State::decode(state)?;
         state.player_mut(player)?;
-        let (plan, memory) = bot::plan(self, &state, player as usize, style, memory);
+        let (plan, memory) = bot::plan(self, &state, player as usize, style, skill, memory);
         Ok(BotPlan {
             plan: plan.encode(),
             memory,

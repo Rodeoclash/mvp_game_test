@@ -120,6 +120,7 @@ pub fn blast_of(grenade: &Grenade, config: &Config, level: &Level) -> Blast {
 }
 
 /// A grenade going off.
+#[derive(Clone, Copy)]
 pub struct Blast {
     pub pos: Vector,
     /// Whoever has a clear line from here is not sheltered.

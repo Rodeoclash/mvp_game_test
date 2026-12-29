@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{BotPlan, Burst, Preview, Resolved, Sim};
 
-const ABI_VERSION: u32 = 10;
+const ABI_VERSION: u32 = 11;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -203,7 +203,8 @@ pub unsafe extern "C" fn sim_burst(
 /// Outputs what a bot that plays the player at index `player` does: `u32
 /// plan_len`, little-endian, its encoded plan, then its new memory, which goes on
 /// to the end. `style` is 0 for a camper, 1 for a rusher, 2 for a strafer, 3 for a
-/// peeker, 4 for a sieger and 5 for an adaptive one. The plan is always valid.
+/// peeker, 4 for a sieger, 5 for an adaptive one and 6 for one that plays like a
+/// person, of average skill. The plan is always valid.
 ///
 /// The memory is opaque. The caller keeps it for the bot and passes it in with the
 /// next state, and none (`memory_len` 0) at first. One that makes no sense counts
@@ -600,7 +601,7 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
-            for (number, style) in (0..6).zip(Style::ALL) {
+            for (number, style) in (0..7).zip(Style::ALL) {
                 let mut memory = vec![];
                 // The second time with the memory of the first.
                 for _ in 0..2 {
@@ -616,7 +617,7 @@ mod tests {
                     memory = new_memory.to_vec();
                 }
             }
-            assert_eq!(bot_plan(&state, 0, 6, &[]), 15);
+            assert_eq!(bot_plan(&state, 0, 7, &[]), 15);
             assert_eq!(bot_plan(&state, 2, 0, &[]), 11);
             assert_eq!(bot_plan(&state[1..], 0, 0, &[]), 4);
         });
