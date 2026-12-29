@@ -277,10 +277,10 @@ The first table is passed into the simulation at match start. The second belongs
 | `ZONE_MAX_RESERVE_FRACTION` | 0.8 | Share of the slice the largest zone reserves |
 | `ZONE_REACTION_TICKS` | 8 | Ticks in a row that a zone is on the same target before it fires at it. With 0 it fires at once |
 | `SPREAD_BASE_DEG` | 0 | Spread when standing still with the target in the centre of the view |
-| `SPREAD_SELF_SPEED_DEG` | 3 | Spread added for a shooter running at `MOVE_SPEED` |
-| `SPREAD_OFF_CENTRE_DEG` | 3 | Spread added for a target at the edge of the view |
+| `SPREAD_SELF_SPEED_DEG` | 1.5 | Spread added for a shooter running at `MOVE_SPEED` |
+| `SPREAD_OFF_CENTRE_DEG` | 1.5 | Spread added for a target at the edge of the view |
 | `SPREAD_TARGET_SPEED_DEG` | 0 | Spread added for a target running at `MOVE_SPEED` |
-| `SPREAD_ZONE_RADIUS_DEG` | 4 | Spread added for the largest zone |
+| `SPREAD_ZONE_RADIUS_DEG` | 2 | Spread added for the largest zone |
 | `FIRE_INTERVAL_TICKS` | 12 | Ticks between shots (5 shots per second) |
 | `BULLET_SPEED` | 400 m/s | Bullet travel speed |
 | `BULLET_DAMAGE` | 40 | Damage per hit |

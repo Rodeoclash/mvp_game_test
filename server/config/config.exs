@@ -69,11 +69,11 @@ config :fps_game, FpsGame.Sim,
     # Added for a target that runs at move_speed
     spread_target_speed_deg: 0.0,
     # Added for a shooter who runs at move_speed
-    spread_self_speed_deg: 3.0,
+    spread_self_speed_deg: 1.5,
     # Added for a target at the edge of the view
-    spread_off_centre_deg: 3.0,
+    spread_off_centre_deg: 1.5,
     # Added for the largest zone
-    spread_zone_radius_deg: 4.0,
+    spread_zone_radius_deg: 2.0,
     fire_interval_ticks: 12,
     bullet_speed: 400.0,
     bullet_damage: 40,
