@@ -12,6 +12,7 @@ import {
   type Tick,
   type Turn,
   type Vec3,
+  type Watch,
   type Zone,
 } from "../wire";
 import {
@@ -43,6 +44,13 @@ import {
   wrapYaw,
   yawBetween,
 } from "./playback";
+import {
+  lower,
+  raise,
+  watchesFrom,
+  watchThatIsUp,
+  withoutTick,
+} from "./watches";
 
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
@@ -55,13 +63,15 @@ const NO_TRAILS: readonly Trail[] = [];
 
 export type Phase = "planning" | "action" | "replay";
 
-/** Why a zone was not placed or resized, or a throw not armed or made. */
+/** Why something was not done to a zone, or a throw not armed or made. */
 export type Refusal =
   | "no_surface"
-  | "no_budget"
-  | "no_zone"
-  | "no_previous"
-  | "not_visible"
+  | "no_time"
+  | "too_many_zones"
+  | "nothing_up"
+  | "kept_size"
+  | "nothing_to_keep"
+  | "not_at_start"
   | "no_grenade"
   | "no_throw_budget";
 
@@ -102,15 +112,14 @@ interface Slice {
   kinds: TickKind[];
   /** For each tick of `kinds`, whether it was a burst tick. */
   bursts: boolean[];
+  /** For each tick of `kinds`, whether a zone was live, or for each tick as played. */
+  lives: boolean[];
   /** What the plan leaves of the banked time, and what it banks. */
   burst: Burst;
-  zone: Zone | null;
-  /** How long the zone takes to aim, if there is one. */
-  aimTicks: AimTicks | null;
+  /** When a zone is up, in order. The same array for as long as that is the same. */
+  watches: readonly Watch[];
   /** The throw that the plan makes. One that is only armed is not here. */
   grenade: PlannedThrow | null;
-  /** Ticks at the end that the zone takes from the plan. */
-  reserved: number;
 }
 
 /**
@@ -132,9 +141,16 @@ interface SliceStart {
   velocities: readonly Vec3[];
 }
 
+export interface SettlingWatch extends Watch {
+  settledAt: number;
+}
+
 /** A zone to draw. `live` is what the simulation says about it. */
 export interface ShownZone extends Zone {
   live: boolean;
+  /** Ticks for which it has been live. */
+  age: number;
+  /** How long it takes to aim at that age. */
   aimTicks: AimTicks;
   /**
    * How far the user has aimed at a target in it, from 0 to 1, which is when the
@@ -167,6 +183,7 @@ export class Session {
   #planned!: Slice;
   #played: PlayedSlice | null = null;
   #showsTrails: boolean;
+  #nextRadius: number;
 
   // The ghost before the latest tick, to draw it moving between ticks.
   #previousGhost!: Pose;
@@ -178,8 +195,8 @@ export class Session {
   #isArmed = false;
   // The armed throw, or `undefined` until someone asks again.
   #armedThrow: PlannedThrow | null | undefined;
-  // Whether the planned zone is live, or `null` until someone asks again.
-  #zoneLive: boolean | null = null;
+  // The zone that is up in the plan, or `undefined` until someone asks again.
+  #plannedZone: ShownZone | null | undefined;
   // Ticks owed to the ghost walk, or the position in the playback.
   #clock = 0;
   // How far the hand has moved since the replay began.
@@ -196,6 +213,7 @@ export class Session {
     this.#options = options;
     this.#listener = listener;
     this.#showsTrails = options.showsTrails;
+    this.#nextRadius = options.zone.minRadius;
     this.player = options.player;
     this.ticksPerSlice = sim.ticksPerSlice();
     this.startFrom(state);
@@ -227,6 +245,7 @@ export class Session {
     this.#played = {
       ...this.#planned,
       path: [start, ...traced].map(poseOf),
+      lives: traced.map(({ players }) => players[this.player].zoneLive),
       views: snapshots.map(poseOf),
       snapshots,
       ticks,
@@ -243,7 +262,7 @@ export class Session {
   /** The plan so far, encoded, as committing it now would leave it. */
   get plan(): Uint8Array {
     const frames = [...this.#frames, ...this.#owedFrames];
-    return encodePlan(frames, this.#planned.zone);
+    return encodePlan(frames, this.#planned.watches);
   }
 
   get phase(): Phase {
@@ -374,18 +393,54 @@ export class Session {
     return eventsUntil(this.#played.ticks, tick);
   }
 
-  /** The zone of the slice on screen. */
+  /** The zone that is up right now, at this point of the slice on screen. */
   get zone(): ShownZone | null {
-    const { zone, aimTicks } = this.slice;
-    if (!zone || !aimTicks) return null;
     const watched = this.#watched;
     if (!watched) {
-      return { ...zone, aimTicks, live: this.#isPlannedZoneLive, aimed: null };
+      if (this.#plannedZone === undefined) {
+        this.#plannedZone = this.#findPlannedZone();
+      }
+      return this.#plannedZone;
     }
-    const { ticks } = watched;
-    const { zoneLive } = ticks[Math.floor(this.#clock)].players[this.player];
-    const aimed = aimedAt(ticks, this.player, this.#clock);
-    return { ...zone, aimTicks, live: zoneLive, aimed };
+    const tick = Math.floor(this.#clock);
+    const watch = watched.watches.find(
+      ({ start, end }) => start <= tick && tick < end,
+    );
+    if (!watch) return null;
+    const aimed = aimedAt(watched.ticks, this.player, this.#clock);
+    return this.#show(watch, tick, watched.lives[tick], aimed);
+  }
+
+  /** The radius of the next zone that is raised. */
+  get nextRadius(): number {
+    return this.#nextRadius;
+  }
+
+  /** How long the next zone that is raised takes to aim at first. */
+  get nextAimTicks(): AimTicks {
+    return this.#sim.aimTicks(this.#nextRadius, 0);
+  }
+
+  /**
+   * The watches of the slice on screen, with the tick from which each is settled, which
+   * is its end if it never is. Takes a zone to stay in sight for the time that is not
+   * spent yet.
+   */
+  get settlingWatches(): readonly SettlingWatch[] {
+    const { watches, lives } = this.slice;
+    return watches.map((watch) => {
+      const { settleTicks } = this.#sim.aimTicks(watch.zone.radius, 0);
+      if (settleTicks === 0) return { ...watch, settledAt: watch.end };
+      let settledAt = watch.start;
+      for (
+        let age = this.#ageAtStart(watch);
+        age < settleTicks && settledAt < watch.end;
+        settledAt++
+      ) {
+        age += Number(lives[settledAt] ?? true);
+      }
+      return { ...watch, settledAt };
+    });
   }
 
   /**
@@ -415,37 +470,61 @@ export class Session {
 
   /**
    * Makes the throw at this point of the plan if one is armed, which spends a
-   * tick. Otherwise puts the zone on the point of the level under the crosshair. A
-   * zone that is already there moves and keeps its size; a new one starts at the
-   * smallest.
+   * tick. Otherwise raises the zone here, on the point of the level under the
+   * crosshair. One that is up already is lowered.
    */
   place(): Refusal | null {
     if (!this.#isEditable) return null;
     if (this.#isArmed) return this.#makeThrow();
+    if (this.#isFull) return "no_time";
     const anchor = this.#aim(this.#ghostState, this.#ghost);
     if (!anchor) return "no_surface";
-    const radius = this.#planned.zone?.radius ?? this.#options.zone.minRadius;
-    return this.#setZone({ anchor, radius });
+    const zone = { anchor, radius: this.#nextRadius };
+    const { watches } = this.#planned;
+    const raised = raise(
+      watches,
+      zone,
+      this.#frames.length,
+      this.ticksPerSlice,
+    );
+    if (!raised) return "too_many_zones";
+    this.#setWatches(raised);
+    return null;
   }
 
-  /** Grows the zone by `steps`, or shrinks it if they are negative. */
+  /**
+   * Grows the zone that is up by `steps`, or shrinks it if they are negative. The next
+   * one is as large. Without one that is up, this is about the next one only.
+   */
   resizeZone(steps: number): Refusal | null {
     if (!this.#isEditable) return null;
-    const { zone } = this.#planned;
-    if (!zone) return "no_zone";
-    const radius = resizeRadius(zone.radius, steps, this.#options.zone);
-    return this.#setZone({ anchor: zone.anchor, radius });
+    const up = this.#watchThatIsUp;
+    if (up?.isKept) return "kept_size";
+    this.#nextRadius = resizeRadius(
+      this.#nextRadius,
+      steps,
+      this.#options.zone,
+    );
+    if (!up) return null;
+    const zone = { ...up.zone, radius: this.#nextRadius };
+    this.#setWatches([...this.#planned.watches.slice(0, -1), { ...up, zone }]);
+    return null;
   }
 
-  /** Brings back the zone of the slice before, if its anchor is visible. */
-  reuseZone(): Refusal | null {
+  /**
+   * Goes on with the zone that was up as the slice before ended. Only before any time
+   * of the plan is spent.
+   */
+  keepZone(): Refusal | null {
     if (!this.#isEditable) return null;
-    const zone = this.#played?.zone;
-    if (!zone) return "no_previous";
-    if (!this.#fits(this.#sim.zoneReservedTicks(zone.radius))) {
-      return "no_budget";
-    }
-    return this.#isLive(zone) ? this.#setZone(zone) : "not_visible";
+    const { watch } = this.#start.state.players[this.player];
+    if (!watch) return "nothing_to_keep";
+    if (this.#frames.length > 0) return "not_at_start";
+    const { zone } = watch;
+    const end = this.ticksPerSlice;
+    this.#nextRadius = zone.radius;
+    this.#setWatches([{ zone, start: 0, end, isKept: true }]);
+    return null;
   }
 
   /** Arms a throw, or takes back the one that is armed or made. */
@@ -458,10 +537,17 @@ export class Session {
     return null;
   }
 
-  /** Takes the throw out of the plan, or the zone if there is no throw. */
-  removeAction(): void {
-    if (!this.#isEditable || this.#takeBackThrow()) return;
-    this.#reserve(null, 0);
+  /**
+   * Takes the throw out of the plan. If there is none, lowers the zone at this point of
+   * the plan.
+   */
+  takeDown(): Refusal | null {
+    if (!this.#isEditable || this.#takeBackThrow()) return null;
+    if (!this.#watchThatIsUp) return "nothing_up";
+    // It ends with the slice anyway.
+    if (this.#isFull) return "no_time";
+    this.#setWatches(lower(this.#planned.watches, this.#frames.length));
+    return null;
   }
 
   /** Shows the trails of the others, or hides them. Works in every phase. */
@@ -487,7 +573,7 @@ export class Session {
   }
 
   /**
-   * Clears the whole plan, with its zone and throw, and puts the ghost back at the
+   * Clears the whole plan, with its zones and throw, and puts the ghost back at the
    * start of the slice.
    */
   rewind(): void {
@@ -537,8 +623,11 @@ export class Session {
   }
 
   get #isFull(): boolean {
-    const usable = this.ticksPerSlice - this.#planned.reserved;
-    return this.#frames.length >= usable;
+    return this.#frames.length >= this.ticksPerSlice;
+  }
+
+  get #watchThatIsUp(): Watch | null {
+    return watchThatIsUp(this.#planned.watches, this.ticksPerSlice);
   }
 
   #enter(phase: Phase): void {
@@ -555,7 +644,7 @@ export class Session {
     this.#pendingTurn = { yaw: 0, pitch: 0 };
     this.#isArmed = false;
     this.#armedThrow = undefined;
-    this.#zoneLive = null;
+    this.#plannedZone = undefined;
     this.isLocked = false;
     this.#planned = {
       index: start.state.sliceIndex,
@@ -563,11 +652,10 @@ export class Session {
       path: [start.state.players[this.player].pose],
       kinds: [],
       bursts: [],
+      lives: [],
       burst: this.#sim.burst(start.bytes, this.player, encodePlan([])),
-      zone: null,
-      aimTicks: null,
+      watches: [],
       grenade: null,
-      reserved: 0,
     };
     this.#enter("planning");
   }
@@ -589,7 +677,7 @@ export class Session {
     // The frame of the throw carries the turn that is on screen.
     if (!this.#isArmed || this.#isFull) return null;
     const frames = [...this.#frames, this.#nextFrame(IDLE, true)[0]];
-    const plan = encodePlan(frames, this.#planned.zone);
+    const plan = encodePlan(frames, this.#planned.watches);
     const path = this.#sim.grenadePath(this.#start.bytes, this.player, plan);
     return { path };
   }
@@ -618,6 +706,10 @@ export class Session {
     const { grounded } = path[index];
     // The tick goes with the throw, unless it did something else as well.
     const isEmpty = grounded && frame.yaw === 0 && frame.pitch === 0;
+    if (isEmpty) {
+      const { watches } = this.#planned;
+      this.#planned.watches = withoutTick(watches, index, this.ticksPerSlice);
+    }
     this.#replan(
       this.#frames.toSpliced(
         index,
@@ -629,53 +721,55 @@ export class Session {
     return true;
   }
 
-  #setZone(zone: Zone): Refusal | null {
-    const reserved = this.#sim.zoneReservedTicks(zone.radius);
-    if (!this.#fits(reserved)) return "no_budget";
-    this.#reserve(zone, reserved);
-    return null;
-  }
-
-  #reserve(zone: Zone | null, reserved: number): void {
-    this.#planned.zone = zone;
-    this.#planned.aimTicks = zone && this.#sim.aimTicks(zone.radius);
-    this.#planned.reserved = reserved;
+  #setWatches(watches: readonly Watch[]): void {
+    this.#planned.watches = watches;
     this.#updateBurst();
     this.#changed();
   }
 
   /** The view or the plan is not what it was. */
   #changed(): void {
-    this.#zoneLive = null;
+    this.#plannedZone = undefined;
     this.#armedThrow = undefined;
     this.#listener.onPlanChange?.();
   }
 
   /** Asks the simulation again, after a change of the plan. */
   #updateBurst(): void {
-    const plan = encodePlan(this.#frames, this.#planned.zone);
+    const plan = encodePlan(this.#frames, this.#planned.watches);
     this.#planned.burst = this.#sim.burst(this.#start.bytes, this.player, plan);
   }
 
-  /**
-   * Whether a reservation leaves room for the frames so far, and for the one
-   * that a turn already on screen will take.
-   */
-  #fits(reserved: number): boolean {
-    const used = this.#frames.length + Number(this.#owesTurn);
-    return used + reserved <= this.ticksPerSlice;
+  /** The zone that is up for the ghost, with the view on screen. */
+  #findPlannedZone(): ShownZone | null {
+    const watch = this.#watchThatIsUp;
+    if (!watch) return null;
+    const tick = this.#frames.length;
+    const isKept = watch.isKept || watch.start < tick;
+    const plan = encodePlan(this.#owedFrames, [
+      { zone: watch.zone, start: 0, end: this.ticksPerSlice, isKept },
+    ]);
+    const { zoneLive } = this.#sim.preview(this.#ghostState, this.player, plan);
+    return this.#show(watch, tick, zoneLive, null);
   }
 
-  get #isPlannedZoneLive(): boolean {
-    const { zone } = this.#planned;
-    this.#zoneLive ??= zone !== null && this.#isLive(zone);
-    return this.#zoneLive;
+  #show(
+    watch: Watch,
+    tick: number,
+    live: boolean,
+    aimed: number | null,
+  ): ShownZone {
+    const { zone, start } = watch;
+    const lived = this.slice.lives.slice(start, tick).filter(Boolean).length;
+    const age = lived + this.#ageAtStart(watch);
+    const aimTicks = this.#sim.aimTicks(zone.radius, age);
+    return { ...zone, live, age, aimTicks, aimed };
   }
 
-  /** Whether `zone` would be live for the ghost, with the view on screen. */
-  #isLive(zone: Zone): boolean {
-    const plan = encodePlan(this.#owedFrames, zone);
-    return this.#sim.preview(this.#ghostState, this.player, plan).zoneLive;
+  /** For how many ticks the zone of `watch`, of the slice on screen, was live before. */
+  #ageAtStart({ isKept }: Watch): number {
+    const { watch } = this.slice.start.players[this.player];
+    return isKept && watch ? watch.age : 0;
   }
 
   #step(controls: Controls): void {
@@ -723,11 +817,13 @@ export class Session {
 
   /** Adds frames to the plan. `kinds` says what each of them is. */
   #append(frames: readonly Frame[], kinds: readonly TickKind[]): void {
-    const plan = encodePlan(frames, this.#planned.zone);
+    const watches = watchesFrom(this.#planned.watches, this.#frames.length);
+    const plan = encodePlan(frames, watches);
     const preview = this.#sim.preview(this.#ghostState, this.player, plan);
     for (const { players } of decodeTrace(preview.trace)) {
       this.#planned.path.push(players[0].pose);
       this.#planned.bursts.push(players[0].isBurst);
+      this.#planned.lives.push(players[0].zoneLive);
     }
     this.#planned.kinds.push(...kinds);
     this.#frames.push(...frames);
@@ -746,6 +842,7 @@ export class Session {
     this.#planned.path = [path[0]];
     this.#planned.kinds = [];
     this.#planned.bursts = [];
+    this.#planned.lives = [];
     this.#append(frames, kinds);
     this.#previousGhost = this.#ghost;
     this.#previousTurnCap = this.turnCap;

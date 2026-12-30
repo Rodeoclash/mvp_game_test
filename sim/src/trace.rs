@@ -5,7 +5,8 @@
 //! - per player in index order `pos: 3 x f32` (feet), `yaw: i32`, `pitch: i32`,
 //!   `aim_yaw: i32`, `aim_pitch: i32`, `aim_progress: u8`, `health: u32`, `flags: u8`
 //!   (bit 0 = grounded, bit 1 = alive, bit 2 = the player's zone was live, bit 3 =
-//!   the player spent a banked tick on this one, so that it was a burst frame),
+//!   the player spent a banked tick on this one, so that it was a burst frame, bit 4 =
+//!   the player had a zone up, live or not),
 //! - `u32 bullet_count`, then per bullet in flight `id: u32`, `owner: u8`,
 //!   `pos: 3 x f32`,
 //! - `u8 grenade_count`, then per grenade that is still to go off `owner: u8`,
@@ -56,6 +57,7 @@ pub const EVENT_LEN: usize = 14;
 
 pub const ZONE_LIVE: u8 = 4;
 pub const BURST: u8 = 8;
+pub const ZONE_UP: u8 = 16;
 
 /// The `aim_progress` of somebody who fires at its target, or has done so.
 pub const FULL_AIM: u8 = u8::MAX;
@@ -113,6 +115,7 @@ pub struct Shown<'a> {
     /// At its target, if there is one.
     pub aim: Option<Aim>,
     pub zone_live: bool,
+    pub zone_up: bool,
     pub is_burst: bool,
 }
 
@@ -144,6 +147,7 @@ impl Trace {
                 player,
                 aim,
                 zone_live,
+                zone_up,
                 is_burst,
             } = shown;
             put_vector(bytes, player.pos);
@@ -163,7 +167,8 @@ impl Trace {
                 flag(player.grounded, GROUNDED)
                     | flag(player.is_alive(), ALIVE)
                     | flag(zone_live, ZONE_LIVE)
-                    | flag(is_burst, BURST),
+                    | flag(is_burst, BURST)
+                    | flag(zone_up, ZONE_UP),
             );
         }
         bytes.extend((bullets.len() as u32).to_le_bytes());
@@ -223,6 +228,15 @@ impl Trace {
     }
 }
 
+/// A player of an encoded trace after a tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    pub feet: Vector,
+    pub is_alive: bool,
+    /// Whether it had a zone up.
+    pub is_watching: bool,
+}
+
 /// The players of an encoded trace.
 pub struct Bodies<'a> {
     pub player_count: usize,
@@ -264,18 +278,23 @@ impl<'a> Bodies<'a> {
             player_count,
             ticks,
         };
-        let is_finite = |player| bodies.of(player).all(|(feet, _)| feet.is_finite());
+        let is_finite = |player| bodies.of(player).all(|body| body.feet.is_finite());
         let is_whole = rest.is_empty() && (0..player_count).all(is_finite);
         is_whole.then_some(bodies)
     }
 
-    /// Where the feet of a player are and whether it is alive, tick by tick.
-    pub fn of(&self, player: usize) -> impl Iterator<Item = (Vector, bool)> {
+    /// A player, tick by tick.
+    pub fn of(&self, player: usize) -> impl Iterator<Item = Body> {
         self.ticks.iter().map(move |bodies| {
             let bytes = &bodies[player];
             let (words, _) = bytes.as_chunks::<4>();
             let [x, y, z] = [0, 1, 2].map(|axis| f32::from_le_bytes(words[axis]));
-            (Vector::new(x, y, z), bytes[PLAYER_LEN - 1] & ALIVE != 0)
+            let flags = bytes[PLAYER_LEN - 1];
+            Body {
+                feet: Vector::new(x, y, z),
+                is_alive: flags & ALIVE != 0,
+                is_watching: flags & ZONE_UP != 0,
+            }
         })
     }
 }
@@ -297,6 +316,7 @@ mod tests {
             cooldown: 2,
             banked: 1,
             focus: None,
+            watch: None,
         };
         let bullet = Bullet {
             id: 0x0102_0304,
@@ -347,6 +367,7 @@ mod tests {
                 progress: 77,
             }),
             zone_live: true,
+            zone_up: true,
             is_burst: true,
         };
         trace.push([shown], &[bullet], &grenades, &events);
@@ -359,7 +380,7 @@ mod tests {
             35999i32.to_le_bytes().to_vec(),
             (-8900i32).to_le_bytes().to_vec(),
             vec![2, 1, 0, 0, 0xfd, 0xff, 0xff, 0xff],
-            vec![77, 75, 0, 0, 0, 0b1111],
+            vec![77, 75, 0, 0, 0, 0b11111],
             vec![1, 0, 0, 0],
             vec![4, 3, 2, 1, 7],
             floats([4.0, 5.0, 6.0]),
@@ -384,8 +405,12 @@ mod tests {
         // It can be read back, with one event of every kind to skip, but only whole.
         let bodies = Bodies::decode(&trace).unwrap();
         assert_eq!(bodies.player_count, 1);
-        let pos = Vector::new(1.5, 0.0, -2.0);
-        assert_eq!(bodies.of(0).collect::<Vec<_>>(), [(pos, true)]);
+        let body = Body {
+            feet: Vector::new(1.5, 0.0, -2.0),
+            is_alive: true,
+            is_watching: true,
+        };
+        assert_eq!(bodies.of(0).collect::<Vec<_>>(), [body]);
         for len in 0..trace.len() {
             assert!(Bodies::decode(&trace[..len]).is_none(), "{len}");
         }

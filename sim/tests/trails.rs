@@ -54,6 +54,28 @@ fn whoever_moves_is_shown_and_whoever_stands_is_not() {
 }
 
 #[test]
+fn a_trail_tells_when_its_player_had_a_zone_up() {
+    let sim = sim();
+    let ahead = [-16.0, 1.6, 2.0];
+    // Live or not.
+    let plan =
+        forward(60)
+            .watch_during(10..25, ahead, 1.0)
+            .watch_during(40..60, [-16.0, 1.6, 19.0], 2.0);
+    let trace = trace_of(&sim, &four(), &[idle(), plan.clone(), forward(60), idle()]);
+    let trails = sim.trails(&trace, 0).unwrap();
+    let watching = |trail: &Trail| trail.watching.clone();
+    let expected: Vec<bool> = (0..60).map(|tick| plan.is_up(tick)).collect();
+    assert_eq!(watching(&trails[0]), expected);
+    assert_eq!(watching(&trails[1]), [false; 60]);
+    // Whoever stands and watches is still not shown.
+    assert_eq!(trails.len(), 2);
+    let stands = [idle(), idle().watch(ahead, 1.0), idle(), idle()];
+    let trace = trace_of(&sim, &four(), &stands);
+    assert_eq!(sim.trails(&trace, 0), Ok(vec![]));
+}
+
+#[test]
 fn the_threshold_is_how_far_somebody_gets_from_where_it_began() {
     // At 7 m/s, 5 ticks after the first make 0.58 m, and 4 make 0.47 m.
     let shown = |metres, plan: Plan| {
@@ -332,7 +354,8 @@ fn a_bot_goes_for_an_enemy_that_only_a_trail_tells_of() {
             let gone_to = state.players[1].pos;
             let start = state.players[0].pos;
             // A few slices on the way there. The other one now stands still, so nothing
-            // more is shown of it. Whoever does not find it may go on from there.
+            // more is shown of it. Whoever does not find it may go on from there, and whoever
+            // has it in sight from afar may shoot from there.
             let mut nearest = f32::INFINITY;
             for _ in 0..3 {
                 let resolved = sim
@@ -346,7 +369,7 @@ fn a_bot_goes_for_an_enemy_that_only_a_trail_tells_of() {
                     informed_plan(&sim, &resolved.state, &resolved.trace, 0, style, &memory);
             }
             assert!(
-                nearest < distance(start, gone_to) - 2.0,
+                nearest < distance(start, gone_to) - 2.0 || state.players[1].health < 10_000,
                 "{style:?}: from {start:?} to {nearest} m from {gone_to:?}"
             );
         }

@@ -5,7 +5,7 @@
   --waiting: #f2b632;
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
-  --reserved: #ff6a3d;
+  --watch: #1f7a45;
   --burst: #25e6ff;
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
@@ -374,11 +374,6 @@ body[data-pointer-locked] .sandbox-hint,
   font-weight: 700;
 }
 
-.sandbox-readout small {
-  color: var(--reserved);
-  font-size: 13px;
-}
-
 .sandbox-timeline {
   position: relative;
   height: 32px;
@@ -417,12 +412,25 @@ body[data-pointer-locked] .sandbox-hint,
   background: var(--unspent);
 }
 
-.sandbox [data-kind="reserved"] {
-  background: repeating-linear-gradient(
-    -45deg,
-    var(--reserved) 0 8px,
-    #b8421d 8px 12px
-  );
+/* A band along the bottom for each time that a zone is up, whatever else goes on. */
+.sandbox-timeline [data-testid="timeline-watch"] {
+  position: absolute;
+  bottom: 0;
+  display: flex;
+  box-sizing: border-box;
+  justify-content: flex-end;
+  height: 14px;
+  border: 1px solid #08130c;
+  background: var(--watch);
+}
+
+.sandbox-timeline [data-testid="timeline-watch"] > div,
+.sandbox [data-kind="settled"] {
+  background: var(--zone-live);
+}
+
+.sandbox [data-kind="watch"] {
+  background: var(--watch);
 }
 
 /* A band along the top, as a burst can be of any kind. */
@@ -457,6 +465,7 @@ body[data-pointer-locked] .sandbox-hint,
   justify-content: space-between;
   margin-top: 4px;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .sandbox-legend i {

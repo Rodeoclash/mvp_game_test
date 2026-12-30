@@ -6,16 +6,18 @@
 mod common;
 
 use common::{
-    EAST, FORWARD, IDLE, JUMP, NORTH, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, forward, idle,
-    length, match_of, play, player, scenarios, sim, sim_with,
+    EAST, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, decode_trace,
+    forward, idle, length, match_of, play, player, scenarios, sim, sim_with,
 };
-use fps_sim::plan::Frame;
-use fps_sim::state::{Bullet, Focus, Player, State};
+use fps_sim::plan::{Frame, Zone};
+use fps_sim::state::{Bullet, Focus, Player, State, Watch};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
 
-/// Constants under which a zone fires as soon as there is a target.
-const AT_ONCE: [(&str, f64); 4] = [
+/// Constants under which a zone fires as soon as there is a target, and does not slow
+/// anyone.
+const AT_ONCE: [(&str, f64); 5] = [
+    ("watch_move_factor", 1.0),
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_self_speed_ticks", 0.0),
@@ -423,10 +425,11 @@ fn looking(off: i32) -> Player {
 
 #[test]
 fn aiming_takes_longer_for_a_large_zone_a_moving_shooter_and_a_target_off_the_centre() {
-    // Zones reserve nothing here, so that the shooter can move under a large one.
+    // Zones neither slow the shooter nor settle here.
     let free = [
         ("player_health", 1000.0),
-        ("zone_max_reserve_fraction", 0.0),
+        ("watch_move_factor", 1.0),
+        ("aim_settle_ticks", 0.0),
     ];
     let sim = sim_with(&free);
     let at_once = sim_with(&[&AT_ONCE[..], &free].concat());
@@ -466,7 +469,11 @@ fn aiming_takes_longer_for_a_large_zone_a_moving_shooter_and_a_target_off_the_ce
 
 #[test]
 fn once_it_has_fired_it_goes_on_whatever_the_shooter_does() {
-    let sim = sim_with(&[("player_health", 1000.0), ("aim_self_speed_ticks", 100.0)]);
+    let sim = sim_with(&[
+        ("player_health", 1000.0),
+        ("aim_self_speed_ticks", 200.0),
+        ("aim_settle_ticks", 0.0),
+    ]);
     let mut state = match_of(&[looking(0), player(TARGET, SOUTH)]);
     state.players[1].health = 1000;
     let plan = |stands| idle().hold(IDLE, stands).hold(FORWARD, 60 - stands);
@@ -506,8 +513,7 @@ fn the_trace_tells_how_far_the_aim_is() {
     let walk = idle().hold(IDLE, 25).hold(FORWARD, 20);
     let turn = idle().hold(IDLE, 50).turn(6000, 0);
     let plans = [turn.watch(AT_TARGET, 2.25), idle(), walk];
-    let sim = sim_with(&[&SLOW[..], &[("zone_max_reserve_fraction", 0.0)]].concat());
-    let shown = progress(&play(&sim, &state, &plans).1);
+    let shown = progress(&play(&slow_sim(), &state, &plans).1);
     let changed = shown.iter().rposition(|progress| *progress == part(1));
     let changed = changed.unwrap();
     assert!(changed > 25, "{shown:?}");
@@ -748,23 +754,182 @@ fn bullets_that_leave_the_level_disappear() {
 }
 
 #[test]
-fn reservation_leaves_the_frames_it_says() {
-    let sim = sim();
-    let state = sim.initial_state(1, 0).unwrap();
-    for (radius, reserved) in [(0.5, 0), (2.25, 24), (4.0, 48)] {
-        assert_eq!(sim.zone_reserved_ticks(radius), Ok(reserved));
-        let plan = |ticks| forward(ticks).watch(AT_TARGET, radius).encode();
-        let room = TICKS - reserved as usize;
-        assert_eq!(sim.validate_plan(&state, 0, &plan(room)), Ok(()));
-        assert!(sim.validate_plan(&state, 0, &plan(room + 1)).is_err());
+fn a_zone_fires_only_between_its_ticks() {
+    let sim = quick_sim_of_the_tough();
+    let state = tough_duel();
+    let plan = idle()
+        .watch_during(5..20, AT_TARGET, 1.0)
+        .watch_during(40..41, AT_TARGET, 1.0)
+        .watch_during(58..60, AT_TARGET, 1.0);
+    let (end, ticks) = play(&sim, &state, &[plan.clone(), idle()]);
+    assert_eq!(shot_ticks(&ticks), [5, 11, 17, 40, 58]);
+    for (tick, record) in ticks.iter().enumerate() {
+        let point = record.players[0];
+        let is_up = plan.is_up(tick);
+        assert_eq!((point.zone_up, point.zone_live), (is_up, is_up), "{tick}");
+        assert_eq!(point.aim_progress > 0, is_up, "{tick}");
     }
-    assert_eq!(sim.zone_reserved_ticks(4.1), Err(SimError::PlanBadZone));
+    // It is still up in the state, and yet the next slice begins without one.
+    let watch = end.players[0].watch.unwrap();
+    assert_eq!((watch.zone.anchor, watch.age), (AT_TARGET, 2));
+    let (end, ticks) = play(&sim, &end, &[idle(), idle()]);
+    assert!(shot_ticks(&ticks).is_empty());
+    assert_eq!(end.players[0].watch, None);
+}
 
-    let over_budget = forward(13).watch(AT_TARGET, 4.0).encode();
+#[test]
+fn a_zone_that_is_up_slows_the_walk_and_nothing_else() {
+    let sim = sim();
+    let walked = |banked, plan: Plan| {
+        let mut state = match_of(&[player(SHOOTER, NORTH)]);
+        state.players[0].banked = banked;
+        let preview = sim.preview(&state.encode(), 0, &plan.encode()).unwrap();
+        let (end, ticks) = play(&sim, &state, &[plan]);
+        assert_eq!(decode_trace(&preview.trace), ticks);
+        let ghost = State::decode(&preview.state).unwrap().players[0];
+        assert_eq!(
+            (ghost.pos, ghost.watch),
+            (end.players[0].pos, end.players[0].watch)
+        );
+        SHOOTER[2] - end.players[0].pos[2]
+    };
+    // Its anchor is out of sight, which makes no difference.
+    let behind = [-16.0, 0.9, 19.0];
+    for (banked, plan, expected) in [
+        (0, forward(60), 7.0),
+        (0, forward(60).watch(behind, 1.0), 3.5),
+        (0, forward(60).watch(AT_TARGET, 4.0), 3.5),
+        // A burst as well.
+        (60, forward(60).watch(AT_TARGET, 1.0), 5.25),
+        (
+            0,
+            forward(60)
+                .watch_during(10..20, AT_TARGET, 1.0)
+                .watch_during(50..60, AT_TARGET, 1.0),
+            7.0 * 50.0 / 60.0,
+        ),
+    ] {
+        let actual = walked(banked, plan.clone());
+        assert!(
+            (actual - expected).abs() < 0.02,
+            "{actual} {expected} {plan:?}"
+        );
+    }
+
+    // It turns as fast, and jumps as high.
+    let state = match_of(&[player(SHOOTER, NORTH)]);
+    let plan = idle().turn(9000, 0).hold(JUMP, 1);
+    let [free, watching] = [plan.clone(), plan.watch(AT_TARGET, 1.0)].map(|plan| {
+        let (_, ticks) = play(&sim, &state, &[plan]);
+        ticks
+            .iter()
+            .map(|tick| (tick.players[0].yaw, tick.players[0].pos))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(free, watching);
+}
+
+#[test]
+fn a_zone_settles_and_every_new_one_starts_again() {
+    // 6 ticks of aiming that go away within 20.
+    let sim = sim_with(&[("player_health", 1000.0)]);
+    let mut state = tough_duel();
+    state.players[0].pitch = -286;
+    // The target steps into the zone once that has been live for so many ticks. It is
+    // aimed at from the tick `appears` on.
+    let first_shot = |zone_from: usize, watch: Option<Watch>| {
+        let mut state = state.clone();
+        state.players[0].watch = watch;
+        let hidden = [-10.0, 0.0, 2.0];
+        state.players[1] = Player {
+            health: 1000,
+            ..player(hidden, WEST)
+        };
+        let plan = match watch {
+            Some(_) => idle().keep_until(60),
+            None => idle().watch_during(zone_from..60, AT_TARGET, 1.0),
+        };
+        let (_, ticks) = play(&sim, &state, &[plan, forward(60)]);
+        let appears = ticks
+            .iter()
+            .position(|tick| tick.players[0].aim_progress > 0);
+        (appears.unwrap(), shot_ticks(&ticks)[0])
+    };
+    let (appears, shot) = first_shot(0, None);
+    assert!(appears > 20, "{appears}");
+    // Only the size of the zone still counts: 6 * 0.5 / 3.5 = 0.86 of a tick.
+    let settled = shot - appears;
+    assert!(settled <= 2, "{settled}");
+    // Raised anew just as it comes, it takes longer.
+    let (again, shot) = first_shot(appears, None);
+    assert_eq!(again, appears);
+    let fresh = shot - appears;
+    assert!(fresh >= settled + 3, "{fresh}");
+    // Kept from the slice before, it has settled.
+    let zone = Zone {
+        anchor: AT_TARGET,
+        radius: 1.0,
+    };
     assert_eq!(
-        sim.resolve(&state, &over_budget),
-        Err(SimError::PlanOverBudget)
+        first_shot(0, Some(Watch { zone, age: 20 })),
+        (appears, appears + settled)
     );
+
+    // On somebody who stands there all the time, the zone gets faster meanwhile: it fires
+    // after `n` ticks as soon as 6 * (1 - n / 20) + 0.86 <= n. The next one starts from
+    // the beginning, though the weapon was ready.
+    let plan = idle()
+        .watch_during(0..30, AT_TARGET, 1.0)
+        .watch_during(30..60, AT_TARGET, 1.0);
+    let (_, ticks) = play(&sim, &state, &[plan, idle()]);
+    let shots = shot_ticks(&ticks);
+    assert_eq!(shots[0], 5);
+    assert_eq!(shots.iter().find(|tick| **tick >= 30), Some(&35));
+}
+
+#[test]
+fn a_zone_settles_only_while_it_is_live() {
+    let sim = sim();
+    // Turned away for a while.
+    let plan = idle().turn(9000, 0).turn(-9000, 0).watch(AT_TARGET, 1.0);
+    let (end, ticks) = play(&sim, &match_of(&[player(SHOOTER, NORTH)]), &[plan]);
+    let live = ticks.iter().filter(|tick| tick.players[0].zone_live);
+    let live = live.count();
+    assert!((40..55).contains(&live), "{live}");
+    assert_eq!(usize::from(end.players[0].watch.unwrap().age), live);
+}
+
+#[test]
+fn a_kept_zone_goes_on_as_if_there_were_no_boundary() {
+    let sim = sim_with(&[("player_health", 1000.0)]);
+    let start = tough_duel();
+    let raise = idle().watch_during(57..60, AT_TARGET, 1.0);
+    let (between, _) = play(&sim, &start, &[raise, idle()]);
+    let watch = between.players[0].watch.unwrap();
+    assert_eq!(watch.age, 3);
+    let (end, ticks) = play(&sim, &between, &[idle().keep_until(20), idle()]);
+    // Aimed at for 3 ticks already, of the 6 that it takes.
+    assert_eq!(shot_ticks(&ticks), [3, 9, 15]);
+    assert_eq!(end.players[0].watch, None);
+    let (end, _) = play(&sim, &between, &[idle().keep_until(60), idle()]);
+    let kept = end.players[0].watch.unwrap();
+    assert_eq!((kept.zone, kept.age), (watch.zone, 63));
+
+    // A new one at the same place starts again.
+    let (_, ticks) = play(&sim, &between, &[idle().watch(AT_TARGET, 1.0), idle()]);
+    assert_eq!(shot_ticks(&ticks)[0], 6);
+
+    // Without a zone there is nothing to keep.
+    let plan = idle().keep_until(20).encode();
+    assert_eq!(
+        sim.resolve(&start.encode(), &[plan.clone(), idle().encode()].concat()),
+        Err(SimError::PlanNothingToKeep)
+    );
+    assert_eq!(
+        sim.preview(&start.encode(), 0, &plan),
+        Err(SimError::PlanNothingToKeep)
+    );
+    assert!(sim.validate_plan(&between.encode(), 0, &plan).is_ok());
 }
 
 #[test]
@@ -882,8 +1047,10 @@ fn the_aim_leads_a_target_that_moves_and_shots_go_there() {
 
 /// Constants under which all zones take the same time to aim, at players who survive the
 /// shots.
-const SLOW: [(&str, f64); 5] = [
+const SLOW: [(&str, f64); 7] = [
     ("aim_base_ticks", AIMING as f64),
+    ("aim_settle_ticks", 0.0),
+    ("watch_move_factor", 1.0),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_self_speed_ticks", 0.0),
     ("aim_off_centre_ticks", 0.0),
@@ -966,8 +1133,13 @@ fn the_wait_goes_on_over_a_slice_boundary() {
     let (_, expected) = play(&sim, &tough_duel(), &watching);
     let one_tick = sim_with(&[&SLOW[..], &[("action_seconds", 1.0 / 60.0)]].concat());
     let mut state = tough_duel();
-    for expected in &expected {
-        let (next, ticks) = play(&one_tick, &state, &watching);
+    for (tick, expected) in expected.iter().enumerate() {
+        let watching = if tick == 0 {
+            idle().watch_during(0..1, AT_TARGET, 1.0)
+        } else {
+            idle().keep_until(1)
+        };
+        let (next, ticks) = play(&one_tick, &state, &[watching, idle()]);
         assert_eq!(ticks[0].events, expected.events);
         let progress = [&ticks[0], expected].map(|tick| tick.players[0].aim_progress);
         assert_eq!(progress[0], progress[1]);
@@ -981,11 +1153,15 @@ fn the_wait_goes_on_over_a_slice_boundary() {
         ticks: 5,
         has_fired: false,
     });
-    let first_shot = |state: &State| shot_ticks(&play(&sim, state, &watching).1)[0];
-    assert_eq!(first_shot(&state), 10);
-    // Without a zone in between it starts again.
-    let between = play(&sim, &state, &[idle(), idle()]).0;
-    assert_eq!(first_shot(&between), AIMING);
+    let zone = Zone {
+        anchor: AT_TARGET,
+        radius: 1.0,
+    };
+    state.players[0].watch = Some(Watch { zone, age: 5 });
+    let first_shot = |plan| shot_ticks(&play(&sim, &state, &[plan, idle()]).1)[0];
+    assert_eq!(first_shot(idle().keep_until(60)), 10);
+    // With another zone it starts again.
+    assert_eq!(first_shot(idle().watch(AT_TARGET, 1.0)), AIMING);
 }
 
 #[test]

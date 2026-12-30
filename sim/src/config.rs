@@ -39,11 +39,13 @@ pub struct Config {
     pub fov_deg: f32,
     pub zone_min_radius: f32,
     pub zone_max_radius: f32,
-    /// Share of the slice that the largest zone reserves.
-    pub zone_max_reserve_fraction: f32,
-    /// For how long a zone has to be on the same target before it fires at it, with
-    /// everything in the shooter's favour. The three below add to it.
+    /// What the walking speed is multiplied by while a zone is up.
+    pub watch_move_factor: f32,
+    /// For how long a zone that has just been raised has to be on the same target before
+    /// it fires at it, with everything in the shooter's favour. The three below add to it.
     pub aim_base_ticks: u16,
+    /// The age at which nothing is left of that. With 0 it never gets less.
+    pub aim_settle_ticks: u16,
     /// For the largest zone.
     pub aim_zone_radius_ticks: u16,
     /// For a shooter who moves at `move_speed`.
@@ -110,13 +112,13 @@ impl Config {
             config.fov_deg,
             config.zone_min_radius,
             config.zone_max_radius,
+            config.watch_move_factor,
             config.bullet_speed,
             config.grenade_speed,
             config.grenade_radius,
             config.grenade_body_radius,
         ];
         let not_negative = [
-            config.zone_max_reserve_fraction,
             config.grenade_restitution,
             config.grenade_friction,
             config.grenade_roll_damping,
@@ -137,7 +139,7 @@ impl Config {
             || config.eye_height > config.player_height
             || config.fov_deg >= 180.0
             || config.zone_max_radius <= config.zone_min_radius
-            || config.zone_max_reserve_fraction > 1.0
+            || config.watch_move_factor > 1.0
             || config.fire_interval_ticks == 0
             || config.bullet_damage == 0
             || config.player_health == 0
@@ -193,27 +195,27 @@ impl Config {
         (radius - min) / (max - min)
     }
 
-    /// For how many ticks a zone of `radius` has to be on the same target before it
-    /// fires at it. `speed` is the length of the shooter's whole velocity, falling
-    /// included, and `off_centre` the angle in radians between the middle of the view
-    /// and the target. Half a tick rounds up.
-    pub fn aim_ticks(&self, radius: f32, speed: f32, off_centre: f32) -> u16 {
+    /// For how many ticks a zone of `radius` that has been live for `age` ticks has to be
+    /// on the same target before it fires at it. `speed` is the length of the shooter's
+    /// whole velocity, falling included, and `off_centre` the angle in radians between the
+    /// middle of the view and the target. Half a tick rounds up.
+    pub fn aim_ticks(&self, radius: f32, age: u16, speed: f32, off_centre: f32) -> u16 {
         let share = |value: f32, of: f32| f64::from(value) / f64::from(of);
-        let ticks = f64::from(self.aim_base_ticks)
+        let settled = if self.aim_settle_ticks == 0 {
+            0.0
+        } else {
+            (f64::from(age) / f64::from(self.aim_settle_ticks)).min(1.0)
+        };
+        let ticks = f64::from(self.aim_base_ticks) * (1.0 - settled)
             + f64::from(self.aim_zone_radius_ticks) * self.zone_size(radius)
             + f64::from(self.aim_self_speed_ticks) * share(speed, self.move_speed)
             + f64::from(self.aim_off_centre_ticks) * share(off_centre, self.half_fov()).min(1.0);
         libm::round(ticks) as u16
     }
 
-    /// Ticks at the end of the slice that a zone of `radius` takes from the
-    /// plan. Half a tick rounds up.
-    pub fn zone_reserved_ticks(&self, radius: f32) -> Result<u16, SimError> {
-        if !(self.zone_min_radius..=self.zone_max_radius).contains(&radius) {
-            return Err(SimError::PlanBadZone);
-        }
-        let share = f64::from(self.zone_max_reserve_fraction) * self.zone_size(radius);
-        Ok((f64::from(self.ticks_per_slice) * share).round() as u16)
+    /// Whether a zone can be that large.
+    pub fn is_zone_radius(&self, radius: f32) -> bool {
+        (self.zone_min_radius..=self.zone_max_radius).contains(&radius)
     }
 }
 
@@ -313,6 +315,7 @@ mod tests {
             "fov_deg",
             "zone_min_radius",
             "zone_max_radius",
+            "watch_move_factor",
             "bullet_speed",
             "grenade_speed",
             "grenade_radius",
@@ -332,7 +335,6 @@ mod tests {
     #[test]
     fn weights_may_be_zero_but_not_negative() {
         for key in [
-            "zone_max_reserve_fraction",
             "grenade_restitution",
             "grenade_friction",
             "grenade_roll_damping",
@@ -370,6 +372,7 @@ mod tests {
         }
         // A zone may fire at once.
         for key in [
+            "aim_settle_ticks",
             "aim_base_ticks",
             "aim_zone_radius_ticks",
             "aim_self_speed_ticks",
@@ -396,7 +399,7 @@ mod tests {
             ("eye_height", 1.8, 1.81),
             ("fov_deg", 179.0, 180.0),
             ("zone_min_radius", 3.9, 4.0),
-            ("zone_max_reserve_fraction", 1.0, 1.01),
+            ("watch_move_factor", 1.0, 1.01),
             ("grenade_restitution", 1.0, 1.01),
             ("grenade_body_radius", 0.4, 0.41),
         ] {
@@ -410,26 +413,41 @@ mod tests {
     }
 
     #[test]
-    fn reservation_grows_linearly_with_the_radius() {
+    fn zones_have_a_smallest_and_a_largest_radius() {
         let config = Config::parse(CONFIG).unwrap();
-        // 60 * 0.8 * (r - 0.5) / 3.5
-        for (radius, ticks) in [
-            (0.5, 0),
-            // 0.48 and 0.51
-            (0.535, 0),
-            (0.5375, 1),
-            (1.0, 7),
-            (2.25, 24),
-            (4.0, 48),
-        ] {
-            assert_eq!(config.zone_reserved_ticks(radius), Ok(ticks), "{radius}");
+        for radius in [0.5, 2.25, 4.0] {
+            assert!(config.is_zone_radius(radius), "{radius}");
         }
         for radius in [0.49, 4.01, -1.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(
-                config.zone_reserved_ticks(radius),
-                Err(SimError::PlanBadZone),
-                "{radius}"
-            );
+            assert!(!config.is_zone_radius(radius), "{radius}");
+        }
+    }
+
+    #[test]
+    fn a_zone_settles_until_nothing_is_left_of_the_base() {
+        let with = |base: u16, settle: u16| {
+            let mut json: Value = serde_json::from_slice(CONFIG).unwrap();
+            json["aim_base_ticks"] = json!(base);
+            json["aim_settle_ticks"] = json!(settle);
+            Config::parse(json.to_string().as_bytes()).unwrap()
+        };
+        let config = with(10, 20);
+        for (age, ticks) in [
+            (0, 10),
+            (1, 10),
+            (2, 9),
+            (10, 5),
+            (19, 1),
+            (20, 0),
+            (900, 0),
+        ] {
+            assert_eq!(config.aim_ticks(0.5, age, 0.0, 0.0), ticks, "{age}");
+            // What a large zone adds stays.
+            assert_eq!(config.aim_ticks(4.0, age, 0.0, 0.0), ticks + 6, "{age}");
+        }
+        // With 0 there is no settling.
+        for age in [0, 1, 900] {
+            assert_eq!(with(10, 0).aim_ticks(0.5, age, 0.0, 0.0), 10);
         }
     }
 
@@ -462,7 +480,7 @@ mod tests {
             (0.5, 10.5, 0.0, 35),
             (0.5, 0.0, 2.0 * edge, 45),
         ] {
-            let actual = config.aim_ticks(radius, speed, off_centre);
+            let actual = config.aim_ticks(radius, 0, speed, off_centre);
             assert_eq!(actual, ticks, "{radius} {speed} {off_centre}");
         }
     }

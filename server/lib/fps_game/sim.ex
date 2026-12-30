@@ -23,10 +23,11 @@ defmodule FpsGame.Sim do
     10 => :plan_turn_rate,
     11 => :bad_player_index,
     12 => :plan_bad_zone,
-    13 => :plan_over_budget,
     14 => :plan_bad_throw,
     15 => :bad_bot_style,
-    16 => :bad_trace
+    16 => :bad_trace,
+    17 => :plan_bad_window,
+    18 => :plan_nothing_to_keep
   }
 
   # In the order of their numbers in the compiled module.
@@ -54,17 +55,18 @@ defmodule FpsGame.Sim do
           | :plan_turn_rate
           | :bad_player_index
           | :plan_bad_zone
-          | :plan_over_budget
           | :plan_bad_throw
           | :bad_bot_style
           | :bad_trace
+          | :plan_bad_window
+          | :plan_nothing_to_keep
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
 
   @typedoc """
   The outcome of a preview. `trace` covers only the previewed player. `zone_live` tells whether the
-  plan's zone is live in `state`.
+  plan has a zone up in the tick after its frames that could fire from where the player ends up.
   """
   @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
 
@@ -153,15 +155,6 @@ defmodule FpsGame.Sim do
   """
   @spec turn_cap(t()) :: non_neg_integer()
   def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
-
-  @doc "Ticks that an overwatch zone of `radius` metres takes from the frames of its plan."
-  @spec zone_reserved_ticks(t(), radius :: float()) :: {:ok, non_neg_integer()} | {:error, error()}
-  def zone_reserved_ticks(%__MODULE__{} = sim, radius) when is_float(radius) do
-    with :ok <- to_result(call_returning!(sim, "sim_zone_reserved_ticks", [radius])) do
-      <<ticks::little-32>> = read_output(sim)
-      {:ok, ticks}
-    end
-  end
 
   @doc "The state at match start, with each player standing at the spawn of the same index."
   @spec initial_state(t(), player_count :: pos_integer(), seed()) ::
@@ -299,8 +292,8 @@ defmodule FpsGame.Sim do
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
   `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
-  fires. Previewing two plans in turn equals previewing their concatenation, if both name the same
-  zone. Only the length of each plan is limited, not the total.
+  fires. Previewing two plans in turn equals previewing their concatenation, if the second keeps
+  the zone that the first leaves up. Only the length of each plan is limited, not the total.
   """
   @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, previewed()} | {:error, error()}

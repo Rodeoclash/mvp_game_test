@@ -83,6 +83,8 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
         let (mut bots, mut again) = (Bots::new(6), Bots::new(6));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
         let (mut throwers, mut bursts, mut heights) = (0, 0, [0; 2]);
+        // By style, the plans with windows, with some time without one, and with a kept one.
+        let mut habits = [[0; 3]; Style::ALL.len()];
         for slice in 0..60 {
             // Every ten slices another one, so that each gets into every situation.
             let style_of = |player| Style::ALL[(player + slice / 10) % Style::ALL.len()];
@@ -90,7 +92,20 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             assert_eq!(plans, again.plan(&sim, &state, style_of));
             assert_eq!(bots.memories, again.memories);
             throwers += plans.iter().filter(|plan| throws(plan)).count();
+            for (player, plan) in plans.iter().enumerate() {
+                let habits = &mut habits[(player + slice / 10) % Style::ALL.len()];
+                habits[0] += usize::from(!plan.windows.is_empty());
+                habits[1] += usize::from((0..60).any(|tick| !plan.is_up(tick)));
+                habits[2] += usize::from(plan.windows.iter().any(|window| window.kept));
+            }
             let (next, ticks) = bots.play(&sim, &state, &plans);
+            for (tick, record) in ticks.iter().enumerate() {
+                for event in &record.events {
+                    if matches!(event.kind, EventKind::Shot { .. }) {
+                        assert!(plans[usize::from(event.owner)].is_up(tick));
+                    }
+                }
+            }
             again.trace.clone_from(&bots.trace);
             shots += count(&ticks, |kind| matches!(kind, EventKind::Shot { .. }));
             kills += count(&ticks, |kind| {
@@ -104,8 +119,19 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             }
             state = next;
         }
+        for (style, [watched, ran, kept]) in Style::ALL.iter().zip(habits) {
+            println!("{map} {style:?}: {watched} with a zone, {ran} not always, {kept} kept");
+            assert!(watched > 0, "{map} {style:?}");
+            // The camper always has one up, and lets it be while nothing changes.
+            if *style == Style::Camper {
+                assert!(ran == 0 && kept > 0, "{map}: {ran} {kept}");
+            } else {
+                assert!(ran > 0, "{map} {style:?}");
+            }
+        }
         assert!(
-            shots > 50 && kills > 5 && bursts > 100,
+            // Whoever watches banks nothing.
+            shots > 50 && kills > 5 && bursts > 30,
             "{map}: {shots} shots, {kills} kills, {bursts} bursts"
         );
         assert!(
@@ -191,7 +217,9 @@ fn plans_are_valid_whatever_the_constants() {
             ("grenade_fuse_ticks", 300.0),
             ("grenade_cooldown_slices", 0.0),
         ],
-        &[("zone_max_reserve_fraction", 1.0)],
+        &[("watch_move_factor", 1.0), ("aim_settle_ticks", 0.0)],
+        &[("watch_move_factor", 0.01), ("aim_settle_ticks", 900.0)],
+        &[("action_seconds", 1.5)],
         &[("arena_scale", 20.0)],
         &[("arena_scale", 0.05)],
         &[("action_seconds", 0.02)],
@@ -251,10 +279,16 @@ const IN_THE_EAST: [f32; 3] = [3.0, 0.0, 13.5];
 /// Behind the wall north of the corridor.
 const BEHIND_THE_WALL: [f32; 3] = [3.0, 0.0, 9.0];
 
-/// Whether the plan watches the middle of the body of someone at `feet`.
+/// Whether the plan has a zone up at some time, within so many metres of the middle of the
+/// body of someone at `feet`.
+fn watches_within(metres: f32, plan: &Plan, feet: [f32; 3]) -> bool {
+    let middle = [feet[0], feet[1] + 0.9, feet[2]];
+    let mut windows = plan.windows.iter();
+    windows.any(|window| distance(window.zone.anchor, middle) < metres)
+}
+
 fn watches(plan: &Plan, feet: [f32; 3]) -> bool {
-    let zone = plan.zone.unwrap();
-    distance(zone.anchor, [feet[0], feet[1] + 0.9, feet[2]]) < 0.01
+    watches_within(0.01, plan, feet)
 }
 
 #[test]
@@ -290,13 +324,9 @@ fn a_bot_deals_with_an_enemy_as_soon_as_it_is_within_45_degrees_of_its_view() {
         for (off, is_seen) in [(4300, true), (-4300, true), (4700, false), (-4700, false)] {
             let state = corridor((EAST + off).rem_euclid(36000), IN_THE_EAST);
             let plan = bot_plan(&sim, &state.encode(), 0, style);
-            let reacts = if style == Style::Human {
-                // It does not aim as well.
-                let anchor = plan.zone.unwrap().anchor;
-                distance(anchor, [IN_THE_EAST[0], 0.9, IN_THE_EAST[2]]) < 2.0
-            } else {
-                watches(&plan, IN_THE_EAST)
-            };
+            // A human one does not aim as well.
+            let within = if style == Style::Human { 2.0 } else { 0.01 };
+            let reacts = watches_within(within, &plan, IN_THE_EAST);
             assert_eq!(reacts, is_seen, "{style:?} {off}: {plan:?}");
         }
     }
@@ -431,9 +461,12 @@ fn a_sieger_throws_at_who_does_not_look_its_way() {
     let mut state = corridor(EAST, IN_THE_EAST);
     state.players[1].yaw = EAST;
     let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(throws(&plan) && plan.zone.is_some(), "{plan:?}");
+    assert!(throws(&plan) && !plan.windows.is_empty(), "{plan:?}");
     // Without its zone, which would be faster.
-    let plan = Plan { zone: None, ..plan };
+    let plan = Plan {
+        windows: vec![],
+        ..plan
+    };
     let (next, _) = play(&sim, &state, &[plan, idle()]);
     let (_, ticks) = play(&sim, &next, &[idle(), idle()]);
     let hits = ticks.iter().flat_map(|tick| &tick.events);
@@ -693,7 +726,8 @@ fn a_perch_over_the_lobby_is_used_by_an_adaptive_bot() {
 #[test]
 fn an_adaptive_bot_beats_the_plain_styles() {
     // Both sides of a short match against each. Any one of them is too short to say
-    // much, but all of them together are not.
+    // much, but all of them together are not. The camper wins its own, as whoever comes
+    // to it has no zone up on the way.
     let sim = sim_on_with(ARENA, &QUICK);
     let mut frags = [0; 2];
     for plain in &Style::ALL[..5] {
@@ -718,8 +752,10 @@ fn an_adaptive_bot_beats_the_plain_styles() {
     assert!(2 * frags[0] > 3 * frags[1], "{frags:?}");
 }
 
-/// The constants of the test config with fights as quick as in the game.
-const QUICK: [(&str, f64); 4] = [
+/// The constants of the test config with slices as long and fights as quick as in the game.
+const QUICK: [(&str, f64); 6] = [
+    ("action_seconds", 1.5),
+    ("grenade_fuse_ticks", 135.0),
     ("turn_rate_deg_per_s", 720.0),
     ("move_speed", 10.5),
     ("bullet_speed", 400.0),
@@ -731,11 +767,11 @@ fn a_human_bot_beats_each_of_the_plain_styles() {
     let sim = sim_on_with(ARENA, &QUICK);
     for plain in &Style::ALL[..5] {
         let mut frags = [0; 2];
-        for seed in 0..6 {
+        for seed in 0..12 {
             // From other places every time, and from both sides.
             let human = seed % 2;
             let mut state = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
-            let places = [[0, 3], [1, 6], [2, 7]][seed / 2];
+            let places = [[0, 3], [1, 6], [2, 7], [3, 1], [4, 0], [5, 2]][seed / 2];
             state.players = places.map(|place| state.players[place]).to_vec();
             let mut bots = Bots::new(2);
             for _ in 0..30 {

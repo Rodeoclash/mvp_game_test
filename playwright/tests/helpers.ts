@@ -3,11 +3,12 @@ import { expect, type Page } from "@playwright/test";
 // Software rendering is slow, and time in the sandbox slows down with it.
 export const PHASE_TIMEOUT_MS = 30_000;
 
-/** Ticks in a slice with the game's constants. */
-export const SLICE_TICKS = 60;
+/** Ticks in a second and in a slice with the game's constants. */
+export const TICK_RATE = 60;
+export const SLICE_TICKS = 90;
 
 /** Ticks from a throw to its blast, which is what an arc shows. */
-export const FUSE_TICKS = 90;
+export const FUSE_TICKS = 135;
 
 // Firefox reports it as an error when a page with a WebSocket is left.
 const LEFT_THE_PAGE = /was interrupted while the page was loading/;
@@ -203,6 +204,35 @@ export async function placeZone(page: Page): Promise<void> {
   await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
+/** Lowers the zone at this point of the plan. */
+export async function lowerZone(page: Page): Promise<void> {
+  await fakeLock(page);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await expect(page.getByTestId("zone-status")).toHaveText("down");
+}
+
+export interface Band {
+  start: number;
+  end: number;
+  settled: number;
+}
+
+/** The times in which a zone is up, as the timeline shows them. */
+export async function bandsOf(page: Page): Promise<Band[]> {
+  await waitForFrames(page, 3);
+  return page.getByTestId("timeline-watch").evaluateAll((bands) =>
+    bands.map((band) => {
+      const { start, end, settled } = (band as HTMLElement).dataset;
+      return {
+        start: Number(start),
+        end: Number(end),
+        settled: Number(settled),
+      };
+    }),
+  );
+}
+
 /** Arms a throw along the view, after turning it up by `degrees`. */
 export async function armThrow(page: Page, degrees: number): Promise<void> {
   await look(page, 0, -degrees);
@@ -252,6 +282,8 @@ export interface Trail {
   end: number[];
   died: boolean;
   firstTick: number;
+  /** In how many of its ticks the player had a zone up. */
+  watched: number;
 }
 
 /** The stretches in which the others were seen to go, as they are drawn right now. */
@@ -267,6 +299,7 @@ export async function drawnTrails(page: Page): Promise<Trail[]> {
       end: places.slice(3, 6),
       died: places[6] === 1,
       firstTick: places[7],
+      watched: places[8],
     };
   });
 }

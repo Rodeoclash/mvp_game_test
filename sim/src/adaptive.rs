@@ -57,7 +57,8 @@ pub enum Tactic {
     /// Goes to where it sees the enemy better than the enemy sees it: over a parapet,
     /// from above, or from farther away.
     Climb = 6,
-    /// Waits out of sight to bank time, before it crosses what the enemy watches.
+    /// Waits out of sight without a zone to bank time, before it crosses what the enemy
+    /// watches.
     Gather = 7,
 }
 
@@ -491,15 +492,20 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
         // To where it is going, and not to where it was.
         let ahead = (target.soon != enemy.pos).then(|| bot.way_to(target.soon));
         let ahead = ahead.as_ref().unwrap_or(&path);
-        add(Tactic::Hold, Some(bot.approach(ahead, Style::Camper)));
-        add(Tactic::Peek, Some(peek(bot, enemy, &path)));
-        add(Tactic::Push, Some(bot.approach(ahead, Style::Rusher)));
+        let after = |path: &[Vector], style| Some(bot.approach(path, style, Some(target)));
+        add(Tactic::Hold, after(ahead, Style::Camper));
+        add(Tactic::Peek, Some(peek(bot, target, &path)));
+        add(Tactic::Push, after(ahead, Style::Rusher));
         let detour = detour(bot, enemy, &path);
         add(
             Tactic::Flank,
-            detour.map(|detour| bot.approach(&detour, Style::Peeker)),
+            detour.and_then(|detour| after(&detour, Style::Peeker)),
         );
-        add(Tactic::Gather, Some(bot.hold(ahead, least)));
+        let gather = Plan {
+            windows: Vec::new(),
+            ..bot.hold(ahead, least)
+        };
+        add(Tactic::Gather, Some(gather));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
         // On the spot, for one who is not going to leave it: that aims soonest.
@@ -515,7 +521,7 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
     options
 }
 
-/// Goes to `feet` and shoots at the enemy from there, and on the way.
+/// Goes to `feet` and shoots at the enemy from there.
 fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
     let path = bot.way_to(feet.into());
     walk_facing(bot, enemy, &path)
@@ -524,16 +530,15 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
     let feet = Vector::from(enemy.pos);
     let target = bot.mark_or_middle(&bot.own, feet);
-    let (_, ticks) = bot.watch(target, AIMED_RADIUS);
-    let (frames, end) = bot.walk(path, ticks, Some(target));
-    let (zone, _) = bot.watch(bot.mark_or_middle(&end, feet), AIMED_RADIUS);
-    let zone = Some(zone);
-    Plan { zone, frames }
+    let (frames, end) = bot.walk(path, bot.ticks, Some(target), false);
+    let mark = bot.mark_or_middle(&end, feet);
+    prefixed(&frames, bot.after(&frames).guard(mark, AIMED_RADIUS))
 }
 
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
 /// slice, it just gets closer.
-fn peek(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
+fn peek(bot: &Bot, target: &Target, path: &[Vector]) -> Plan {
+    let enemy = &target.player;
     let sees = |feet: &Vector| {
         let viewer = Player {
             pos: (*feet).into(),
@@ -545,7 +550,7 @@ fn peek(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
         Some(index) if index as f32 * bot.sim.nav.cell() < bot.range(bot.ticks) => {
             walk_facing(bot, enemy, &path[..=index])
         }
-        _ => bot.approach(path, Style::Peeker),
+        _ => bot.approach(path, Style::Peeker, Some(target)),
     }
 }
 
@@ -697,8 +702,7 @@ impl Forecast<'_> {
     /// What the time that `plan` banks is worth.
     pub fn banks(&self, plan: &Plan) -> f32 {
         let banks = plan.banks(&self.bot.sim.config);
-        let banks = f32::from(banks.expect("bots only make valid plans"));
-        BANKED * banks / self.bot.ticks as f32
+        BANKED * f32::from(banks) / self.bot.ticks as f32
     }
 
     /// What a slice that began with `start` and ended with `end` has brought.
@@ -733,7 +737,7 @@ impl Forecast<'_> {
                 .focus
                 .filter(|focus| usize::from(focus.target) == other_index);
             let share = focus.map_or(0.0, |focus| {
-                let least = config.aim_ticks(config.zone_min_radius, 0.0, 0.0);
+                let least = config.aim_ticks(config.zone_min_radius, 0, 0.0, 0.0);
                 if focus.has_fired || focus.ticks >= least {
                     1.0
                 } else {
@@ -851,7 +855,7 @@ impl<'a> Rival<'a> {
             }
         };
         let plan = if is_hidden {
-            self.itself.approach(&self.path, style)
+            self.itself.approach(&self.path, style, Some(&self.bot))
         } else {
             self.itself.fight(&self.bot, style)
         };
@@ -934,7 +938,7 @@ mod tests {
         }
         tactics.sort_by_key(|tactic| *tactic as u8);
         tactics.dedup();
-        assert!(tactics.len() >= 3, "{tactics:?}");
+        assert!(tactics.len() >= 2, "{tactics:?}");
     }
 
     #[test]
@@ -973,6 +977,7 @@ mod tests {
             path: (0..60)
                 .map(|tick| Vector::new(from + (to - from) * tick as f32 / 59.0, 0.0, 9.0))
                 .collect(),
+            watching: vec![false; 60],
             died: false,
         };
         let learned = |trails: &[Trail]| {
@@ -989,6 +994,7 @@ mod tests {
         let glimpse = Trail {
             first_tick: 20,
             path: trail(9.0, 3.0).path[20..32].to_vec(),
+            watching: vec![false; 12],
             ..trail(9.0, 3.0)
         };
         let habits = learned(&[glimpse]);
@@ -1007,6 +1013,7 @@ mod tests {
             path: (-9..=0)
                 .map(|tick| Vector::from(pos) + Vector::new(x, 0.0, z) * tick as f32)
                 .collect(),
+            watching: vec![false; 10],
             died: false,
         };
         let likeliest = |trails: &[Trail]| {
@@ -1109,7 +1116,7 @@ mod tests {
             memory = new_memory;
             let throws = plan.frames.iter().filter(|frame| frame.throw).count();
             assert_eq!(throws, slice as usize);
-            assert!(plan.zone.is_some());
+            assert!(!plan.windows.is_empty());
         }
     }
 

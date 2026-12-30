@@ -25,7 +25,7 @@ use crate::state::{Player, State, put_vector, state_hash};
 use crate::trail::Trail;
 use crate::zone::facing;
 
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 const HEADER_LEN: usize = 33;
 const SIGHTING_LEN: usize = 22;
 const CHECKSUM_LEN: usize = 8;

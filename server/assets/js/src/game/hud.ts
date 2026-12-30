@@ -1,8 +1,8 @@
-import type { Vec3 } from "../wire";
+import { MAX_WATCHES, type Vec3, type Watch } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { Refusal, Session, ShownZone } from "./session";
+import type { Refusal, Session, SettlingWatch, ShownZone } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
 
@@ -13,10 +13,12 @@ const FEED_LINES = 5;
 
 const REFUSALS: Record<Refusal, string> = {
   no_surface: "Nothing to anchor a zone to there",
-  no_budget: "Not enough time left for that zone",
-  no_zone: "Place a zone first",
-  no_previous: "The last slice had no zone",
-  not_visible: "The last zone is out of sight from here",
+  no_time: "The slice is full",
+  too_many_zones: `Only ${MAX_WATCHES} zones fit into a plan`,
+  nothing_up: "No zone is up here",
+  kept_size: "A kept zone keeps its size: click to raise a new one",
+  nothing_to_keep: "No zone was up as the last slice ended",
+  not_at_start: "A zone can only be kept at the start of the plan",
   no_grenade: "Your next grenade is not ready yet",
   no_throw_budget: "No time left to throw a grenade",
 };
@@ -42,21 +44,20 @@ export class Hud {
   readonly #phase: HTMLElement;
   readonly #sliceIndex: HTMLElement;
   readonly #ticksUsed: HTMLElement;
-  readonly #ticksUsable: HTMLElement;
-  readonly #ticksReserved: HTMLElement;
   readonly #ticksPerSlice: HTMLElement;
   readonly #secondsUsed: HTMLElement;
-  readonly #secondsUsable: HTMLElement;
-  readonly #secondsReserved: HTMLElement;
+  readonly #secondsPerSlice: HTMLElement;
   readonly #position: HTMLElement;
   readonly #burstLeft: HTMLElement;
   readonly #burstBanks: HTMLElement;
   readonly #segments: HTMLElement;
+  readonly #watches: HTMLElement;
   readonly #playhead: HTMLElement;
   readonly #zone: HTMLElement;
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
   readonly #zoneAim: HTMLElement;
+  readonly #zoneAge: HTMLElement;
   readonly #grenade: HTMLElement;
   readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
@@ -71,7 +72,7 @@ export class Hud {
   readonly #events: HTMLElement;
   #drawnKinds: readonly TickKind[] | null = null;
   #drawnCount = 0;
-  #drawnReserved = 0;
+  #drawnWatches: readonly Watch[] = [];
   #noticeTimer = 0;
 
   constructor(root: HTMLElement, options: HudOptions) {
@@ -80,21 +81,20 @@ export class Hud {
     this.#phase = byTestId(root, "phase");
     this.#sliceIndex = byTestId(root, "slice-index");
     this.#ticksUsed = byTestId(root, "ticks-used");
-    this.#ticksUsable = byTestId(root, "ticks-usable");
-    this.#ticksReserved = byTestId(root, "ticks-reserved");
     this.#ticksPerSlice = byTestId(root, "ticks-per-slice");
     this.#secondsUsed = byTestId(root, "seconds-used");
-    this.#secondsUsable = byTestId(root, "seconds-usable");
-    this.#secondsReserved = byTestId(root, "seconds-reserved");
+    this.#secondsPerSlice = byTestId(root, "seconds-per-slice");
     this.#position = byTestId(root, "ghost-position");
     this.#burstLeft = byTestId(root, "burst-left");
     this.#burstBanks = byTestId(root, "burst-banks");
     this.#segments = byTestId(root, "timeline-segments");
+    this.#watches = byTestId(root, "timeline-watches");
     this.#playhead = byTestId(root, "playhead");
     this.#zone = byTestId(root, "zone");
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
     this.#zoneAim = byTestId(root, "zone-aim");
+    this.#zoneAge = byTestId(root, "zone-age");
     this.#grenade = byTestId(root, "grenade");
     this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
@@ -152,13 +152,22 @@ export class Hud {
     for (const part of this.#options.parts) part.update(session, constants);
   }
 
-  #updateZone({ zone }: Session, tickRate: number): void {
+  #updateZone(session: Session, tickRate: number): void {
+    const { zone } = session;
     const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
-    setText(this.#zoneRadius, zone ? `${zone.radius.toFixed(2)} m` : "");
-    const seconds = zone && (zone.aimTicks.least / tickRate).toFixed(2);
-    setText(this.#zoneAim, seconds ? `Aims in ${seconds} s at best` : "");
+    // Without a zone, this is about the next one, unless the plan is not on screen.
+    const isShown = zone !== null || session.phase === "planning";
+    const { radius, aimTicks } = zone ?? {
+      radius: session.nextRadius,
+      aimTicks: session.nextAimTicks,
+    };
+    setText(this.#zoneRadius, isShown ? `${radius.toFixed(2)} m` : "");
+    const aim = (aimTicks.now / tickRate).toFixed(2);
+    setText(this.#zoneAim, isShown ? `Aims in ${aim} s at best` : "");
+    setText(this.#zoneAge, zone ? ageText(zone, tickRate) : "");
+    this.#zoneAge.hidden = zone === null;
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
@@ -205,31 +214,31 @@ export class Hud {
     }
   }
 
-  #updateBudget({ slice, ticksPerSlice }: Session, tickRate: number): void {
+  #updateBudget(session: Session, tickRate: number): void {
+    const { slice, ticksPerSlice } = session;
     // The session only ever appends to `kinds` or replaces it, and all the rest
-    // follows from it and the reservation.
-    const { kinds, bursts, burst, reserved } = slice;
+    // follows from it and the watches.
+    const { kinds, bursts, burst, watches } = slice;
     if (
       kinds === this.#drawnKinds &&
       kinds.length === this.#drawnCount &&
-      reserved === this.#drawnReserved
+      watches === this.#drawnWatches
     ) {
       return;
     }
     this.#drawnKinds = kinds;
     this.#drawnCount = kinds.length;
-    this.#drawnReserved = reserved;
-    const usable = ticksPerSlice - reserved;
+    this.#drawnWatches = watches;
     setText(this.#ticksUsed, String(kinds.length));
-    setText(this.#ticksUsable, String(usable));
-    setText(this.#ticksReserved, String(reserved));
     setText(this.#ticksPerSlice, String(ticksPerSlice));
     setText(this.#secondsUsed, (kinds.length / tickRate).toFixed(2));
-    setText(this.#secondsUsable, (usable / tickRate).toFixed(2));
-    setText(this.#secondsReserved, (reserved / tickRate).toFixed(2));
+    setText(this.#secondsPerSlice, (ticksPerSlice / tickRate).toFixed(2));
     setText(this.#burstLeft, (burst.left / tickRate).toFixed(2));
     setText(this.#burstBanks, (burst.banks / tickRate).toFixed(2));
-    const spending = { kinds, bursts, burstLeft: burst.left, reserved };
+    this.#watches.replaceChildren(
+      ...session.settlingWatches.map((watch) => band(watch, ticksPerSlice)),
+    );
+    const spending = { kinds, bursts, burstLeft: burst.left };
     this.#segments.replaceChildren(
       ...buildTimeline(spending, ticksPerSlice).map(
         ({ kind, ticks, isBurst }) => {
@@ -246,8 +255,36 @@ export class Hud {
   }
 }
 
+/** A watch on the timeline, with the part in which it is settled inside. */
+function band(
+  { start, end, settledAt, isKept }: SettlingWatch,
+  ticksPerSlice: number,
+): HTMLElement {
+  const element = document.createElement("div");
+  element.dataset.testid = "timeline-watch";
+  element.dataset.start = String(start);
+  element.dataset.end = String(end);
+  element.dataset.settled = String(settledAt);
+  element.dataset.kept = String(isKept);
+  element.style.left = `${(100 * start) / ticksPerSlice}%`;
+  element.style.width = `${(100 * (end - start)) / ticksPerSlice}%`;
+  const settled = document.createElement("div");
+  settled.style.width = `${(100 * (end - settledAt)) / (end - start)}%`;
+  element.append(settled);
+  return element;
+}
+
+/** For how long a zone has been live. */
+function ageText({ age, aimTicks }: ShownZone, tickRate: number): string {
+  const { settleTicks } = aimTicks;
+  const isSettled = settleTicks > 0 && age >= settleTicks;
+  const text = `Watched for ${(age / tickRate).toFixed(2)} s`;
+  return isSettled ? `${text}, settled` : text;
+}
+
+/** Whether a zone is up, and what it does. */
 export function zoneStatus(zone: ShownZone | null): string {
-  if (!zone) return "none";
+  if (!zone) return "down";
   if (zone.aimed) return zone.aimed < 1 ? "aiming" : "locked";
   return zone.live ? "live" : "not live";
 }

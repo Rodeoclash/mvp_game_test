@@ -389,8 +389,9 @@ impl<'a> Watcher<'a> {
             let burst = now.burst_ticks as f32 / now.ticks.max(1) as f32;
             seat.habits.push(Habit::Burst, burst);
             let plan = &plans[index];
-            seat.habits.note(Habit::Zone, plan.zone.is_some());
-            if let Some(zone) = plan.zone {
+            seat.habits.note(Habit::Zone, !plan.windows.is_empty());
+            for window in &plan.windows {
+                let zone = window.zone;
                 let [x, y, z] = now.pos;
                 let eye = [x, y + self.rules.eye_height, z];
                 seat.habits.push(Habit::ZoneRadius, zone.radius);

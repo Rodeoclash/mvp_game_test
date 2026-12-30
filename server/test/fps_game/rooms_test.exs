@@ -18,7 +18,7 @@ defmodule FpsGame.RoomsTest do
     match_seconds: 600,
     max_players: 6,
     min_players: 2,
-    playback_speed: 1000,
+    playback_speed: 1500,
     empty_room_ttl_seconds: 60,
     maps: ["arena01", "campus01"],
     map: "arena01"
@@ -301,7 +301,7 @@ defmodule FpsGame.RoomsTest do
 
       :ok = put_plan(ann, walk(10))
       assert put_plan(ann, <<>>) == {:error, :bad_plan_encoding}
-      assert put_plan(ann, walk(61)) == {:error, :plan_too_long}
+      assert put_plan(ann, walk(91)) == {:error, :plan_too_long}
       assert put_plan(%{ann | token: "unknown"}, walk(1)) == {:error, :unknown_player}
       Enum.each([ann, bob], &set_ready/1)
 
@@ -315,7 +315,7 @@ defmodule FpsGame.RoomsTest do
       assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
 
       # Only the first player leaves time unused.
-      %{state: state} = play(players, [@empty_plan, walk(60)])
+      %{state: state} = play(players, [@empty_plan, walk(90)])
       submit([ann], [fast_turn])
       assert put_plan(bob, fast_turn) == {:error, :plan_turn_rate}
       Enum.each(players, &set_ready/1)
@@ -1011,7 +1011,8 @@ defmodule FpsGame.RoomsTest do
   defp turn_and_walk(ticks), do: encode_plan(List.duplicate(frame(1, 5 * ticks), ticks))
 
   defp watch_spawn_2 do
-    <<0::16, 1, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, 1.0::little-float-32>>
+    <<0::16, 1, 0::little-16, 90::little-16, 0, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32,
+      1.0::little-float-32>>
   end
 
   defp plan do

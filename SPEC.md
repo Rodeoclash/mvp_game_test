@@ -4,7 +4,7 @@ Working title: none yet. This spec covers the browser prototype only. Its single
 
 ## 1. Concept
 
-A multiplayer first-person shooter played in simultaneous turns. Every player plans one short slice of game time (1 second to start), then all plans resolve at once. Nobody aims and clicks at enemies. Instead each player marks a zone to watch, and their character fires automatically at any enemy who enters it.
+A multiplayer first-person shooter played in simultaneous turns. Every player plans one short slice of game time (1.5 seconds to start), then all plans resolve at once. Nobody aims and clicks at enemies. Instead each player marks a zone to watch, and their character fires automatically at any enemy who enters it.
 
 Goals:
 
@@ -19,7 +19,7 @@ A match is a sequence of slices. Each slice has two phases.
 ```mermaid
 flowchart LR
   P[Planning phase<br/>up to 20 s wall clock] -->|all Ready, or timer expires| R[Server resolves slice]
-  R --> A[Action phase<br/>1 s game time, shown at 0.5x]
+  R --> A[Action phase<br/>1.5 s game time, shown at 0.5x]
   A --> P
 ```
 
@@ -37,13 +37,13 @@ What a player sees while planning (enemies out of sight are not hidden yet, see 
 - Enemies in line of sight, frozen where the last slice ended, each with an indicator of the direction and speed they were moving at that moment.
 - Where the other players went in the slice just played, as far as the player had them in line of sight, so that one can guess where they go next: a thin line in the colour of each from a faint body at the start, with an arrowhead every 10 ticks whose spacing shows the speed. What counts is each tick by itself: from the eye of the player where they were then, whichever way they looked, to any point of the other's body. So somebody who crosses a doorway leaves only the piece in the doorway, and a way that was seen in parts is several pieces, never joined. A piece that ends with a death in sight ends in a cross. There is none for somebody who stayed within `TRAIL_MIN_DISTANCE` of where they began, in the first slice, or during the playback, and none of what happened after the player's own death. What is shown is a rule of the core (`sim_trails`), and bots are told the same. T hides these trails and shows them again, and `TRAIL_MODE` decides whether a match begins with them.
 - Bullets and grenades, frozen (section 5).
-- Around the ring of their own zone, an arc for the time that a zone of this size takes to aim, standing still and with the target in the centre of the view, as a share of the longest time possible. The panel of the zone says it in seconds.
+- Around the ring of their own zone while it is up, an arc for the time that it takes to aim right now, standing still and with the target in the centre of the view, as a share of the longest time possible. The panel of the zone says it in seconds, and for how long the zone has been live. The timeline has a band for each time that a zone is up, with the part marked in which it is settled.
 - Nothing about any other player's plan.
 
 ### 2.2 Action phase
 
 - The server resolves all plans together on a fixed timestep and sends each player the result.
-- Each client plays the result back in first person at `PLAYBACK_SPEED` (0.5x, so a 1 s slice takes 2 s to watch).
+- Each client plays the result back in first person at `PLAYBACK_SPEED` (0.5x, so a 1.5 s slice takes 3 s to watch).
 - When playback finishes, the next planning phase begins.
 - A meter around the ring of the player's own zone fills as they aim at a target in it. It is full, and turns white, from the first shot until the target is gone (section 4.3). Nothing shows how far the others have aimed.
 
@@ -56,23 +56,23 @@ The budget is the slice itself: `ACTION_SECONDS` of game time.
 - Holding the Wait key advances the clock with no movement, for plans such as "hold, then step out".
 - Being in the air advances the clock without any input. Only a slice that begins in mid-air stays frozen until the first input.
 - A throw takes one tick, in which the player can also walk and turn (section 5.1).
-- Time reserved for the overwatch zone is unavailable for movement (section 4.2).
+- A zone takes no time of its own, but while one is up the player walks more slowly (section 4.2).
 - Any time left at the end is spent standing still.
-- Time spent standing still is banked for the next slice (section 2.4).
+- Time spent standing still without a zone up is banked for the next slice (section 2.4).
 
-A large, prominent budget bar is always on screen during planning. It is drawn as a timeline of the slice, with segments for movement, turning on the spot, waiting, time in the air, unspent time, and the reservation of the zone. The timeline design must leave room for later actions that block firing, such as reloading and weapon switching.
+A large, prominent budget bar is always on screen during planning. It is drawn as a timeline of the slice, with segments for movement, turning on the spot, waiting, time in the air, and unspent time, and with a band for the time that a zone is up. The timeline design must leave room for later actions that block firing, such as reloading and weapon switching.
 
 ### 2.4 Banked time and burst
 
 Whoever waits gets to move faster afterwards. This rewards an ambush as well as a pause before crossing a doorway.
 
-- Every tick of a slice in which a living player does nothing, and which the zone does not reserve, is banked. Waiting and time left at the end both count. A tick spent turning or throwing does not.
-- What a slice banks replaces what was banked before, spent or not: `banked = ticks of the slice - reserved ticks - ticks spent on anything else`. So it is at most one slice's worth, and nothing builds up over several slices. A player who respawns has nothing banked.
-- In the next slice, the first `banked` ticks in which the player does anything are burst frames, also those spent turning on the spot. In them, the walking speed and the turn-rate cap are multiplied by `BURST_FACTOR`. Gravity, the speed of a jump, and everything else stay as they are.
+- Every tick of a slice in which a living player does nothing and has no zone up is banked. Waiting and time left at the end both count. A tick spent turning, throwing, or watching does not: a player rests or watches, not both.
+- What a slice banks replaces what was banked before, spent or not. So it is at most one slice's worth, and nothing builds up over several slices. A player who respawns has nothing banked.
+- In the next slice, the first `banked` ticks in which the player does anything are burst frames, also those spent turning on the spot. In them, the walking speed and the turn-rate cap are multiplied by `BURST_FACTOR`. Gravity, the speed of a jump, and everything else stay as they are. A burst frame with a zone up is slowed like any other (section 4.2).
 - A plan is still at most one slice long. A burst gets a player farther, not longer.
-- Moving faster makes shots less accurate, by the usual rule for the shooter's own speed (section 4.3). There is no special case for a burst.
+- Moving faster makes aiming take longer, by the usual rule for the shooter's own speed (section 4.3). There is no special case for a burst.
 
-With the start values, a player who did nothing for a whole slice covers 15.75 m in the next one instead of 10.5 m, and can turn 18 instead of 12 degrees per tick.
+With the start values, a player who did nothing for a whole slice covers 23.6 m in the next one instead of 15.75 m, and can turn 18 instead of 12 degrees per tick.
 
 ## 3. Controls
 
@@ -83,12 +83,12 @@ Desktop browser, mouse and keyboard, pointer lock. The first click on the view o
 | W A S D | Move the ghost; drains budget | None |
 | Mouse | Turn the ghost's view, at the turn-rate cap. Drains budget while the ghost stands, and comes free with a tick that is spent on something else. The cap is higher in a burst (section 2.4) | None (view follows the planned path, and the target while firing) |
 | Space | Jump | None |
-| F (hold) | Wait: advance the clock without moving, which banks time for the next slice | None |
-| Left click | Place the overwatch zone anchor on the world point under the crosshair. While a throw is armed, make the throw at this point of the plan instead, which takes one tick | None |
-| Mouse wheel | Resize the zone, also while a throw is armed; larger reserves more budget | None |
-| Right click | Take back the throw, armed or made. Without one, remove the zone | None |
+| F (hold) | Wait: advance the clock without moving, which banks time for the next slice. With a zone up this is watching in place, and banks nothing | None |
+| Left click | Raise the overwatch zone at this point of the plan, anchored on the world point under the crosshair. One that is already up is lowered there, and the new one starts to settle afresh. Before any time has passed, this moves it. A fourth in one plan is refused. While a throw is armed, make the throw at this point of the plan instead, which takes one tick | None |
+| Mouse wheel | Size of the zone that is up, for all the time that it is, or of the next one; also while a throw is armed. A kept zone keeps its size | None |
+| Right click | Take back the throw, armed or made. Without one, lower the zone at this point of the plan | None |
 | G | Arm the throw of a grenade, whose arc then follows the view (section 5.1). Pressing again takes it back, armed or made | None |
-| E | Re-use the previous slice's zone, anchor and size, if the anchor is visible from the ghost and there is budget left for it | None |
+| E | Only while no time of the plan is spent: keep the zone that was up as the previous slice ended, with its anchor, size, and age | None |
 | R | Rewind the ghost to the start of the slice and clear the plan | None |
 | Enter | Ready (locks the plan; pressing again unlocks while the phase is open) | None |
 | V | Re-watch the previous action phase, as it was shown. Pressed again, it restarts. Any other input that plans (moving, jumping, waiting, a click, the wheel, E, G, R, Enter, or a turn of the mouse by more than a nudge) ends it and does nothing else | Restart playback |
@@ -108,11 +108,12 @@ A throw has no power to set: only how far up or down the player looks decides ho
 The starting variant is world-anchored:
 
 - The player marks a point in the world. A cone runs from the player's eye to a circle around that point.
-- During the action phase the zone is live whenever the anchor is inside the player's field of view and not blocked by level geometry. It follows the anchor as the player moves and turns.
+- A zone is a window of time. It is raised at one point of the plan and lowered at a later one, or stays up to the end of the slice. A plan has room for up to three, one after the other. Without a zone up nobody shoots.
+- While it is up, the zone is live whenever the anchor is inside the player's field of view and not blocked by level geometry. It follows the anchor as the player moves and turns.
 - An enemy counts as soon as some of its body is inside the cone and some of it shows, like the head over a desk. The player aims at what shows: the middle of the body if that is in sight, or else the chest, or else the head (section 13).
-- When an enemy is inside the live cone and in line of sight, the player turns the weapon there at once, but fires only once the zone has been on that same enemy for long enough to aim (section 4.3): 0.1 s at best, and 0.37 s at worst without a burst. Then it goes on automatically at the weapon's fire rate. Another target, or a tick without one, starts the aim again. So whoever crosses a watched opening fast enough gets through, in a burst above all.
+- When an enemy is inside the live cone and in line of sight, the player turns the weapon there at once, but fires only once the zone has been on that same enemy for long enough to aim (section 4.3): at once at best, 0.1 s with a zone that has just been raised, and 0.37 s at worst without a burst. Then it goes on automatically at the weapon's fire rate. Another target, or a tick without one, starts the aim again. So whoever crosses a watched opening fast enough gets through, in a burst above all.
 - While there is such an enemy, the player aims at where a shot would lead, also between two shots, and the playback shows that. The view that the plan led to stays as it is: it decides where the player walks, whether the zone is live, and how long the zone takes to aim.
-- The zone lasts one slice. Carrying it over costs one key press (E), not nothing, so that holding a position is a choice made every slice.
+- A zone that is up as the slice ends can be kept by the next plan: it goes on with the same anchor and size, and its age goes on as well. That costs one key press (E), not nothing, so that holding a position is a choice made every slice. If the plan does not keep it, the slice begins without a zone.
 
 Two other variants are to be selected by a constant `ZONE_MODE`, so they can be compared in playtests. They are not built yet, and neither is the constant: every zone is world-anchored.
 
@@ -124,21 +125,23 @@ Two other variants are to be selected by a constant `ZONE_MODE`, so they can be 
 
 ### 4.2 The trade-off
 
-Movement is sacrificed for shooting. The zone radius is paid for with budget:
+Movement is sacrificed for shooting. When to watch is the choice:
 
-- A zone of radius r reserves a share of the slice, from `ZONE_MIN_RADIUS` (costs nothing) up to `ZONE_MAX_RADIUS` (costs `ZONE_MAX_RESERVE_FRACTION` of the slice).
-- Reserved time cannot be used to move, turn, or throw.
+- While a zone is up, the player walks at `WATCH_MOVE_FACTOR` of the speed that they would have, in a burst as well. Turning, jumping, and throwing stay as they are.
+- Time with a zone up is not banked (section 2.4).
+- Time without one is time in which the player cannot shoot. Whoever crosses an opening right then gets through, and trails tell the others when that was (section 2.1).
+- A large zone costs no time, but takes longer to aim (section 4.3).
 
 ### 4.3 Aim time
 
 There is no luck in shooting. A shot flies exactly at the point that the zone aims at, so a guess that comes true is rewarded. What differs is who gets the first shot. A zone fires at a target once it has aimed at that same one for long enough, and that takes, in ticks:
 
-- `AIM_BASE_TICKS`: always.
+- `AIM_BASE_TICKS`: in full for a zone that has just been raised. It falls evenly to nothing by the time that the zone has been live for `AIM_SETTLE_TICKS`. Whoever is there first, and has watched for a while, shoots first. Another zone starts from the beginning, also one at the same place.
 - `AIM_ZONE_RADIUS_TICKS`: added in full for the largest zone, nothing for the smallest, and in proportion in between. A small zone rewards precise placement.
 - `AIM_SELF_SPEED_TICKS`: added in full for a shooter who moves at `MOVE_SPEED`, and in proportion to the speed, so more in a burst.
 - `AIM_OFF_CENTRE_TICKS`: added in full for a target at the edge of the view, and nothing for one in the centre. Something in the corner of your eye takes longer to aim at.
 
-These conditions change from tick to tick. What counts is what is needed in the tick at hand: every tick on the same target is one tick of progress, whatever the conditions were, and the zone fires in the first tick in which the progress is at least what that tick needs. So whoever runs up and stops fires as soon as one who stood there all along. After the first shot nothing is left to aim: the following shots come at the fire rate for as long as the target stays, also if the shooter then starts to run. With all four constants at 0 a zone fires at once. Section 13 has the exact rule.
+These conditions change from tick to tick. What counts is what is needed in the tick at hand: every tick on the same target is one tick of progress, whatever the conditions were, and the zone fires in the first tick in which the progress is at least what that tick needs. So whoever runs up and stops fires as soon as one who stood there all along. After the first shot nothing is left to aim: the following shots come at the fire rate for as long as the target stays, also if the shooter then starts to run. With all four `AIM_` constants that add ticks at 0 a zone fires at once. Section 13 has the exact rule.
 
 The constants describe the one weapon there is; other weapons would bring their own.
 
@@ -153,11 +156,11 @@ The constants describe the one weapon there is; other weapons would bring their 
 
 ### 5.1 Grenades
 
-- A plan can hold one throw, beside a zone. It takes one tick, in which the player can walk and turn as in any other. Looking up to aim and back takes time as well.
+- A plan can hold one throw, beside its zones. It takes one tick, in which the player can walk and turn as in any other. Looking up to aim and back takes time as well.
 - The throw is made at any point of the plan. The grenade leaves the eye there and then, from where the player is at that moment, always at `GRENADE_SPEED`. At the horizon and below it goes along the centre of the view. Above the horizon it goes up `GRENADE_PITCH_SCALE` times as steeply as the player looks, at most 89 degrees. So only the pitch decides how far it goes, up to about 31 m on level ground, and for that a look 17 degrees up is enough, which keeps the place where it lands on the screen.
 - It is a ball of `GRENADE_BODY_RADIUS` and a rigid body of the physics engine: it flies under `GRAVITY`, collides with the level with `GRENADE_RESTITUTION` and `GRENADE_FRICTION`, spins, and rolls. On a walkable surface it stays where it is once it has all but stopped. Players do not stop it.
 - It does not stop where it lands. In the open it bounces and rolls on for a few metres. Walls and furniture stop it.
-- It goes off `GRENADE_FUSE_TICKS` after the tick of the throw. That is 1.5 s, one and a half slices, so always in a later slice: half a second into the next one if it was thrown as the slice began, and later by as much as the throw was. Everyone sees it, frozen, during the planning phase in between.
+- It goes off `GRENADE_FUSE_TICKS` after the tick of the throw. That is 2.25 s, one and a half slices, so always in a later slice: half-way through the next one if it was thrown as the slice began, and later by as much as the throw was. Everyone sees it, frozen, during the planning phase in between.
 - The blast hurts every living player within `GRENADE_RADIUS` whom the level does not shield, the thrower included: `GRENADE_DAMAGE` at the grenade, falling evenly to nothing at the radius.
 - Each player has one grenade. A player can throw again two slices after the slice of the throw: thrown in slice N, the next throw is possible in slice N+3, whether or not the player died in between. A throw without a grenade is ignored, and the rest of the plan is played.
 - Nothing about a grenade is random. While planning, the client can show the whole path of a throw up to the blast, for the plan as it is so far.
@@ -190,8 +193,8 @@ Bots take the place of players. The simulation core computes a bot's plan from t
 
 A bot gets what a player gets, and nothing more:
 
-- **Its view.** It sees what is within 45 degrees of the middle of its view and in line of sight from its eye, in the state that its slice starts from: players, and the grenades and bullets of others. Of a player in view it knows the place, the view, and the health, but not the banked time, nor how far that one has aimed or reloaded.
-- **The trails** of section 2.1: the pieces of the way on which it had somebody who moved in line of sight, also behind its back, and whether that one died there. Whoever leaves none stood still or was not in sight, and the bot does not know which.
+- **Its view.** It sees what is within 45 degrees of the middle of its view and in line of sight from its eye, in the state that its slice starts from: players, and the grenades and bullets of others. Of a player in view it knows the place, the view, and the health, but not the banked time, nor how far that one has aimed or reloaded, nor whether that one has a zone up.
+- **The trails** of section 2.1: the pieces of the way on which it had somebody who moved in line of sight, also behind its back, where on them that one had a zone up, and whether that one died there. Whoever leaves none stood still or was not in sight, and the bot does not know which.
 - **The frags of everyone,** its own state, and where its own grenade is.
 
 What happens in the middle of a slice it does not see. For the rest it has a memory, in every style:
@@ -204,44 +207,44 @@ What a bot does with an enemy in sight, unless the table says otherwise:
 
 | Style | Behaviour |
 | --- | --- |
-| Camper | Never walks. Watches a large zone: an enemy in sight, or else the farthest visible place on the way to where one is headed |
-| Rusher | Runs at the enemy with the smallest zone until it is 5 m away, and then sidesteps |
-| Strafer | Walks sideways, half a second each way, for all the time the zone leaves while it faces the enemy, with a small zone |
-| Peeker | Does the same for the first half of what the zone leaves, then stands, with a medium zone |
+| Camper | Never walks. Has a large zone up all the time: on an enemy in sight, or else on the farthest visible place on the way to where one is headed. It keeps the zone for as long as it wants about the same one |
+| Rusher | Runs at the enemy without a zone, and raises the smallest one within 10 m, or for the last third of the slice. From 5 m on it sidesteps |
+| Strafer | Walks sideways, half a second each way, while it faces the enemy, and has a small zone up for the last 0.3 s of each side |
+| Peeker | Shoots, moves, and shoots again, for a third of the slice each: it stands with a medium zone, sidesteps without one, and stands with one again |
 | Sieger | A peeker that also throws its grenade as the slice begins, at an enemy in view who does not look its way, or at one out of view whom it had in view or in sight no longer than a slice ago and who was not on the move then, when the blast is going to hurt enough |
 | Adaptive | In every slice picks one of eight tactics, by playing each of them through against what its enemy is likely to do, and by what has worked against whom in this match |
 | Human | Plays like a person: guesses where the others are, follows a goal over several slices, learns habits, and errs. It uses the adaptive bot's tactics |
 
 With no enemy in sight, a bot does the first of these that applies:
 
-1. If it has just been hurt, or an enemy next to it has just got out of its view, and it neither saw anyone a slice ago nor knows from a trail of somebody who could see it, it looks around. It turns right round, and watches as large a zone there as the time left after the turn allows. If it is hurt again, it looks to one side, and then to the other.
+1. If it has just been hurt, or an enemy next to it has just got out of its view, and it neither saw anyone a slice ago nor knows from a trail of somebody who could see it, it looks around. It turns right round, and watches as large a zone there as it can. If it is hurt again, it looks to one side, and then to the other.
 2. It goes for the enemy whose place it learned last, the nearest of several. It goes to where that one would be after half a slice if it had gone on since on the way that its trail ends, or else to where it was last.
 3. It patrols: it walks to one spawn point after another, in an order that follows from the slice number and its player index, and to all of them before it repeats one. They are on every floor and all over a level. On a level with marks (section 7.3) it walks between the objective room and the extraction area of its own side instead.
 
-On the way it looks where it walks, and at the end it turns to the farthest place on the rest of the way that it sees from there. The camper only turns, to a new direction every four slices.
+On the way it looks where it walks, and has no zone up. When it goes for somebody, it stops and raises one in the tick in which it would see the place where that one is or is headed, or else for the last quarter of the slice, on the farthest place on the rest of the way that it sees from there. A rusher walks on with its zone up instead of stopping. On patrol it raises one only once it has arrived. The camper only turns, to a new direction every four slices.
 
 Every bot, the camper included, runs from a grenade that it knows of and that would reach it, towards shelter or as far away as there is time for. Once it has gone off, the bot does as usual for the rest of the slice.
 
 Bots find their way on a grid with a layer for every floor and ramp, linked where a player can walk from one to the next. They do not jump, and they do not walk off ledges on the way to an enemy out of sight. Only the human one does both, where that is shorter: it steps or jumps off a gallery, and jumps over what is low enough. A rusher that sees an enemy on another height goes there by the ramps instead of straight ahead.
 
-Bots turn within the turn rate like anyone, and pay for it with their time. The five plain styles do not plan for a burst. They spend what they happen to have banked, as anyone does whose next frames are not idle: a peeker banks the second half of what its zone leaves, and starts the next slice with a burst.
+Bots turn within the turn rate like anyone, and pay for it with their time. The five plain styles do not plan for a burst. They spend what they happen to have banked, as anyone does whose next frames are not idle. As they watch whenever they stand, that is not much.
 
 The adaptive bot has these tactics once it knows of an enemy, of which the situation leaves some. The enemy is where the bot sees it, or where its trail ends, or where it was last. Against one who went out of sight on the move, holding, pushing, and gathering look and go to where it is headed:
 
 | Tactic | What it does | When |
 | --- | --- | --- |
 | Hold | Stands and watches the enemy, with a large zone or with the smallest, which aims soonest, or the farthest visible place on the way that it has to come | Always |
-| Peek | Goes on until it sees the enemy, stops, and shoots. In sight of the enemy, it sidesteps for half of the time and then stands | Always |
+| Peek | Goes on until it sees the enemy, stops, and raises its zone. In sight of the enemy, it does as a peeker does | Always |
 | Push | Runs at the enemy, in a burst if it has time banked | Always |
-| Dodge | Sidesteps while it shoots | Enemy in sight |
+| Dodge | Sidesteps, and shoots at the end of each step | Enemy in sight |
 | Flank | Takes a way that avoids the place where the enemy would first see it, if that is at most three times as long | Enemy out of sight |
 | Fall back | Goes to the nearest place that the enemy does not see, and keeps facing it | The enemy sees it |
 | Climb | Goes to where it sees the enemy and the enemy does not see it, or to where it stands higher | There is such a place within reach |
-| Gather | Stands with the smallest zone, to bank time for a burst | Enemy out of sight |
+| Gather | Stands without a zone, to bank time for a burst | Enemy out of sight |
 
 Besides, whichever tactic it picks, it throws its grenade as the slice begins under the same conditions as a sieger. At an enemy who faces it, it does not, as looking up takes its zone off the enemy and starts the aim again.
 
-It plays every tactic through for a slice, by the rules of the game, against up to four things that the enemy may do: stand, come closer, dodge, or get away. How much each of these counts follows from what that enemy has done so far, and twice as much for what it has just done: whoever went towards the bot probably goes on, and whoever is in view and left no trail probably stays. How long every zone takes to aim is part of the rules that it plays by. Everyone else in its view who sees the bot is taken to stand and shoot at it. Of whoever is out of its view it knows nothing, so it plays as if the enemy were where it knew it last, and nobody else around. The outcome counts health and frags won and lost, who has whom in view in the end, how much closer it got, and the time that is banked. It minds its own losses more while it leads, and less while it is behind. The longer nothing happens, the more it wants to get closer.
+It plays every tactic through for a slice, by the rules of the game, against up to four things that the enemy may do: stand, come closer, dodge, or get away. How much each of these counts follows from what that enemy has done so far, and twice as much for what it has just done: whoever went towards the bot probably goes on, and whoever is in view and left no trail probably stays. How long every zone takes to aim is part of the rules that it plays by. Everyone else in its view who sees the bot is taken to stand and shoot at it. Of whoever is out of its view it knows nothing, so it plays as if the enemy were where it knew it last, and nobody else around. The outcome counts health and frags won and lost, who has whom in view in the end, how much closer it got, and the time that is banked. That is how it finds out when to have a zone up. It minds its own losses more while it leads, and less while it is behind. The longer nothing happens, the more it wants to get closer.
 
 It does not foresee the plan of anyone. It does assume that an enemy moves and shoots as it would itself in that place, and knows where the bot is.
 
@@ -253,12 +256,13 @@ It also remembers, for each player:
 
 A small whim, which follows from the slice number, keeps it from being predictable when two tactics are about as good.
 
-The human bot gets to know no more than the others, and adds four things to the adaptive one:
+The human bot gets to know no more than the others, and adds five things to the adaptive one:
 
 - **Where everyone may be.** For each enemy out of view it keeps a probability for every patch of about 2 x 2 m of the floors. A trail puts all of it where the trail ends. From there, and without a trail from where the bot took the enemy to be, it spreads as far as that one can have got since, at the pace that it usually goes. It is cleared where the bot sees the floor and nobody is there. A bullet in view that nobody whose place it knows can have fired, a grenade just thrown, and being hurt by somebody unseen shift the belief to where that can have come from. An enemy who has died, by its trail or by what everyone has scored, is at the spawn points far from everybody whose place the bot knows, or on a level with sides at any of its own side. From there it thinks on to the middle of the coming slice: an enemy on the move most likely goes on along the way that its trail ends and along the ways that it often takes, as fast as it usually goes, and one who often stands most likely stays. The bot watches where somebody is likeliest to come into view then, and throws grenades at where somebody very likely still is.
 - **Goals for several slices.** It hunts an enemy where that one most likely is, flanks by a way around, holds a place that overlooks the way the enemy would come, recovers out of sight after it was hurt or killed, or denies a place with a grenade. To pick one, it plays each through for three slices against enemies where they may be. It keeps the goal until it gets there, until that has taken too long, or until it no longer believes that the enemy is there. A hunt follows the trail of its enemy. An enemy in sight comes first. The tactics of the single slice are those of the adaptive bot, and walking on or watching for the goal.
-- **Habits of each enemy.** Beside those that the adaptive bot counts, and like those from trails and from what it sees: the ways it takes, how fast it goes, how long it holds a place, whether it comes back to where it has been, and whether it throws grenades at somebody who stands.
-- **Human limits.** When something new comes into view, it loses a part of the slice. It puts its zone a little off and too large, but knows how far off that usually is, and does not pick one so small that it would miss the enemy, forgets a part of what it believes in every slice, weighs only some of its options, misjudges them a little, and takes more risks after a death. There are three levels of skill, novice, average, and expert. Bots in rooms are average; the others are for `just selfplay`.
+- **Habits of each enemy.** Beside those that the adaptive bot counts, and like those from trails and from what it sees: the ways it takes, how fast it goes, how long it holds a place, whether it comes back to where it has been, and whether it throws grenades at somebody who stands. From trails it also learns the rhythm of an enemy: in which sixths of a slice that one tends to have a zone up. If there is one in which it rarely has, while it usually has in another, the bot reckons with that and weighs a dash that begins just then.
+- **When to stop and watch.** On the way to its goal it works out when enough of the places where somebody may be come into sight. It weighs stopping `AIM_SETTLE_TICKS` before that, so that its zone has settled when somebody shows, against stopping half-way, running on without a zone, and not going at all.
+- **Human limits.** When something new comes into view, it loses a part of the slice. It puts its zones a little off and too large, but knows how far off that usually is, and does not pick one so small that it would miss the enemy, forgets a part of what it believes in every slice, weighs only some of its options, misjudges them a little, and takes more risks after a death. There are three levels of skill, novice, average, and expert. Bots in rooms are average; the others are for `just selfplay`.
 
 It picks the size of a zone by how sure it is: every tick that a larger one takes longer to aim counts against what more it covers. It also reckons with being known: whom it had in sight while it moved knows where it is.
 
@@ -268,14 +272,15 @@ This is what it knows when it plans, next to what a person at the client has:
 | --- | --- | --- |
 | The view as the slice starts | A screen 90 degrees wide | The same within 45 degrees of the middle, up and down as well |
 | An enemy in view | Place, view, health, and an arrow for speed and direction | Place, view, and health. Speed and direction come from the trail |
-| Banked time, aim, and reloading of others | Not shown | Not told |
+| Banked time, aim, reloading, and zones of others | Not shown | Not told |
 | Where the others went | The trails, as far as they were in line of sight, with a cross for a death | The same trails |
+| When the others had a zone up | On their trails, tick by tick | The same, of which it remembers a tendency for each sixth of a slice |
 | Whoever leaves no trail out of view | Nothing. They stood still or were not in sight | The same, so it takes them to be anywhere that they can have got to |
-| Itself | Health, banked time, its grenade or the wait for the next one | The same |
+| Itself | Health, banked time, the zone that it can keep and its age, its grenade or the wait for the next one | The same |
 | Frags | Those of everyone | The same |
 | Bullets in view | Place and direction, not whose they are | The same |
 | Grenades in view | Place, time left, and whose they are | The same |
-| What was before | What they remember | Its memory: last places and health, habits, ways, pace, and its goal, of which it forgets a part |
+| What was before | What they remember | Its memory: last places and health, habits, ways, pace, rhythm, and its goal, of which it forgets a part |
 | The level and the rules | What they have learned | All of both, and it plays a few options through |
 
 Where the two are not even:
@@ -326,7 +331,7 @@ The first table is passed into the simulation at match start. The second belongs
 
 | Constant | Start value | Meaning |
 | --- | --- | --- |
-| `ACTION_SECONDS` | 1.0 | Game time per slice |
+| `ACTION_SECONDS` | 1.5 | Game time per slice |
 | `TICK_RATE` | 60 | Simulation steps per second of game time |
 | `TURN_RATE_DEG_PER_S` | 720 | Maximum view turn rate, whatever else the player does |
 | `MOVE_SPEED` | 10.5 m/s | Run speed |
@@ -338,8 +343,9 @@ The first table is passed into the simulation at match start. The second belongs
 | `MAX_SLOPE_DEG` | 45 | Steepest surface that a player can walk on, and a grenade can rest on |
 | `ZONE_MODE` | `world_anchored` | Zone variant (section 4.1). Not built yet, so not in the config |
 | `ZONE_MIN_RADIUS`, `ZONE_MAX_RADIUS` | 0.5 m, 4 m | Zone size range at the anchor |
-| `ZONE_MAX_RESERVE_FRACTION` | 0.8 | Share of the slice the largest zone reserves |
-| `AIM_BASE_TICKS` | 6 | Ticks in a row that a zone is on the same target before it fires at it, at the least (section 4.3) |
+| `WATCH_MOVE_FACTOR` | 0.5 | What walking speed is multiplied by while a zone is up (section 4.2). At most 1, which slows nobody |
+| `AIM_BASE_TICKS` | 6 | Ticks in a row that a zone that has just been raised is on the same target before it fires at it, at the least (section 4.3) |
+| `AIM_SETTLE_TICKS` | 20 | Ticks for which a zone has to be live until nothing is left of `AIM_BASE_TICKS`. With 0 it never gets less |
 | `AIM_ZONE_RADIUS_TICKS` | 6 | Ticks added for the largest zone |
 | `AIM_SELF_SPEED_TICKS` | 6 | Ticks added for a shooter running at `MOVE_SPEED` |
 | `AIM_OFF_CENTRE_TICKS` | 4 | Ticks added for a target at the edge of the view |
@@ -355,7 +361,7 @@ The first table is passed into the simulation at match start. The second belongs
 | `GRENADE_ROLL_DAMPING` | 20 | Rate per second at which a grenade loses its spin, which slows it down when it rolls |
 | `GRENADE_RADIUS` | 6 m | Distance from the grenade at which its blast ends |
 | `GRENADE_DAMAGE` | 100 | Damage at the grenade itself |
-| `GRENADE_FUSE_TICKS` | 90 | Ticks from the throw to the blast |
+| `GRENADE_FUSE_TICKS` | 135 | Ticks from the throw to the blast |
 | `GRENADE_COOLDOWN_SLICES` | 2 | Whole slices after the slice of the throw in which its owner has no grenade |
 | `TRAIL_MIN_DISTANCE` | 0.5 m | How far a player has to get from where a slice began for those who had it in sight to be shown where it went (section 2.1) |
 | `EYE_HEIGHT` | 1.6 m | From the feet to the eye, which sees, shoots, and carries the camera |
@@ -382,7 +388,7 @@ The first table is passed into the simulation at match start. The second belongs
 - The same binary runs in two places: in Elixir through Wasmex, where it is the authority, and in the browser, where it drives the ghost-walk preview and is to drive demo playback. One binary means the preview and the server result cannot drift apart.
 - Fixed timestep, no wall-clock input, no host randomness. Trigonometry comes from `libm`, compiled into the module, not from the host.
 - Collision, character movement, ray casts and the motion of grenades use Rapier (with its `enhanced-determinism` feature), owned by the Rust core. The slice loop, the budget, and the rules are our code. So is the shape cast of the player's capsule, because Rapier's own is not precise enough next to large floors.
-- Input: the config, the map, and the seed once per match, then for each slice the world state and each player's plan, and for bots their memory and the trace of the slice before. A plan is a list of input frames (move direction, view delta, jump, throw) plus the zone. Every frame takes a tick, and one of zeros is waiting.
+- Input: the config, the map, and the seed once per match, then for each slice the world state and each player's plan, and for bots their memory and the trace of the slice before. A plan is a list of input frames (move direction, view delta, jump, throw) plus up to three windows in which a zone is up. Every frame takes a tick, and one of zeros is waiting.
 - Output: the new world state, a per-tick trace for playback, and a state hash.
 
 ### 9.2 Server
@@ -460,17 +466,17 @@ A playtest needs steps 1 to 5. Step 6 follows the first playtest.
 
 Numbers here come from matches between bots. They compare rules and levels, and do not say how people play. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
 
-- **Very little game time per match.** With 20 s of planning and 2 s of playback, a 10-minute match is 27 slices if everyone uses all the time, and 100 if they are ready after 4 s. That is 27 to 100 seconds of game time. Between bots, two make about 5 kills in 80 slices in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 27 slices may end with 2 frags in the office, and with one or none on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
-- **Turtling.** A zone can be re-used with one key, whoever stands still aims soonest, and also leaves no trail. The numbers that follow are from before aim times and trails, when shots scattered, and have not been measured again. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are the four `AIM_` constants, `TRAIL_MIN_DISTANCE`, a slice limit on re-use, or an objective.
-- **Fights without a decision.** Three hits kill 18 ticks after a zone first sees its target at best, less than a third of a slice, and 34 ticks at worst without a burst: the owner wants a guess that comes true to end in a kill. The numbers that follow are from a flat wait of 8 ticks and `FIRE_INTERVAL_TICKS` 12, when it was 32 ticks, and have not been measured again. Of the bots that are killed, 21% in the office, 27% on the arena, and 17% on the campus were unhurt when the slice began, after 62 to 64% with slices of 2 s, no wait, and twice the fire rate. So most fights have a planning phase in the middle. With a wait of 15 ticks instead of 8 and zones that did not see heads over cover, it was 21%, 34%, and 23%. With `FIRE_INTERVAL_TICKS` 6 on top of that, instead of 12, it was 42%, 46%, and 41%. A bot begins 85% of its slices with nobody in view in the office, 89% on the campus, and 44% on the arena.
-- **Grenade timing.** The fuse ends half a second into the slice after the throw at the earliest, which leaves someone who sees the grenade 5 m to run. Between bots, a grenade hurts an enemy in about one of four throws in the office and one of five on the arena and the campus, and few kill (82 of 875, 101 of 1583, and 28 of 436 throws). The levers are `GRENADE_FUSE_TICKS` and `GRENADE_RADIUS`.
+- **Very little game time per match.** With 20 s of planning and 3 s of playback, a 10-minute match is 26 slices if everyone uses all the time, and 86 if they are ready after 4 s. That is 39 to 129 seconds of game time. Between bots, two make about 5 kills in 80 slices of 1 s in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 26 slices of 1.5 s may end with 2 or 3 frags in the office, and with one on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
+- **Turtling.** A zone can be kept with one key, whoever stands still aims soonest, and also leaves no trail. Windows add to that: a kept zone has settled, and whoever comes has to walk without a zone, or slowly. In short matches between two bots with slices of 1.5 s (20 matches of 30 slices for each pair), the camper beats the adaptive bot on the arena (194:146), which it lost to by 109:228 with the rules before, and in the office (69:18, before 41:27). The human bot beats it on the arena (187:150), but not in the office (6:51, before 9:44). What speaks against camping is that it banks nothing, and that a small zone covers one way only. The numbers that follow are from before aim times and trails, when shots scattered, and have not been measured again. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are `WATCH_MOVE_FACTOR`, `AIM_SETTLE_TICKS` and the other `AIM_` constants, `TRAIL_MIN_DISTANCE`, a slice limit on keeping a zone, or an objective.
+- **Fights without a decision.** Three hits kill 12 ticks after a settled zone first sees its target at best, 18 after one that has just been raised, a fifth of a slice, and 34 ticks at worst without a burst: the owner wants a guess that comes true to end in a kill. The numbers that follow are from a flat wait of 8 ticks and `FIRE_INTERVAL_TICKS` 12, when it was 32 ticks, and have not been measured again. Of the bots that are killed, 21% in the office, 27% on the arena, and 17% on the campus were unhurt when the slice began, after 62 to 64% with slices of 2 s, no wait, and twice the fire rate. So most fights have a planning phase in the middle. With a wait of 15 ticks instead of 8 and zones that did not see heads over cover, it was 21%, 34%, and 23%. With `FIRE_INTERVAL_TICKS` 6 on top of that, instead of 12, it was 42%, 46%, and 41%. A bot begins 85% of its slices with nobody in view in the office, 89% on the campus, and 44% on the arena.
+- **Grenade timing.** The fuse ends half-way through the slice after the throw at the earliest, which leaves someone who sees the grenade 8 m to run. Between bots, a grenade hurts an enemy in about one of four throws in the office and one of five on the arena and the campus, and few kill (82 of 875, 101 of 1583, and 28 of 436 throws). That was with slices of 1 s, when it was 5 m. The levers are `GRENADE_FUSE_TICKS` and `GRENADE_RADIUS`.
 - **Shots over cover.** A shot at a head over a desk or a low wall now goes where it is aimed, so cover that shows the head protects less than it did when shots scattered. In self-play before that, 17% of the shots go for a chest or a head in the office, 24% on the campus, and 1% on the arena. A zone still does not fire if its anchor is on the cover itself and the target is more than the radius behind that, or if the cover hides the anchor on the way.
 - **No short lobs.** Every throw leaves at 25 m/s, and one that is steep enough to come down close by takes longer than its fuse: from a view of about 17 degrees up, it goes off in the air on level ground. So a grenade does not get over a partition to someone right behind it, except off a wall. If that is missed, a lower `GRENADE_SPEED` is the lever, at the cost of range.
 - **What bots cannot show.** They notice nothing in the middle of a slice, so they say little about surprise. The human bot guesses where someone went and may jump down from a gallery, but rarely does: five times on the arena and once on the campus in a match of 80 slices with six of them, and never in the office, where nothing leads down. It hears nothing, does not bluff, and aims no throw at a wall to get it around a corner. With average skill it wins its duels on the arena (557:325 frags against all others, 10 matches of 80 slices for each pair) and on the campus (70:59), and is even in the office (159:154), where it loses to the camper (18:45). In office matches of more players it scores less than a peeker (5.6 to 7.5 frags per match).
 - **No hidden information.** Every client receives the full state and trace until traces are filtered. A modified client sees everyone, so playtests need players who trust each other.
 - **Zone mode.** Which of the three variants is fun is unknown. World-anchored is the starting guess, and the only one built.
-- **Planning load.** Ten seconds to ghost-walk one second, place a zone, and press Ready may be too tight for new players or too slow for experienced ones.
-- **Reading the action phase.** One second of action seen once at half speed may not be enough to understand what happened, even with re-watch.
+- **Planning load.** Twenty seconds to ghost-walk one and a half, raise and lower zones along the way, and press Ready may be too tight for new players or too slow for experienced ones.
+- **Reading the action phase.** One and a half seconds of action seen once at half speed may not be enough to understand what happened, even with re-watch.
 - **Level size.** Unknown; tied to move speed and slice length. At 10.5 m/s a slice crosses a quarter of the office, and a burst more than a third. The campus is nearly three times as large, and for two players probably too large.
 - **Banked time.** Whether people notice what they have banked and use it on purpose is unknown. If it is too strong or too weak, `BURST_FACTOR` is the lever.
 - **Six players.** A single slow player sets the pace for the room up to the timer.
@@ -480,8 +486,11 @@ Numbers here come from matches between bots. They compare rules and levels, and 
 These were not asked in the interview. Each is a starting position and can be changed.
 
 - A Wait key exists, so a player can delay movement inside a slice.
-- Zone radius is paid for by reserving budget, as the concrete form of "sacrifice movement for shooting".
-- The zone expires each slice and can be re-used with one key.
+- A slower walk while a zone is up is the concrete form of "sacrifice movement for shooting". It holds whether or not the zone is live, and in the air as well.
+- A zone expires with its slice, but the next plan can keep it with one key.
+- A zone's age counts the ticks in which it has been live. It stands still while the anchor is out of view or hidden, so nobody settles behind a corner on a place that they do not see.
+- A new zone also starts the aim at a target again that the one before was on, even if it takes over without a pause.
+- A window of a plan covers the ticks from its start up to, but not including, its end. Two may meet, but not overlap. A window may go on after the last frame.
 - There is no hit-or-miss roll. The generator that is seeded per match is in the state. Only spawning on a level with sides draws from it.
 - Pitch and yaw share one turn-rate cap.
 - Every frame of a plan takes a tick, also one that only turns or throws. Nothing is free, so there is no way around the turn rate.
@@ -509,12 +518,11 @@ These were not asked in the interview. Each is a starting position and can be ch
 - View deltas are integers in hundredths of a degree. The cap per tick is rounded down, apart for normal frames and for burst frames.
 - Whether a frame is idle depends on the frame alone. Someone who falls without turning banks that time, and someone who walks against a wall, presses jump in the air, or throws without a grenade does not.
 - A burst frame is spent on every tick that is not idle, also on a jump, a turn on the spot, or a throw alone.
-- A plan is checked against the state it is for, because banked time allows faster turns. With too little banked time it is refused as a whole.
+- A plan is checked against the state it is for, because banked time allows faster turns, and only a zone that is up can be kept. With too little banked time, or without a zone to keep, it is refused as a whole.
 - Players who give way to each other still spend their burst frames.
 - The ghost walk spends banked time like the slice itself, and the core tells how much a plan leaves, how far its next frame may turn, and how much it would bank.
 - Rapier's character controller moves the players, with our own capsule shape cast underneath it.
 - The collision capsule is the player size shrunk on every side by the 0.02 m skin the controller keeps, so resting positions match the configured dimensions.
-- Reserved ticks for a zone of radius r: `ACTION_SECONDS * TICK_RATE * ZONE_MAX_RESERVE_FRACTION * (r - min) / (max - min)`, rounded to the nearest tick. They are taken from the end of the slice. A plan with more frames than are left is refused. A throw reserves nothing.
 - "Inside the field of view" is tested against a circle of `FOV_DEG` across, not the shape of the screen. The corners of the screen do not count, and a little above and below a wide screen does.
 - Geometry within 1 cm in front of the anchor does not hide it, because anchors sit on surfaces. Other players never hide an anchor or a target.
 - The zone's cone has its tip at the eye and passes through the circle around the anchor. It ends one radius past the anchor. Three points stand for the body of an enemy: the middle, half-way up (0.9 m), the head at `EYE_HEIGHT` (1.6 m), and the chest half-way between those two (1.25 m). An enemy is inside when any of them is, and in line of sight when nothing but air lies between the eye and any of them, which may be another one.
@@ -557,4 +565,4 @@ These were not asked in the interview. Each is a starting position and can be ch
 - Whoever sees the head of someone can be shot at by that one as well, as the head is where the eye is. A player behind a low wall still has the better place: only the head shows, which is harder to hit. The adaptive bot looks for places where it sees more than it shows.
 - No bot walks to where a grenade that it knows of is going to hurt it. It stands instead. That also goes for its own throw, and for blasts that come in the next slice.
 - Bullets that leave the level are removed once no player could be there: beyond the level's bounding box plus a player's height and jump.
-- The ghost walk shows whether the zone would be live, but nobody shoots in it. The zone belongs to the plan and has to be given with every part of a ghost walk.
+- The ghost walk shows whether the zone would be live, but nobody shoots in it. The windows belong to the plan and have to be given with every part of a ghost walk. A part that begins while a zone is up keeps that zone, which is in the state that the part before led to.
