@@ -71,12 +71,21 @@ pub fn play(
     };
     let mut state = before.encode();
     let away = vec![false; count];
+    // Of the slice before.
+    let mut trace = Vec::new();
     for _ in 0..slices {
         let mut encoded = Vec::with_capacity(count);
         for (index, style) in game.styles.iter().enumerate() {
             let start = Instant::now();
             let BotPlan { plan, memory } = sim
-                .bot_plan_with(&state, index as u32, *style, skill, &memories[index])
+                .bot_plan_with(
+                    &state,
+                    &trace,
+                    index as u32,
+                    *style,
+                    skill,
+                    &memories[index],
+                )
                 .expect("bots always have a plan");
             let (planned, time) = &mut planning[*style as usize];
             *planned += 1;
@@ -95,7 +104,7 @@ pub fn play(
             .map(|plan| common::decode_plan(plan))
             .collect();
         observer.slice(&before, &plans, &decode_trace(&resolved.trace), &away);
-        state = resolved.state;
+        (state, trace) = (resolved.state, resolved.trace);
         before = State::decode(&state).expect("made by the core");
     }
     Played {

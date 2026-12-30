@@ -6,7 +6,7 @@
 mod common;
 
 use common::{
-    BACK, EAST, FORWARD, IDLE, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, forward, idle,
+    EAST, FORWARD, IDLE, JUMP, NORTH, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, forward, idle,
     length, match_of, play, player, scenarios, sim, sim_with,
 };
 use fps_sim::plan::Frame;
@@ -14,23 +14,23 @@ use fps_sim::state::{Bullet, Focus, Player, State};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
 
-/// Constants under which every shot goes exactly where it is aimed, and as soon as
-/// there is a target.
-const EXACT: [(&str, f64); 3] = [
-    ("spread_self_speed_deg", 0.0),
-    ("spread_off_centre_deg", 0.0),
-    ("zone_reaction_ticks", 0.0),
+/// Constants under which a zone fires as soon as there is a target.
+const AT_ONCE: [(&str, f64); 4] = [
+    ("aim_base_ticks", 0.0),
+    ("aim_zone_radius_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
+    ("aim_off_centre_ticks", 0.0),
 ];
-/// Ticks for which the fixture's zones wait before they fire.
-const REACTION: usize = 15;
+/// Ticks that every zone of [`slow_sim`] takes to aim.
+const AIMING: usize = 15;
 
-fn exact_sim() -> Sim {
-    sim_with(&EXACT)
+fn quick_sim() -> Sim {
+    sim_with(&AT_ONCE)
 }
 
-/// Exact shots at players who survive them.
-fn exact_sim_of_the_tough() -> Sim {
-    sim_with(&[&EXACT[..], &[("player_health", 1000.0)]].concat())
+/// Shots at once, at players who survive them.
+fn quick_sim_of_the_tough() -> Sim {
+    sim_with(&[&AT_ONCE[..], &[("player_health", 1000.0)]].concat())
 }
 
 fn events(ticks: &[Tick]) -> impl Iterator<Item = (usize, Event)> {
@@ -106,7 +106,7 @@ fn duel() -> State {
 #[test]
 fn standing_target_is_hit_on_schedule_and_dies_of_the_fourth_hit() {
     let (end, ticks) = play(
-        &exact_sim(),
+        &quick_sim(),
         &duel(),
         &[idle().watch(AT_TARGET, 1.0), idle()],
     );
@@ -155,7 +155,7 @@ fn standing_target_is_hit_on_schedule_and_dies_of_the_fourth_hit() {
 #[test]
 fn a_bullet_starts_moving_the_tick_after_the_shot() {
     let (_, ticks) = play(
-        &exact_sim(),
+        &quick_sim(),
         &duel(),
         &[idle().watch(AT_TARGET, 1.0), idle()],
     );
@@ -181,7 +181,7 @@ fn the_dead_stop_moving_and_firing_but_their_bullets_fly_on() {
         idle().watch([-12.5, 0.9, 2.0], 4.0),
         idle().hold(strafe, 12).watch(AT_SHOOTER, 4.0),
     ];
-    let (end, ticks) = play(&exact_sim(), &state, &plans);
+    let (end, ticks) = play(&quick_sim(), &state, &plans);
 
     let killed_at = hits(&ticks)
         .iter()
@@ -215,7 +215,7 @@ fn a_player_killed_while_walking_stays_where_it_died() {
     let mut state = duel();
     state.players[1].health = 25;
     let plans = [idle().watch(AT_TARGET, 4.0), forward(60)];
-    let (_, ticks) = play(&exact_sim(), &state, &plans);
+    let (_, ticks) = play(&quick_sim(), &state, &plans);
     let killed_at = hits(&ticks)[0].0;
     let body = ticks[killed_at].players[1];
     // Walking south at 7 / 60 m per tick until then.
@@ -227,7 +227,7 @@ fn a_player_killed_while_walking_stays_where_it_died() {
 #[test]
 fn both_die_when_both_watch_each_other() {
     let plans = [idle().watch(AT_TARGET, 1.0), idle().watch(AT_SHOOTER, 1.0)];
-    let (end, ticks) = play(&exact_sim(), &duel(), &plans);
+    let (end, ticks) = play(&quick_sim(), &duel(), &plans);
     let mut kills: Vec<_> = hits(&ticks).into_iter().filter(|hit| hit.3).collect();
     kills.sort_by_key(|kill| kill.1);
     assert_eq!(kills, [(32, 0, 1, true), (32, 1, 0, true)]);
@@ -241,7 +241,7 @@ fn both_die_when_both_watch_each_other() {
 
 #[test]
 fn moving_target_is_led() {
-    let sim = exact_sim_of_the_tough();
+    let sim = quick_sim_of_the_tough();
     let mut state = duel();
     state.players[1].health = 1000;
     state.players[1].yaw = NORTH;
@@ -269,7 +269,7 @@ fn moving_target_is_led() {
 
 #[test]
 fn bullets_and_cooldown_carry_over_to_the_next_slice() {
-    let sim = exact_sim_of_the_tough();
+    let sim = quick_sim_of_the_tough();
     let mut state = duel();
     state.players[1].health = 1000;
     let watching = [idle().watch(AT_TARGET, 1.0), idle()];
@@ -302,7 +302,7 @@ fn bullets_and_cooldown_carry_over_to_the_next_slice() {
 #[test]
 fn respawn_is_at_the_spawn_farthest_from_the_living() {
     let (end, _) = play(
-        &exact_sim(),
+        &quick_sim(),
         &duel(),
         &[idle().watch(AT_TARGET, 1.0), idle()],
     );
@@ -355,27 +355,175 @@ fn respawn_looks_at_the_nearest_enemy_and_ignores_the_dead() {
 }
 
 #[test]
-fn same_seed_same_shots() {
+fn the_same_plans_always_give_the_same_shots() {
     let sim = sim();
-    let directions = |seed| {
+    let strafe = Frame { strafe: -1, ..IDLE };
+    let shots_with = |seed| {
         let state = State::decode(&sim.initial_state(3, seed).unwrap()).unwrap();
-        let plans = [idle().watch(AT_TARGET, 1.0), idle(), idle()];
-        let (_, ticks) = play(&sim, &state, &plans);
-        shots(&ticks).iter().map(|shot| shot.2).collect::<Vec<_>>()
+        let plans = [
+            idle().hold(FORWARD, 20).watch(AT_TARGET, 2.0),
+            idle(),
+            idle().hold(strafe, 5),
+        ];
+        let (end, ticks) = play(&sim, &state, &plans);
+        // Nothing draws from the generator.
+        assert_eq!(end.rng, state.rng);
+        shots(&ticks)
     };
-    let first = directions(1);
-    assert_eq!(first, directions(1));
-    assert_ne!(first, directions(2));
+    let first = shots_with(1);
+    assert!(first.len() > 3);
+    assert_eq!(first, shots_with(1));
+    // Whatever the seed.
+    assert_eq!(first, shots_with(2));
+}
 
-    // The target is atan(0.7 / 14) = 2.86 degrees below the centre of the view:
-    // 3 * 2.86 / 45 = 0.191 degrees of spread, besides the 1e-4 m wobble of a
-    // player standing still.
-    let aim = [0.0, -0.7 / 14f32.hypot(0.7), -14.0 / 14f32.hypot(0.7)];
-    for direction in &first {
-        let off = length([0, 1, 2].map(|axis| direction[axis] - aim[axis])).to_degrees();
-        assert!(0.0 < off && off < 0.195, "{off}");
+#[test]
+fn no_shot_misses_a_target_that_stands_in_the_open() {
+    let sim = sim_with(&[("player_health", 1000.0)]);
+    let curve = Frame {
+        strafe: 1,
+        yaw_delta: 20,
+        ..FORWARD
+    };
+    let mut fired = 0;
+    for radius in [0.5, 2.25, 4.0] {
+        for plan in [idle(), idle().hold(curve, 12), idle().hold(JUMP, 1)] {
+            // In front, to the side of the view, and far away along the wall.
+            for (target, yaw) in [
+                ([-16.0, 0.0, 10.0], NORTH),
+                ([-16.0, 0.0, 10.0], 3500),
+                ([-12.0, 0.0, 9.0], NORTH),
+                (TARGET, 500),
+                ([-16.0, 0.0, -3.0], NORTH),
+            ] {
+                let mut state = match_of(&[player(SHOOTER, yaw), player(target, SOUTH)]);
+                state.players[1].health = 1000;
+                let [x, y, z] = target;
+                let plans = [plan.clone().watch([x, y + 0.9, z], radius), idle()];
+                let (end, ticks) = play(&sim, &state, &plans);
+                let (shots, hits) = (shots(&ticks).len(), hits(&ticks).len());
+                assert!(shots > 5, "{radius} {target:?} {yaw}");
+                assert_eq!(hits + end.bullets.len(), shots, "{radius} {target:?} {yaw}");
+                assert_eq!(impacts(&ticks), []);
+                fired += shots;
+            }
+        }
     }
-    assert!(first.windows(2).all(|pair| pair[0] != pair[1]));
+    assert!(fired > 300, "{fired}");
+}
+
+/// Someone at the place of the shooter who looks right at the middle of the target, but
+/// for `off` centidegrees to the left.
+fn looking(off: i32) -> Player {
+    Player {
+        pitch: -286,
+        ..player(SHOOTER, off)
+    }
+}
+
+#[test]
+fn aiming_takes_longer_for_a_large_zone_a_moving_shooter_and_a_target_off_the_centre() {
+    // Zones reserve nothing here, so that the shooter can move under a large one.
+    let free = [
+        ("player_health", 1000.0),
+        ("zone_max_reserve_fraction", 0.0),
+    ];
+    let sim = sim_with(&free);
+    let at_once = sim_with(&[&AT_ONCE[..], &free].concat());
+    // Whoever looks an eighth of a turn past the target walks to it by going forward and
+    // to the side.
+    let aslant = Frame {
+        strafe: 1,
+        ..FORWARD
+    };
+    for (off, frame, radius, expected) in [
+        (0, IDLE, 0.5, 6),
+        (0, IDLE, 2.25, 9),
+        (0, IDLE, 4.0, 12),
+        (0, FORWARD, 0.5, 12),
+        (2250, IDLE, 0.5, 8),
+        (4470, IDLE, 0.5, 10),
+        (4470, aslant, 4.0, 22),
+    ] {
+        let mut state = match_of(&[looking(off), player(TARGET, SOUTH)]);
+        state.players[1].health = 1000;
+        let plans = [idle().hold(frame, 60).watch(AT_TARGET, radius), idle()];
+        let first_shot = |sim: &Sim| shot_ticks(&play(sim, &state, &plans).1)[0];
+        assert_eq!(first_shot(&sim), expected, "{off} {frame:?} {radius}");
+        assert_eq!(first_shot(&at_once), 0);
+    }
+
+    // In a burst it takes longer still, and as soon as the shooter stops, no longer than
+    // for one who stood all the time.
+    for (banked, walked, expected) in [(60, 40, 15), (0, 40, 12), (0, 9, 9), (0, 3, 6)] {
+        let mut state = match_of(&[looking(0), player(TARGET, SOUTH)]);
+        state.players[0].banked = banked;
+        let plans = [forward(walked).watch(AT_TARGET, 0.5), idle()];
+        let (_, ticks) = play(&sim, &state, &plans);
+        assert_eq!(shot_ticks(&ticks)[0], expected, "{banked} {walked}");
+    }
+}
+
+#[test]
+fn once_it_has_fired_it_goes_on_whatever_the_shooter_does() {
+    let sim = sim_with(&[("player_health", 1000.0), ("aim_self_speed_ticks", 100.0)]);
+    let mut state = match_of(&[looking(0), player(TARGET, SOUTH)]);
+    state.players[1].health = 1000;
+    let plan = |stands| idle().hold(IDLE, stands).hold(FORWARD, 60 - stands);
+    let first = |stands| {
+        let plans = [plan(stands).watch(AT_TARGET, 0.5), idle()];
+        let ticks = shot_ticks(&play(&sim, &state, &plans).1);
+        ticks.into_iter().take(4).collect::<Vec<_>>()
+    };
+    assert_eq!(first(7), [6, 12, 18, 24]);
+    // Without that shot, it does not get there while it runs.
+    assert!(first(6).is_empty());
+}
+
+#[test]
+fn the_trace_tells_how_far_the_aim_is() {
+    let progress = |ticks: &[Tick]| -> Vec<u8> {
+        let points = ticks.iter().map(|tick| tick.players[0].aim_progress);
+        points.collect()
+    };
+    let part = |ticks: usize| (255 * ticks / (AIMING + 1)) as u8;
+    let watching = [idle().watch(AT_TARGET, 1.0), idle()];
+    let (_, ticks) = play(&slow_sim(), &tough_duel(), &watching);
+    let shown = progress(&ticks);
+    let expected: Vec<u8> = (1..=AIMING).map(part).collect();
+    assert_eq!(shown[..AIMING], expected);
+    assert!(shown[AIMING..].iter().all(|progress| *progress == 255));
+    // Nobody else aims, and neither does a ghost.
+    assert!(ticks.iter().all(|tick| tick.players[1].aim_progress == 0));
+
+    // It starts again with another target, and there is none without a target.
+    let mut state = tough_duel();
+    let beside = Player {
+        health: 1000,
+        ..player([-17.0, 0.0, 1.0], SOUTH)
+    };
+    state.players.push(beside);
+    let walk = idle().hold(IDLE, 25).hold(FORWARD, 20);
+    let turn = idle().hold(IDLE, 50).turn(6000, 0);
+    let plans = [turn.watch(AT_TARGET, 2.25), idle(), walk];
+    let sim = sim_with(&[&SLOW[..], &[("zone_max_reserve_fraction", 0.0)]].concat());
+    let shown = progress(&play(&sim, &state, &plans).1);
+    let changed = shown.iter().rposition(|progress| *progress == part(1));
+    let changed = changed.unwrap();
+    assert!(changed > 25, "{shown:?}");
+    assert_eq!(shown[changed - 1], 255);
+    assert_eq!(shown[changed + 1], part(2));
+    assert_eq!(shown[59], 0);
+
+    // While the weapon reloads, it is not full before the shot.
+    let mut state = tough_duel();
+    state.players[0].cooldown = 30;
+    let (_, ticks) = play(&slow_sim(), &state, &watching);
+    let first = shot_ticks(&ticks)[0];
+    assert_eq!(first, 29);
+    let shown = progress(&ticks);
+    assert_eq!(shown[AIMING..first], [254].repeat(first - AIMING));
+    assert_eq!(shown[first], 255);
 }
 
 #[test]
@@ -484,7 +632,7 @@ fn first_shot(shooter: Player, zone: ([f32; 3], f32), targets: &[[f32; 3]]) -> O
     players.extend(targets.iter().map(|pos| player(*pos, NORTH)));
     let mut plans = vec![idle(); players.len()];
     plans[0] = idle().watch(zone.0, zone.1);
-    let (_, ticks) = play(&exact_sim(), &match_of(&players), &plans);
+    let (_, ticks) = play(&quick_sim(), &match_of(&players), &plans);
     shots(&ticks).first().map(|shot| shot.2)
 }
 
@@ -521,7 +669,7 @@ fn no_shots_without_a_live_zone() {
     let mut state = duel();
     state.players[0].yaw = WEST;
     let plans = [idle().turn(-9000, 0).watch(AT_TARGET, 1.0), idle()];
-    let (_, ticks) = play(&exact_sim(), &state, &plans);
+    let (_, ticks) = play(&quick_sim(), &state, &plans);
     let live_from = ticks.iter().position(|tick| tick.players[0].zone_live);
     assert_eq!(live_from, Some(7));
     assert_eq!(shot_ticks(&ticks)[0], 7);
@@ -620,28 +768,6 @@ fn reservation_leaves_the_frames_it_says() {
 }
 
 #[test]
-fn spread_grows_with_the_shooters_own_speed() {
-    // Without the other inputs, running makes 9 * 7 / 7 = 9 degrees of none.
-    let sim = sim_with(&[
-        ("spread_off_centre_deg", 0.0),
-        ("spread_self_speed_deg", 9.0),
-        ("player_health", 1000.0),
-    ]);
-    let widest = |plan: Plan| {
-        let mut state = duel();
-        state.players[1].health = 1000;
-        let (_, ticks) = play(&sim, &state, &[plan.watch(AT_TARGET, 1.0), idle()]);
-        shots(&ticks)
-            .iter()
-            .map(|shot| shot.2[0].abs().asin().to_degrees())
-            .fold(0.0, f32::max)
-    };
-    assert!(widest(idle()) <= 0.01);
-    let running = widest(idle().hold(BACK, 20).hold(FORWARD, 20));
-    assert!(1.0 < running && running <= 9.0, "{running}");
-}
-
-#[test]
 fn the_golden_combat_scenario_kills_and_respawns() {
     let sim = sim();
     let scenario = scenarios()
@@ -697,7 +823,7 @@ fn the_aim_is_on_the_target_while_there_is_one_and_the_view_otherwise() {
         state.players[1].health = health;
         let turning = idle().hold(IDLE, 40).turn(6000, 0);
         let plans = [turning.watch(AT_TARGET, 1.0), idle()];
-        let (_, ticks) = play(&exact_sim_of_the_tough(), &state, &plans);
+        let (_, ticks) = play(&quick_sim_of_the_tough(), &state, &plans);
         let expected = angles(SHOOTER, AT_TARGET);
         let mut aimed = 0;
         for tick in &ticks {
@@ -727,43 +853,45 @@ fn the_aim_is_on_the_target_while_there_is_one_and_the_view_otherwise() {
 }
 
 #[test]
-fn the_aim_leads_a_target_that_moves_and_ignores_the_spread() {
-    let sim = sim_with(&[
-        ("spread_base_deg", 20.0),
-        ("player_health", 1000.0),
-        ("zone_reaction_ticks", 0.0),
-    ]);
+fn the_aim_leads_a_target_that_moves_and_shots_go_there() {
     let mut state = duel();
     state.players[1].yaw = EAST;
     state.players[1].health = 1000;
     let plans = [idle().watch(AT_TARGET, 4.0), forward(20)];
-    let (_, ticks) = play(&sim, &state, &plans);
-    let mut directions = 0;
+    let (_, ticks) = play(&quick_sim_of_the_tough(), &state, &plans);
+    let mut shots = 0;
     for tick in &ticks[1..15] {
         let pos = tick.players[1].pos;
         let center = [pos[0], pos[1] + 0.9, pos[2]];
         // At 7 m/s for as long as a bullet of 60 m/s takes to get there.
         let away = [0, 1, 2].map(|axis| center[axis] - [-16.0, 1.6, 16.0][axis]);
         let lead = 7.0 * length(away) / 60.0;
+        let expected = angles(SHOOTER, [center[0] + lead, center[1], center[2]]);
         let aim = tick.players[0].aim;
-        assert_aims(
-            aim,
-            angles(SHOOTER, [center[0] + lead, center[1], center[2]]),
-        );
+        assert_aims(aim, expected);
         for event in &tick.events {
             if let EventKind::Shot { direction, .. } = event.kind {
-                let [x, _, z] = direction;
-                let shot = (-x).atan2(-z).to_degrees() * 100.0;
-                directions += usize::from((shot.rem_euclid(36000.0) - aim.0 as f32).abs() > 50.0);
+                let [x, y, z] = [0, 1, 2].map(|axis| SHOOTER[axis] + direction[axis]);
+                assert_aims(aim, angles(SHOOTER, [x, y + 1.6, z]));
+                shots += 1;
             }
         }
     }
-    assert!(directions > 0);
+    assert_eq!(shots, 2);
 }
 
-/// Shots at players who survive them, after the fixture's delay.
+/// Constants under which all zones take the same time to aim, at players who survive the
+/// shots.
+const SLOW: [(&str, f64); 5] = [
+    ("aim_base_ticks", AIMING as f64),
+    ("aim_zone_radius_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
+    ("aim_off_centre_ticks", 0.0),
+    ("player_health", 1000.0),
+];
+
 fn slow_sim() -> Sim {
-    sim_with(&[&EXACT[..2], &[("player_health", 1000.0)]].concat())
+    sim_with(&SLOW)
 }
 
 /// A [`duel`] whose target survives everything.
@@ -777,25 +905,23 @@ fn tough_duel() -> State {
 fn a_zone_waits_before_it_fires_but_aims_at_once() {
     let plans = [idle().watch(AT_TARGET, 1.0), idle()];
     let (end, ticks) = play(&slow_sim(), &tough_duel(), &plans);
-    assert_eq!(
-        shot_ticks(&ticks)[..3],
-        [REACTION, REACTION + 6, REACTION + 12]
-    );
+    assert_eq!(shot_ticks(&ticks)[..3], [AIMING, AIMING + 6, AIMING + 12]);
     let expected = angles(SHOOTER, AT_TARGET);
     for tick in &ticks {
         assert_aims(tick.players[0].aim, expected);
     }
-    // It goes on counting no further than it has to.
+    // It stops counting with the first shot.
     let focus = Focus {
         target: 1,
-        ticks: REACTION as u16,
+        ticks: AIMING as u16,
+        has_fired: true,
     };
     assert_eq!(
         [end.players[0].focus, end.players[1].focus],
         [Some(focus), None]
     );
     for (reaction, first) in [(0, 0), (1, 1), (40, 40)] {
-        let sim = sim_with(&[("zone_reaction_ticks", f64::from(reaction))]);
+        let sim = sim_with(&[&SLOW[1..], &[("aim_base_ticks", f64::from(reaction))]].concat());
         let (_, ticks) = play(&sim, &tough_duel(), &plans);
         assert_eq!(shot_ticks(&ticks)[0], first);
     }
@@ -811,8 +937,8 @@ fn a_tick_without_a_target_starts_the_wait_again() {
     let live: Vec<_> = ticks.iter().map(|tick| tick.players[0].zone_live).collect();
     let gone = live.iter().position(|live| !live).unwrap();
     let back = gone + live[gone..].iter().position(|live| *live).unwrap();
-    assert!((5..REACTION).contains(&gone), "{gone}");
-    assert_eq!(shot_ticks(&ticks)[0], back + REACTION);
+    assert!((5..AIMING).contains(&gone), "{gone}");
+    assert_eq!(shot_ticks(&ticks)[0], back + AIMING);
 }
 
 #[test]
@@ -828,8 +954,8 @@ fn another_target_starts_the_wait_again() {
     let (_, ticks) = play(&slow_sim(), &state, &plans);
     let west = |tick: usize| ticks[tick].players[0].aim.0 > 200;
     let changed = (0..TICKS).find(|tick| west(*tick)).unwrap();
-    assert!((3..REACTION).contains(&changed), "{changed}");
-    assert_eq!(shot_ticks(&ticks)[0], changed + REACTION);
+    assert!((3..AIMING).contains(&changed), "{changed}");
+    assert_eq!(shot_ticks(&ticks)[0], changed + AIMING);
 }
 
 #[test]
@@ -838,17 +964,13 @@ fn the_wait_goes_on_over_a_slice_boundary() {
     let sim = slow_sim();
     let watching = [idle().watch(AT_TARGET, 1.0), idle()];
     let (_, expected) = play(&sim, &tough_duel(), &watching);
-    let one_tick = sim_with(
-        &[
-            &EXACT[..2],
-            &[("player_health", 1000.0), ("action_seconds", 1.0 / 60.0)],
-        ]
-        .concat(),
-    );
+    let one_tick = sim_with(&[&SLOW[..], &[("action_seconds", 1.0 / 60.0)]].concat());
     let mut state = tough_duel();
     for expected in &expected {
         let (next, ticks) = play(&one_tick, &state, &watching);
         assert_eq!(ticks[0].events, expected.events);
+        let progress = [&ticks[0], expected].map(|tick| tick.players[0].aim_progress);
+        assert_eq!(progress[0], progress[1]);
         state = next;
     }
 
@@ -857,12 +979,13 @@ fn the_wait_goes_on_over_a_slice_boundary() {
     state.players[0].focus = Some(Focus {
         target: 1,
         ticks: 5,
+        has_fired: false,
     });
     let first_shot = |state: &State| shot_ticks(&play(&sim, state, &watching).1)[0];
     assert_eq!(first_shot(&state), 10);
     // Without a zone in between it starts again.
     let between = play(&sim, &state, &[idle(), idle()]).0;
-    assert_eq!(first_shot(&between), REACTION);
+    assert_eq!(first_shot(&between), AIMING);
 }
 
 #[test]
@@ -872,6 +995,7 @@ fn whoever_respawns_is_a_new_target() {
     let focus = Some(Focus {
         target: 1,
         ticks: 15,
+        has_fired: true,
     });
     state.players[0].focus = focus;
     state.players[0].cooldown = 100;
@@ -879,6 +1003,7 @@ fn whoever_respawns_is_a_new_target() {
     state.players[1].focus = Some(Focus {
         target: 0,
         ticks: 3,
+        has_fired: false,
     });
     // The bullet has 10 cm to go to its body, and takes 59.5 ticks for them.
     state.bullets = vec![Bullet {

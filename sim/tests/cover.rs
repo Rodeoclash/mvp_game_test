@@ -12,11 +12,12 @@ use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use serde_json::Value;
 
-/// Shots go exactly where they are aimed, as soon as there is a target.
-const EXACT: [(&str, f64); 6] = [
-    ("spread_self_speed_deg", 0.0),
-    ("spread_off_centre_deg", 0.0),
-    ("zone_reaction_ticks", 0.0),
+/// Zones fire as soon as there is a target.
+const AT_ONCE: [(&str, f64); 7] = [
+    ("aim_base_ticks", 0.0),
+    ("aim_zone_radius_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
+    ("aim_off_centre_ticks", 0.0),
     ("bullet_speed", 400.0),
     ("bullet_damage", 1.0),
     ("player_health", 1000.0),
@@ -152,7 +153,7 @@ fn mark(sim: &Sim, from: [f32; 3], to: [f32; 3], below: f32) -> Option<f32> {
 #[test]
 fn whoever_shows_the_head_over_something_is_shot_at() {
     for (map, least) in [(OFFICE, 50), (CAMPUS, 200), (ARENA, 0)] {
-        let sim = sim_on_with(map, &EXACT);
+        let sim = sim_on_with(map, &AT_ONCE);
         let mut aimed_at = [0; 3];
         let mut failures = Vec::new();
         for (from, to) in pairs(map) {
@@ -197,7 +198,7 @@ fn whoever_shows_the_head_over_something_is_shot_at() {
 #[test]
 fn whoever_shows_nothing_is_not_shot_at() {
     for map in [OFFICE, CAMPUS] {
-        let sim = sim_on_with(map, &EXACT);
+        let sim = sim_on_with(map, &AT_ONCE);
         let mut hidden = 0;
         for (from, to) in pairs(map) {
             if mark(&sim, from, to, 0.05).is_some() {
@@ -216,7 +217,7 @@ fn whoever_shows_nothing_is_not_shot_at() {
 
 #[test]
 fn a_small_zone_on_any_part_of_a_body_picks_it() {
-    let sim = sim_on_with(ARENA, &EXACT);
+    let sim = sim_on_with(ARENA, &AT_ONCE);
     // In the open, 6 m apart.
     let (from, to) = ([-12.0, 0.0, 14.0], [-12.0, 0.0, 8.0]);
     for (height, aside, is_shot_at) in [

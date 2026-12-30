@@ -41,19 +41,15 @@ pub struct Config {
     pub zone_max_radius: f32,
     /// Share of the slice that the largest zone reserves.
     pub zone_max_reserve_fraction: f32,
-    /// For how long a zone has to be on the same target before it fires at it.
-    pub zone_reaction_ticks: u16,
-    /// Half-angle of the spread cone with everything in the shooter's favour.
-    /// The four below add to it, in degrees.
-    pub spread_base_deg: f32,
-    /// For a target that moves at `move_speed`.
-    pub spread_target_speed_deg: f32,
-    /// For a shooter who moves at `move_speed`.
-    pub spread_self_speed_deg: f32,
-    /// For a target at the edge of the view.
-    pub spread_off_centre_deg: f32,
+    /// For how long a zone has to be on the same target before it fires at it, with
+    /// everything in the shooter's favour. The three below add to it.
+    pub aim_base_ticks: u16,
     /// For the largest zone.
-    pub spread_zone_radius_deg: f32,
+    pub aim_zone_radius_ticks: u16,
+    /// For a shooter who moves at `move_speed`.
+    pub aim_self_speed_ticks: u16,
+    /// For a target at the edge of the view.
+    pub aim_off_centre_ticks: u16,
     pub fire_interval_ticks: u16,
     pub bullet_speed: f32,
     pub bullet_damage: u32,
@@ -79,6 +75,8 @@ pub struct Config {
     pub grenade_fuse_ticks: u16,
     /// Whole slices after the one of the throw in which its owner has no other.
     pub grenade_cooldown_slices: u8,
+    /// How far a player has to get from where a slice began to leave a trail in it.
+    pub trail_min_distance: f32,
 
     /// Derived: simulation ticks in one action slice.
     #[serde(skip)]
@@ -119,14 +117,10 @@ impl Config {
         ];
         let not_negative = [
             config.zone_max_reserve_fraction,
-            config.spread_base_deg,
-            config.spread_target_speed_deg,
-            config.spread_self_speed_deg,
-            config.spread_off_centre_deg,
-            config.spread_zone_radius_deg,
             config.grenade_restitution,
             config.grenade_friction,
             config.grenade_roll_damping,
+            config.trail_min_distance,
         ];
         if !positive.iter().all(|value| value.is_finite() && *value > 0.0)
             || !not_negative.iter().all(|value| value.is_finite() && *value >= 0.0)
@@ -144,7 +138,6 @@ impl Config {
             || config.fov_deg >= 180.0
             || config.zone_max_radius <= config.zone_min_radius
             || config.zone_max_reserve_fraction > 1.0
-            || config.spread_base_deg > 180.0
             || config.fire_interval_ticks == 0
             || config.bullet_damage == 0
             || config.player_health == 0
@@ -198,6 +191,19 @@ impl Config {
         let [radius, min, max] =
             [radius, self.zone_min_radius, self.zone_max_radius].map(f64::from);
         (radius - min) / (max - min)
+    }
+
+    /// For how many ticks a zone of `radius` has to be on the same target before it
+    /// fires at it. `speed` is the length of the shooter's whole velocity, falling
+    /// included, and `off_centre` the angle in radians between the middle of the view
+    /// and the target. Half a tick rounds up.
+    pub fn aim_ticks(&self, radius: f32, speed: f32, off_centre: f32) -> u16 {
+        let share = |value: f32, of: f32| f64::from(value) / f64::from(of);
+        let ticks = f64::from(self.aim_base_ticks)
+            + f64::from(self.aim_zone_radius_ticks) * self.zone_size(radius)
+            + f64::from(self.aim_self_speed_ticks) * share(speed, self.move_speed)
+            + f64::from(self.aim_off_centre_ticks) * share(off_centre, self.half_fov()).min(1.0);
+        libm::round(ticks) as u16
     }
 
     /// Ticks at the end of the slice that a zone of `radius` takes from the
@@ -327,14 +333,10 @@ mod tests {
     fn weights_may_be_zero_but_not_negative() {
         for key in [
             "zone_max_reserve_fraction",
-            "spread_base_deg",
-            "spread_target_speed_deg",
-            "spread_self_speed_deg",
-            "spread_off_centre_deg",
-            "spread_zone_radius_deg",
             "grenade_restitution",
             "grenade_friction",
             "grenade_roll_damping",
+            "trail_min_distance",
         ] {
             assert!(parse_with(key, json!(0.0)).is_ok(), "{key}");
             for value in [-0.1, 1e39] {
@@ -367,8 +369,17 @@ mod tests {
             assert!(parse_with("grenade_pitch_scale", value).is_err());
         }
         // A zone may fire at once.
-        assert!(parse_with("zone_reaction_ticks", json!(0)).is_ok());
-        assert!(parse_with("zone_reaction_ticks", json!(-1)).is_err());
+        for key in [
+            "aim_base_ticks",
+            "aim_zone_radius_ticks",
+            "aim_self_speed_ticks",
+            "aim_off_centre_ticks",
+        ] {
+            assert!(parse_with(key, json!(0)).is_ok(), "{key}");
+            for value in [json!(-1), json!(1.5), json!(65536)] {
+                assert_eq!(parse_with(key, value), Err(SimError::BadConfig), "{key}");
+            }
+        }
         // A grenade may be back at once.
         assert!(parse_with("grenade_cooldown_slices", json!(0)).is_ok());
         for value in [json!(-1), json!(255)] {
@@ -388,7 +399,6 @@ mod tests {
             ("zone_max_reserve_fraction", 1.0, 1.01),
             ("grenade_restitution", 1.0, 1.01),
             ("grenade_body_radius", 0.4, 0.41),
-            ("spread_base_deg", 180.0, 181.0),
         ] {
             assert!(parse_with(key, json!(highest)).is_ok(), "{key}");
             assert_eq!(
@@ -420,6 +430,40 @@ mod tests {
                 Err(SimError::PlanBadZone),
                 "{radius}"
             );
+        }
+    }
+
+    #[test]
+    fn aiming_takes_exactly_the_configured_ticks_at_the_extremes() {
+        let mut json: Value = serde_json::from_slice(CONFIG).unwrap();
+        for (key, ticks) in [
+            ("aim_base_ticks", 5),
+            ("aim_zone_radius_ticks", 10),
+            ("aim_self_speed_ticks", 20),
+            ("aim_off_centre_ticks", 40),
+        ] {
+            json[key] = json!(ticks);
+        }
+        let config = Config::parse(json.to_string().as_bytes()).unwrap();
+        let edge = config.half_fov();
+        for (radius, speed, off_centre, ticks) in [
+            (0.5, 0.0, 0.0, 5),
+            (4.0, 0.0, 0.0, 15),
+            (0.5, 7.0, 0.0, 25),
+            (0.5, 0.0, edge, 45),
+            (4.0, 7.0, edge, 75),
+            // In proportion between them, and rounded.
+            (2.25, 0.0, 0.0, 10),
+            (0.5, 3.5, 0.0, 15),
+            (0.5, 0.0, edge / 4.0, 15),
+            (0.5, 0.17, 0.0, 5),
+            (0.5, 0.18, 0.0, 6),
+            // A burst goes above, and nothing goes past the edge of the view.
+            (0.5, 10.5, 0.0, 35),
+            (0.5, 0.0, 2.0 * edge, 45),
+        ] {
+            let actual = config.aim_ticks(radius, speed, off_centre);
+            assert_eq!(actual, ticks, "{radius} {speed} {off_centre}");
         }
     }
 

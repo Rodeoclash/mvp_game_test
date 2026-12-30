@@ -12,9 +12,9 @@ use std::{ptr, slice};
 
 use crate::error::SimError;
 use crate::state::{State, put_vector};
-use crate::{BotPlan, Burst, Preview, Resolved, Sim};
+use crate::{AimTicks, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 11;
+const ABI_VERSION: u32 = 12;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -95,6 +95,46 @@ pub extern "C" fn sim_zone_reserved_ticks(radius: f32) -> u32 {
         with_sim(|sim| sim.zone_reserved_ticks(radius))
             .map(|ticks| OUTPUT.set(ticks.to_le_bytes().to_vec())),
     )
+}
+
+/// Outputs, as `2 x u32`, little-endian, for how many ticks a zone of `radius` has to
+/// be on the same target before it fires at it: first for a shooter who stands still
+/// and a target in the middle of the view, which is the least for that radius, then the
+/// same number at its worst, whatever the radius: for the largest zone, a shooter who
+/// runs without a burst, and a target at the edge of the view.
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_aim_ticks(radius: f32) -> u32 {
+    status(with_sim(|sim| sim.aim_ticks(radius)).map(|ticks| {
+        let AimTicks { least, worst } = ticks;
+        OUTPUT.set([least, worst].map(u32::to_le_bytes).concat());
+    }))
+}
+
+/// Outputs where the others went in a slice, as far as the player at index `player` is
+/// shown that, from the trace of the slice: `u8 count`, then for each of them in the
+/// order of the players `u8 player`, `u8 died` (0 or 1), `u16 point_count`, and that
+/// many times `3 x f32`, little-endian: where its feet were after each tick, up to the
+/// one in which it died if it did. Whoever stayed within `trail_min_distance` of where
+/// it was after the first tick is left out.
+///
+/// # Safety
+///
+/// `trace_ptr` must be valid for reads of `trace_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_trails(trace_ptr: *const u8, trace_len: usize, player: u32) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let trace = unsafe { slice::from_raw_parts(trace_ptr, trace_len) };
+    status(with_sim(|sim| sim.trails(trace, player)).map(|trails| {
+        let mut output = vec![trails.len() as u8];
+        for Trail { player, path, died } in trails {
+            output.extend([player as u8, died.into()]);
+            output.extend((path.len() as u16).to_le_bytes());
+            for feet in path {
+                put_vector(&mut output, feet.into());
+            }
+        }
+        OUTPUT.set(output);
+    }))
 }
 
 /// Outputs the encoded state at match start.
@@ -206,6 +246,10 @@ pub unsafe extern "C" fn sim_burst(
 /// peeker, 4 for a sieger, 5 for an adaptive one and 6 for one that plays like a
 /// person, of average skill. The plan is always valid.
 ///
+/// `trace` is that of the slice that ended with the state, or empty (`trace_len` 0)
+/// in the first slice of a match. The bot gets to know no more of it than
+/// [`sim_trails`] outputs for its player.
+///
 /// The memory is opaque. The caller keeps it for the bot and passes it in with the
 /// next state, and none (`memory_len` 0) at first. One that makes no sense counts
 /// as none. Bots of every style have one, which is never empty.
@@ -217,27 +261,32 @@ pub unsafe extern "C" fn sim_burst(
 pub unsafe extern "C" fn sim_bot_plan(
     state_ptr: *const u8,
     state_len: usize,
+    trace_ptr: *const u8,
+    trace_len: usize,
     player: u32,
     style: u32,
     memory_ptr: *const u8,
     memory_len: usize,
 ) -> u32 {
-    // SAFETY: the caller guarantees both ranges are readable.
-    let (state, memory) = unsafe {
+    // SAFETY: the caller guarantees all three ranges are readable.
+    let (state, trace, memory) = unsafe {
         (
             slice::from_raw_parts(state_ptr, state_len),
+            slice::from_raw_parts(trace_ptr, trace_len),
             slice::from_raw_parts(memory_ptr, memory_len),
         )
     };
     status(
-        with_sim(|sim| sim.bot_plan(state, player, style.try_into()?, memory)).map(|answer| {
-            let BotPlan { plan, memory } = answer;
-            let mut output = Vec::with_capacity(4 + plan.len() + memory.len());
-            output.extend((plan.len() as u32).to_le_bytes());
-            output.extend(plan);
-            output.extend(memory);
-            OUTPUT.set(output);
-        }),
+        with_sim(|sim| sim.bot_plan(state, trace, player, style.try_into()?, memory)).map(
+            |answer| {
+                let BotPlan { plan, memory } = answer;
+                let mut output = Vec::with_capacity(4 + plan.len() + memory.len());
+                output.extend((plan.len() as u32).to_le_bytes());
+                output.extend(plan);
+                output.extend(memory);
+                OUTPUT.set(output);
+            },
+        ),
     )
 }
 
@@ -418,6 +467,9 @@ mod tests {
             let (ptr, len) = (bytes.as_ptr(), bytes.len());
             assert_eq!(sim_initial_state(1, 0), 1);
             assert_eq!(sim_zone_reserved_ticks(1.0), 1);
+            assert_eq!(sim_aim_ticks(1.0), 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(unsafe { sim_trails(ptr, len, 0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_aim(ptr, len, 0, 0, 0) }, 1);
             assert_eq!(validate_plan(&bytes, 0, &bytes), 1);
@@ -428,7 +480,8 @@ mod tests {
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_grenade_path(ptr, len, 0, ptr, len) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
-            assert_eq!(unsafe { sim_bot_plan(ptr, len, 0, 0, ptr, len) }, 1);
+            let planned = unsafe { sim_bot_plan(ptr, len, ptr, len, 0, 0, ptr, len) };
+            assert_eq!(planned, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_burst(ptr, len, 0, ptr, len) }, 1);
             assert_eq!(sim_ticks_per_slice(), 0);
@@ -484,7 +537,7 @@ mod tests {
             assert_eq!(output[8..12], (24 + 40 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
-            assert_eq!(expected.trace.len(), 3 + (33 * 2 + 9) * 60);
+            assert_eq!(expected.trace.len(), 3 + (34 * 2 + 9) * 60);
             assert_eq!(expected.trace[..3], [2, 60, 0]);
 
             assert_eq!(resolve(&state[1..], &plans), 4);
@@ -584,13 +637,15 @@ mod tests {
     #[test]
     fn bot_plan_is_output_for_every_style() {
         with_fresh_instance(|| {
-            let bot_plan = |state: &[u8], player, style, memory: &[u8]| {
+            let bot_plan = |state: &[u8], trace: &[u8], player, style, memory: &[u8]| {
                 let (state_ptr, memory_ptr) = (state.as_ptr(), memory.as_ptr());
-                // SAFETY: both slices are readable.
+                // SAFETY: all three slices are readable.
                 unsafe {
                     sim_bot_plan(
                         state_ptr,
                         state.len(),
+                        trace.as_ptr(),
+                        trace.len(),
                         player,
                         style,
                         memory_ptr,
@@ -600,26 +655,81 @@ mod tests {
             };
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
-            let state = sim.initial_state(2, 0).unwrap();
+            let start = sim.initial_state(2, 0).unwrap();
+            // The other one walks for the whole slice.
+            let walk = [&[60, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0].repeat(60)].concat();
+            let Resolved { state, trace, .. } =
+                sim.resolve(&start, &[&[0; 3], &walk[..]].concat()).unwrap();
             for (number, style) in (0..7).zip(Style::ALL) {
                 let mut memory = vec![];
                 // The second time with the memory of the first.
-                for _ in 0..2 {
-                    assert_eq!(bot_plan(&state, 0, number, &memory), 0);
+                for (state, trace) in [(&start, &vec![]), (&state, &trace)] {
+                    assert_eq!(bot_plan(state, trace, 0, number, &memory), 0);
                     let output = output();
                     let (len, rest) = output.split_first_chunk().unwrap();
                     let (plan, new_memory) = rest.split_at(u32::from_le_bytes(*len) as usize);
-                    let expected = sim.bot_plan(&state, 0, style, &memory).unwrap();
+                    let expected = sim.bot_plan(state, trace, 0, style, &memory).unwrap();
                     assert_eq!(plan, expected.plan);
                     assert_eq!(new_memory, expected.memory);
                     assert!(!new_memory.is_empty());
-                    assert_eq!(validate_plan(&state, 0, plan), 0);
+                    assert_eq!(validate_plan(state, 0, plan), 0);
                     memory = new_memory.to_vec();
                 }
             }
-            assert_eq!(bot_plan(&state, 0, 7, &[]), 15);
-            assert_eq!(bot_plan(&state, 2, 0, &[]), 11);
-            assert_eq!(bot_plan(&state[1..], 0, 0, &[]), 4);
+            assert_eq!(bot_plan(&state, &trace, 0, 7, &[]), 15);
+            assert_eq!(bot_plan(&state, &trace, 2, 0, &[]), 11);
+            assert_eq!(bot_plan(&state[1..], &trace, 0, 0, &[]), 4);
+            assert_eq!(bot_plan(&state, &trace[1..], 0, 0, &[]), 16);
+            // Of a match with fewer players.
+            let alone = sim.initial_state(1, 0).unwrap();
+            let other = sim.resolve(&alone, &[0; 3]).unwrap().trace;
+            assert_eq!(bot_plan(&state, &other, 0, 0, &[]), 16);
+        });
+    }
+
+    #[test]
+    fn trails_are_output_with_their_players_and_lengths() {
+        with_fresh_instance(|| {
+            let trails = |trace: &[u8], player| {
+                // SAFETY: the slice is readable.
+                unsafe { sim_trails(trace.as_ptr(), trace.len(), player) }
+            };
+            assert_eq!(init(CONFIG, MAP), 0);
+            let sim = Sim::new(CONFIG, MAP).unwrap();
+            let state = sim.initial_state(3, 0).unwrap();
+            // Only player 1 moves.
+            let walk = [&[60, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0].repeat(60)].concat();
+            let plans = [&[0; 3], &walk[..], &[0; 3]].concat();
+            let trace = sim.resolve(&state, &plans).unwrap().trace;
+            assert_eq!(trails(&trace, 0), 0);
+            let output = output();
+            assert_eq!(output[..5], [1, 1, 0, 60, 0]);
+            let expected = sim.trails(&trace, 0).unwrap();
+            let path = expected[0].path.iter();
+            let path: Vec<u8> = path
+                .flat_map(|feet| <[f32; 3]>::from(*feet).map(f32::to_le_bytes))
+                .flatten()
+                .collect();
+            assert_eq!(output[5..], path);
+
+            // Nobody else for the one who moved.
+            assert_eq!(trails(&trace, 1), 0);
+            assert_eq!(sim_out_len(), 1);
+            assert_eq!(trails(&trace, 3), 11);
+            assert_eq!(trails(&trace[1..], 0), 16);
+            assert_eq!(trails(&[], 0), 16);
+        });
+    }
+
+    #[test]
+    fn aim_ticks_are_output_at_their_least_and_their_worst() {
+        with_fresh_instance(|| {
+            assert_eq!(init(CONFIG, MAP), 0);
+            for (radius, least) in [(0.5, 6u32), (2.25, 9), (4.0, 12)] {
+                assert_eq!(sim_aim_ticks(radius), 0);
+                assert_eq!(output(), [least, 22].map(u32::to_le_bytes).concat());
+            }
+            assert_eq!(sim_aim_ticks(4.5), 12);
         });
     }
 

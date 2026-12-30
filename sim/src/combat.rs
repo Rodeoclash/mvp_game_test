@@ -1,7 +1,5 @@
 //! Shots, bullets, damage and respawn.
 
-use std::f32::consts::{PI, TAU};
-
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::RayCast;
 use rapier3d::prelude::{Capsule, Ray, Vector};
@@ -9,9 +7,8 @@ use rapier3d::prelude::{Capsule, Ray, Vector};
 use crate::config::Config;
 use crate::level::Level;
 use crate::map::Spawn;
-use crate::rng::Rng;
 use crate::state::{Bullet, Focus, Player, State};
-use crate::trace::{Event, EventKind};
+use crate::trace::{Aim, Event, EventKind, FULL_AIM};
 use crate::zone::{Cone, facing};
 
 /// Metres below a point of a body that have to be in sight as well for it to be aimed
@@ -87,35 +84,11 @@ fn find_target(
     nearest
 }
 
-/// Half-angle of the spread cone for a shot at the point `target` of a body, in
-/// radians. Speeds are lengths of the whole velocity, falling included.
-fn spread(config: &Config, cone: &Cone, target: Vector, target_speed: f32, own_speed: f32) -> f32 {
-    let offset = target - cone.eye;
-    // Unlike the arc cosine, this is precise for small angles.
-    let off_centre = libm::atan2f(cone.view.cross(offset).length(), cone.view.dot(offset));
-    let degrees = config.spread_base_deg
-        + config.spread_target_speed_deg * target_speed / config.move_speed
-        + config.spread_self_speed_deg * own_speed / config.move_speed
-        + config.spread_off_centre_deg * off_centre / config.half_fov()
-        + config.spread_zone_radius_deg * config.zone_size(cone.radius) as f32;
-    degrees.min(180.0) * (PI / 180.0)
-}
-
-/// Turns the unit vector `direction` by a random angle of at most `half_angle`,
-/// evenly spread over the disc that the cone cuts out. Always draws twice: first
-/// how far to turn, then which way.
-fn deviate(direction: Vector, half_angle: f32, rng: &mut Rng) -> Vector {
-    let angle = half_angle * libm::sqrtf(rng.unit());
-    let roll = TAU * rng.unit();
-    let (right, up) = direction.any_orthonormal_pair();
-    let sideways = right * libm::cosf(roll) + up * libm::sinf(roll);
-    direction * libm::cosf(angle) + sideways * libm::sinf(angle)
-}
-
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires
-/// if it is over and the target in `cone` has been the same for the
-/// `zone_reaction_ticks` before this one. `velocities` are this tick's. Returns the
-/// yaw and pitch that it aims at, from the first tick in which there is a target.
+/// if it is over and the target in `cone` has been the same for as many ticks before
+/// this one as aiming takes with the zone, the speed and the view of this tick, or
+/// has been fired at before. `velocities` are this tick's. Returns what it aims at,
+/// from the first tick in which there is a target.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -124,37 +97,47 @@ pub fn shoot(
     events: &mut Vec<Event>,
     config: &Config,
     level: &Level,
-) -> Option<(i32, i32)> {
+) -> Option<Aim> {
     let cooldown = &mut state.players[shooter].cooldown;
     *cooldown = cooldown.saturating_sub(1);
     let has_reloaded = *cooldown == 0;
     let before = state.players[shooter].focus.take();
     let cone = cone?;
     let (target, point) = find_target(shooter, cone, &state.players, config, level)?;
-    let waited = before
+    let mut focus = before
         .filter(|focus| usize::from(focus.target) == target)
-        .map_or(0, |focus| focus.ticks);
-    let reaction = config.zone_reaction_ticks;
-    state.players[shooter].focus = Some(Focus {
-        target: target as u8,
-        ticks: waited.saturating_add(1).min(reaction),
-    });
+        .unwrap_or(Focus {
+            target: target as u8,
+            ticks: 0,
+            has_fired: false,
+        });
+    let offset = point - cone.eye;
+    // Unlike the arc cosine, this is precise for small angles.
+    let off_centre = libm::atan2f(cone.view.cross(offset).length(), cone.view.dot(offset));
+    let needed = config.aim_ticks(cone.radius, velocities[shooter].length(), off_centre);
+    let fires = has_reloaded && (focus.has_fired || focus.ticks >= needed);
+    focus.has_fired |= fires;
+    let progress = if focus.has_fired {
+        FULL_AIM
+    } else {
+        focus.ticks = focus.ticks.saturating_add(1);
+        // Only the shot makes it full, also while the weapon is still reloading.
+        let share = u32::from(FULL_AIM) * u32::from(focus.ticks) / (u32::from(needed) + 1);
+        share.min(u32::from(FULL_AIM) - 1) as u8
+    };
+    state.players[shooter].focus = Some(focus);
 
-    let velocity = velocities[target];
-    let flight_time = point.distance(cone.eye) / config.bullet_speed;
-    let aim = (point + velocity * flight_time - cone.eye).normalize_or(cone.axis);
-    let aimed = Some(facing(aim));
-    if !has_reloaded || waited < reaction {
-        return aimed;
+    let flight_time = offset.length() / config.bullet_speed;
+    let direction = (offset + velocities[target] * flight_time).normalize_or(cone.axis);
+    let (yaw, pitch) = facing(direction);
+    let aim = Some(Aim {
+        yaw,
+        pitch,
+        progress,
+    });
+    if !fires {
+        return aim;
     }
-    let half_angle = spread(
-        config,
-        cone,
-        point,
-        velocity.length(),
-        velocities[shooter].length(),
-    );
-    let direction = deviate(aim, half_angle, &mut state.rng);
 
     let id = state.next_bullet_id;
     state.next_bullet_id = id.wrapping_add(1);
@@ -173,7 +156,7 @@ pub fn shoot(
             direction: direction.into(),
         },
     });
-    aimed
+    aim
 }
 
 /// The space that bullets are simulated in: the level, plus as far around it as
@@ -312,87 +295,5 @@ pub fn respawn_dead(players: &mut [Player], spawns: &[Spawn], config: &Config) {
             frags: players[index].frags,
             ..Player::at_spawn(best, config.player_health)
         };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fixtures::{CONFIG, config_with};
-
-    /// Looks along x, at an anchor 22.5 degrees to the side: half of the half
-    /// field of view of 45 degrees.
-    const CONE: Cone = Cone {
-        eye: Vector::ZERO,
-        axis: Vector::new(0.923_879_5, 0.0, 0.382_683_43),
-        length: 10.0,
-        radius: 2.25,
-        view: Vector::X,
-    };
-
-    #[track_caller]
-    fn assert_near(actual: f32, expected: f32) {
-        assert!((actual - expected).abs() < 1e-5, "{actual} {expected}");
-    }
-
-    #[test]
-    fn spread_adds_up_its_inputs() {
-        let ahead = Vector::X * 20.0;
-        let aside = CONE.axis * 20.0;
-        let degrees = |config: &Config, target, target_speed, own_speed| {
-            spread(config, &CONE, target, target_speed, own_speed) * 180.0 / PI
-        };
-        let config = Config::parse(CONFIG).unwrap();
-        // Standing still with the target in the centre of the view.
-        assert_near(degrees(&config, ahead, 0.0, 0.0), 0.0);
-        assert_near(degrees(&config, ahead, 7.0, 0.0), 0.0);
-        // 3 degrees * 3.5 / 7 for the own speed, 3 degrees * 0.5 for the target
-        // off the centre, wherever the zone's anchor is.
-        assert_near(degrees(&config, ahead, 0.0, 3.5), 1.5);
-        assert_near(degrees(&config, aside, 0.0, 0.0), 1.5);
-        assert_near(degrees(&config, aside, 0.0, 7.0), 4.5);
-
-        let with = |key, value: f32| Config::parse(&config_with(key, value.into())).unwrap();
-        assert_near(degrees(&with("spread_base_deg", 0.5), ahead, 0.0, 0.0), 0.5);
-        let by_target = with("spread_target_speed_deg", 4.0);
-        assert_near(degrees(&by_target, ahead, 3.5, 0.0), 2.0);
-        // 2.25 is half-way between the smallest and the largest radius.
-        let by_radius = with("spread_zone_radius_deg", 4.0);
-        assert_near(degrees(&by_radius, ahead, 0.0, 0.0), 2.0);
-    }
-
-    #[test]
-    fn spread_never_exceeds_a_half_turn() {
-        let config = Config::parse(&config_with("spread_self_speed_deg", 500.0.into())).unwrap();
-        assert_near(spread(&config, &CONE, Vector::X, 0.0, 7.0), PI);
-    }
-
-    #[test]
-    fn deviation_fills_the_cone_evenly() {
-        const HALF_ANGLE: f32 = 0.1;
-        let direction = Vector::new(1.0, -2.0, 0.5).normalize();
-        let mut rng = Rng(3);
-        let mut inner = 0;
-        let mut sum = Vector::ZERO;
-        for _ in 0..4000 {
-            let deviated = deviate(direction, HALF_ANGLE, &mut rng);
-            assert_near(deviated.length(), 1.0);
-            let angle = libm::atan2f(direction.cross(deviated).length(), direction.dot(deviated));
-            assert!(angle <= HALF_ANGLE + 1e-5);
-            inner += u32::from(angle < HALF_ANGLE / 2.0);
-            sum += deviated;
-        }
-        // Half the radius encloses a quarter of the disc.
-        assert!((900..1100).contains(&inner), "{inner}");
-        assert!((sum / 4000.0).normalize().distance(direction) < 0.005);
-    }
-
-    #[test]
-    fn no_spread_keeps_the_direction_but_still_draws() {
-        let (mut rng, mut expected) = (Rng(9), Rng(9));
-        assert_eq!(deviate(Vector::X, 0.0, &mut rng), Vector::X);
-        expected.unit();
-        expected.unit();
-        assert_eq!(rng, expected);
     }
 }

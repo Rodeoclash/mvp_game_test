@@ -22,7 +22,7 @@ just test-all    # every test suite
 3. Choose a level if you like. Anyone in the lobby can, and the room keeps it for later matches.
 4. The match starts once everyone in the lobby has pressed Ready, with 2 to 6 players.
 
-Everyone plans the next second of the match at the same time, for at most 10 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it, once that player has been in it for about an eighth of a second. Any part of a player that you can see will do, such as the head over a desk. A larger zone catches more, but costs more time and is less exact. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
+Everyone plans the next second of the match at the same time, for at most 20 seconds. Then the server plays all plans at once, and everyone watches the outcome at half speed. You never pull a trigger: place a zone, and during the slice you fire at the nearest player you can see inside it, once you have aimed at that player for long enough. Every shot goes exactly where it is aimed, so who aims first shoots first: a small zone, standing still, and a target in the middle of your view all make aiming faster, from about a tenth to a third of a second. Any part of a player that you can see will do, such as the head over a desk. A larger zone catches more, but costs more time and takes longer to aim. You can throw a grenade in the same slice. After 10 minutes the player with the most frags wins, and the room is back in the lobby for another match.
 
 Time that you leave unused is not lost. Every moment in which you do nothing, and which no zone takes, is banked for the next slice: for that long you run and turn one and a half times as fast. Banked time that you do not use then is gone.
 
@@ -51,7 +51,7 @@ Anyone in the lobby can add bots: choose a style and press "Add bot". "Remove" n
 | Adaptive | Picks a new tactic every slice, such as holding, flanking, or getting above you, and learns during the match what works against whom |
 | Human | Plays like a person: goes after a goal for several slices, works out where you probably are, picks up your habits, and makes mistakes |
 
-Bots see only what is in front of them, in a cone of 90 degrees, and not through walls. When they see nobody, all but the camper go to where they last saw someone, or search the level, other floors included. Every bot runs from a grenade that it sees.
+Bots see only what is in front of them, in a cone of 90 degrees, and not through walls. Like you, they are also shown where everyone who moved went in the last slice, and nothing of who stood still. When they see nobody, all but the camper go after someone who moved, or to where they last knew someone to be, or search the level, other floors included. Every bot runs from a grenade that it sees.
 
 To see how the styles do against each other, run `just selfplay`. It plays bots against bots on every level and prints the results. `just selfplay map=office01 matches=4` is quicker, and `move_speed=9` or any other constant tries out a value. `skill=novice` and `skill=expert` change how well the Human bots play.
 
@@ -88,7 +88,7 @@ The page is served without encryption, so only do this on a network that you tru
 | E | Use the last slice's zone again, if its anchor is in view and there is time left for its size |
 | R | Rewind to the start of the slice and clear the plan, with its zone and throw |
 | Enter | Ready; press it again to change the plan while there is time. In the sandbox: play the slice |
-| V | Watch the last slice again |
+| V | Watch the last slice again, while the time for planning runs on. Move, click, turn, or press any other key that plans, and you are back at your plan, which is as you left it |
 | T | Show or hide where the others went in the last slice |
 | H | Show or hide the list of keys |
 | Tab (hold) | Scoreboard, in a match only |
@@ -96,7 +96,7 @@ The page is served without encryption, so only do this on a network that you tru
 
 Time in the slice passes only while you walk, jump, turn, throw, or wait, and while you are in the air. V also restarts a playback that is running. When the time for planning is up, your plan counts as it is, even if you did not press Enter.
 
-The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. While you watch the slice, it is yellow from when you turn to a player in it until your first shot. A player is covered when the middle of the body, the chest, or the head is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast. A thin line in a player's colour, also seen through walls, shows where it went in the last slice, from the faint body at its start: the farther apart the arrowheads, the faster it was. The line of a player who was killed ends at the place of the death.
+The ring shows how wide the zone is at every distance: green if it would fire from where you stand, red if its anchor is out of view or hidden. The yellow arc around it is the time that a zone of this size takes to aim, as a share of the longest it can take: scroll to make the zone smaller, and the arc gets shorter. The panel at the bottom right says it in seconds, for a player who stands still and has the target in the middle of the view. While you watch the slice, the arc fills up from when you aim at a player in the zone, and the circle is full and turns white when you fire. A player is covered when the middle of the body, the chest, or the head is inside the ring and no farther than the zone's radius behind the anchor. While you plan, players, bullets, and grenades are frozen, and an arrow on a player shows where it was heading and how fast. A thin line in a player's colour, also seen through walls, shows where it went in the last slice, from the faint body at its start: the farther apart the arrowheads, the faster it was. The line of a player who was killed ends in a cross at the place of the death. Whoever hardly moved, less than half a metre, leaves no line: standing still hides you.
 
 A grenade always leaves at the same speed in the direction you look, but twice as steeply when you look up. Only that decides how far it goes: looking up by about 17 degrees gives the longest throw, about 30 m on level ground, and looking higher gives a lob. The game shows its whole path and where the blast reaches. Left click fixes the throw at this point of your plan, and it leaves from where you are then. It goes off one and a half seconds of game time after the throw, so always in a later slice. It hurts everyone near it who is not behind something, you included. You can throw again two slices after the slice of the throw.
 
@@ -144,7 +144,7 @@ Environment variables:
 | --- | --- |
 | `SECRET_KEY_BASE` | output of `docker compose run --rm server mix phx.gen.secret` |
 | `PHX_HOST` | the public domain, without `https://`. It must be the one that players open, or the server refuses their connections to rooms |
-| `PLANNING_SECONDS` | optional, whole seconds to plan a slice (10) |
+| `PLANNING_SECONDS` | optional, whole seconds to plan a slice (20) |
 | `MATCH_SECONDS` | optional, whole seconds that a match lasts (600) |
 | `DEMOS_PASSWORD` | the password for `/demos`, with any user name. Without it, matches are still recorded, but `/demos` answers 404 |
 | `DEMO_DIR` | optional, the directory for the recordings (`/app/demos`) |

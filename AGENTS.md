@@ -50,7 +50,7 @@ sequenceDiagram
   Note over C: Planning: ghost walk runs locally in WASM
   C->>S: plan draft (after changes, at most every 100 ms), then Ready
   Note over S: all Ready or PLANNING_SECONDS elapsed
-  S->>W: world state and its memory, for each bot
+  S->>W: world state, trace of the slice before, and its memory, for each bot
   W-->>S: the bot's plan and its new memory
   S->>W: world state, all plans
   W-->>S: new world state, per-tick trace, state hash
@@ -67,10 +67,11 @@ Architectural rules that must hold:
 - **Plans, not positions.** A plan is a list of input frames (forward, strafe, jump, throw, yaw and pitch delta) and maybe a zone. Every frame takes one tick, and its turn is capped, whatever else it does. A frame of zeros is waiting; only the client's controls know a wait key. A plan has at most as many frames as the slice has ticks, less those that its zone reserves. At most one frame throws. The grenade leaves at `grenade_speed` along the view at that point of the plan, but above the horizon at `grenade_pitch_scale` times its pitch, so only the pitch decides how far it goes. Never work out that direction in a host: `sim_grenade_path` shows it. A plan can have a zone and a throw. A demo is config + map id + seed + all plans, plus a state hash per slice for checking.
 - **Banked time is the core's.** Ticks that a slice leaves idle are banked in the state (`banked` of a player), and that many of the next plan's frames that are not idle are burst frames, which walk and turn `burst_factor` times as fast. Only a frame of zeros is idle, so one that only turns or throws spends banked time and is not banked. `sim_burst` tells a host what a plan leaves, how far its next frame may turn, and what it banks. Never compute any of that in a host. `sim_turn_cap` is only the cap outside a burst.
 - **What shows of a player is the core's.** `combat::visible_point` decides whether a zone sees somebody, and which point of the body it aims at. Bots see by the same rule. Never test a line to the middle of a body only.
-- **The wait of a zone is the core's.** A zone fires at a target only after it has been on that one for `zone_reaction_ticks` in a row. The target and the count are in the state (`focus` of a player), so the wait goes on over a slice boundary. The aim in the trace is on the target from the first tick.
+- **The aim of a zone is the core's.** Shots do not scatter, but a zone fires at a target only after it has aimed at that one for long enough: `aim_base_ticks`, and more for a large zone, a moving shooter, and a target off the centre of the view (`Config::aim_ticks`). The target, the ticks so far, and whether it has fired are in the state (`focus` of a player), so the aim goes on over a slice boundary. The trace points at the target from the first tick, and says how far the aim is (`aim_progress`). `sim_aim_ticks` tells a host how long a zone of a certain size takes. Never compute that in a host.
 - **The wait for the next grenade is the core's.** A player can throw again two slices after the slice of the throw (`grenade_cooldown_slices`): thrown in slice N, the next throw is possible in slice N+3. Until then the grenade stays listed in the state, also after its blast, with `wait`, the slices that still have to end. A throw without a grenade is valid and ignored.
-- **Bots are the core's.** The core computes a bot's plan from the state its slice starts from, the bot's style, and its memory (`FpsGame.Sim.bot_plan/5`). The same state, player, style, and memory always give the same plan and the same new memory. The room passes the plan on and keeps the memory for the next slice, in `bot_memories` of the match, so it is gone when the match ends. Bots of every style have a memory, never an empty one. It is opaque: never look inside or change it.
-- **Bots see what is in front of them.** A bot acts on what `bot::view` leaves of the state: whoever and whatever is within 45 degrees of its view and in line of sight as its slice starts, itself, its own grenade, and everyone's frags. All else it has to remember. Never hand the full state to code that plans for a bot.
+- **Bots are the core's.** The core computes a bot's plan from the state its slice starts from, the trace of the slice before, the bot's style, and its memory (`FpsGame.Sim.bot_plan/6`). The same state, trace, player, style, and memory always give the same plan and the same new memory. The room passes in the trace whole, empty in the first slice of a match, and the core takes from it only what a player is shown. The room passes the plan on and keeps the memory for the next slice, in `bot_memories` of the match, so it is gone when the match ends. Bots of every style have a memory, never an empty one. It is opaque: never look inside or change it.
+- **Trails are the core's.** `sim_trails` (`sim/src/trail.rs`) decides what a player gets to know of where the others went in the slice before: nothing of those who stood still. The client draws exactly that, and bots are given exactly that. Never derive a trail from the trace in a host.
+- **Bots see what is in front of them.** A bot acts on what `bot::view` leaves of the state: whoever and whatever is within 45 degrees of its view and in line of sight as its slice starts, itself, its own grenade, and everyone's frags. Of others in view that leaves out what no client shows, like banked time. Next to that it gets its trails. All else it has to remember. Never hand the full state or the trace to code that plans for a bot. `SPEC.md` section 7.1 compares what the human one knows with what a person at the client has; keep that list true when either changes.
 - **Tunables are data.** Every constant in `SPEC.md` section 8 lives in one config file (`server/config/config.exs`). Never hardcode one in Rust, Elixir, or TypeScript. There are three groups:
   - `constants` of `FpsGame.Sim` are the rules of the game. They are passed into the core at match start, and stored in the demo.
   - `FpsGame.Rooms` holds the timers, the size of a room, the playback speed, the maps that a room can choose from (`maps`), and the one it starts with (`map`). The core never sees them.
@@ -89,7 +90,7 @@ docker/                 Development images: sim.dev.Dockerfile, server.dev.Docke
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
   src/                  ABI, formats, level and capsule cast, movement, blocking, zones, combat, grenades and their physics, bots and navigation, slice resolve
   examples/             selfplay.rs, which plays bots against each other, demostats.rs, which reads demos, and measure/, what both measure
-  tests/                Movement, burst, blocking, combat, grenade, bot, preview, property, golden demo, and WASM import tests; helpers in common/
+  tests/                Movement, burst, blocking, combat, trail, grenade, bot, preview, property, golden demo, and WASM import tests; helpers in common/
 server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, channels, components
@@ -216,7 +217,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - The collision capsule is the configured player size shrunk on every side by the 0.02 m skin (`SKIN` in `sim/src/config.rs`), so that resting positions match the configured dimensions.
 - Players block each other in `sim/src/blocking.rs`. Other players are obstacles of the full configured size, like the level.
 - `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
-- Every random draw goes through `sim/src/rng.rs`, whose state is part of the world state. A shot always draws twice, whatever its spread.
+- Every random draw of a rule goes through `sim/src/rng.rs`, whose state is part of the world state. No rule draws today: shooting has no luck in it, on purpose. Bots draw from generators of their own.
 - A change that alters the results of the golden scenarios requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos: resolved again, they give other hashes. They name the `ABI_VERSION` they were recorded with, but nothing that changes with the rules alone.
 
 ### Rust: physically simulated things
@@ -240,10 +241,10 @@ What that costs:
 
 There are two version numbers:
 
-- `ABI_VERSION` in `sim/src/abi.rs`, now 11. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
-- `VERSION` in `sim/src/state.rs`, now 7, the first two bytes of every state. Raise it when the encoding of the state changes, together with `ABI_VERSION`. The core refuses a state of another version. Every hash changes with it, so bless the golden demos.
+- `ABI_VERSION` in `sim/src/abi.rs`, now 12. Raise it by one when an exported function, its parameters or output, a number that crosses the boundary (error codes, bot styles), or the encoding of a plan, state, or trace changes. `/selfcheck` compares the browser's with the server's.
+- `VERSION` in `sim/src/state.rs`, now 8, the first two bytes of every state. Raise it when the encoding of the state changes, together with `ABI_VERSION`. The core refuses a state of another version. Every hash changes with it, so bless the golden demos.
 
-The memory of the bots has a version of its own in `sim/src/memory.rs`, now 5. Raise it when its layout changes, or that of what an adaptive bot adds to it in `sim/src/adaptive.rs`, or a human one in `sim/src/human.rs`. That of a human bot grows with the map and the players: 25 kB for six on the campus. The core treats a memory of another version as empty, and no host knows the layout.
+The memory of the bots has a version of its own in `sim/src/memory.rs`, now 6. Raise it when its layout changes, or that of what an adaptive bot adds to it in `sim/src/adaptive.rs`, or a human one in `sim/src/human.rs`. That of a human bot grows with the map and the players: 25 kB for six on the campus. The core treats a memory of another version as empty, and no host knows the layout.
 
 Neither of the two has to change for new constants or for rules that give other results. Tests that pin them: `sim_test.exs`, `selfcheck_test.exs`, and `selfcheck_controller_test.exs` under `server/test/`, and `server/assets/js/test/sim.test.ts`.
 
@@ -366,6 +367,7 @@ Demos do not record the skill of a bot. With `demos=`, matches begin like those 
 | `sim/src/config.rs` | The constants the core takes, and their limits |
 | `sim/src/plan.rs`, `sim/src/state.rs`, `sim/src/trace.rs` | Binary formats |
 | `sim/src/resolve.rs` | Order of steps in a tick, slice resolve, and the ghost walk |
+| `sim/src/trail.rs` | What everyone is shown of where the others went |
 | `sim/src/cast.rs` | Shape cast of the players' capsules |
 | `sim/src/grenade.rs`, `sim/src/physics.rs` | Throw and blast of grenades, and how they fly, bounce, and roll |
 | `sim/src/bot.rs`, `sim/src/memory.rs`, `sim/src/adaptive.rs`, `sim/src/nav.rs` | What bots see and plan, what they remember, the adaptive style with its tactics and what it learns, and how bots find their way |
@@ -440,6 +442,6 @@ Determinism is the property most worth testing here:
 - **Golden demos.** `server/priv/sim_fixtures/golden.json` holds seeds, plans, and per-slice state hashes. Each scenario names its `map` and must be replayed on it; `GET /api/selfcheck` gives the browser the path of each in `map_paths`. All four suites replay it: native Rust, Wasmex, Node, and each browser through the `/selfcheck` page. Every hash must match. Scenarios are defined in `sim/tests/common/mod.rs`.
 - **No host imports.** `sim/tests/wasm_artifact.rs` fails if the built module imports anything.
 - **Preview equals resolve.** A plan produced by the ghost walk, resolved alone on the server, ends at the previewed position. A grenade follows the path that `sim_grenade_path` gave for the plan so far, whatever the plan does after the throw.
-- **Bots.** Their plans are always valid, on every map. What a bot does not see changes neither its plan nor its memory. The golden scenario `bots` has one bot of each of the five plain styles, in the order of the style numbers. `adaptive` has two adaptive bots, a camper, and a rusher. `human` has two human bots, a camper, and an adaptive one. In all three, each memory is passed on from slice to slice. The server's tests compute their plans again.
+- **Bots.** Their plans are always valid, on every map. What neither its view nor its trails show a bot changes neither its plan nor its memory. `sim/tests/trails.rs` tests that, and what trails show. The golden scenario `bots` has one bot of each of the five plain styles, in the order of the style numbers. `adaptive` has two adaptive bots, a camper, and a rusher. `human` has two human bots, a camper, and an adaptive one. In all three, each memory is passed on from slice to slice, and each bot gets the trace of the slice before. The server's tests compute their plans again.
 - **Plan validation.** Property tests that plans with more frames than a slice has ticks, or with a turn over the cap, are rejected. Examples test that frames in the time reserved by a zone are, that a frame that only turns or throws takes a tick, that a plan has at most one throw, and that turns in a burst are valid only with banked time.
 - **Trace filtering**, once it exists. An enemy never in line of sight never appears in a player's trace.

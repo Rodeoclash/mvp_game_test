@@ -180,7 +180,14 @@ impl<'a> Predictor<'a> {
             for ((style, memory), score) in styles {
                 let skill = &self.options.skill;
                 let bot = sim
-                    .bot_plan_with(slice.state, slot as u32, *style, skill, memory)
+                    .bot_plan_with(
+                        slice.state,
+                        slice.last_trace,
+                        slot as u32,
+                        *style,
+                        skill,
+                        memory,
+                    )
                     .expect("bots always have a plan");
                 note(score, intent(&bot.plan, &common::decode_plan(&bot.plan)));
                 *memory = bot.memory;

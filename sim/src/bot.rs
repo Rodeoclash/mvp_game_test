@@ -1,5 +1,6 @@
-//! Bots: plans that follow from what a bot sees as its slice begins and from what it
-//! remembers, so that the same arguments always give the same plan.
+//! Bots: plans that follow from what a bot sees as its slice begins, from where the
+//! others went in the slice before, as [`crate::trail`] shows it to everyone, and from
+//! what it remembers, so that the same arguments always give the same plan.
 //!
 //! [`view`] cuts a state down to what a bot sees, and nothing here, in
 //! [`crate::adaptive`] or in [`crate::human`] gets to know any other. The rest is in
@@ -15,12 +16,13 @@ use crate::combat::{body_center, body_points, center, visible_point};
 use crate::error::SimError;
 use crate::grenade::{self, Blast};
 use crate::human;
-use crate::memory::Memory;
+use crate::memory::{Memory, News};
 use crate::plan::{Frame, Plan, Zone};
 use crate::resolve::Ghost;
 use crate::rng::Rng;
 use crate::skill::Skill;
 use crate::state::{Player, State, state_hash};
+use crate::trail::Trail;
 use crate::zone::{eye, facing, view_direction};
 
 /// How a bot plays. The discriminants are the numbers used across the WASM
@@ -163,26 +165,27 @@ pub fn is_body_in_view(sim: &Sim, viewer: &Player, other: &Player) -> bool {
 
 /// What the player at `index`, who has to exist, sees of `state`: itself, its own
 /// grenade and bullets, and whatever else is in its view. Players out of view are dead
-/// and without a place. Only their frags are left, which everyone knows.
+/// and without a place. Only their frags are left, which everyone knows. Of those in
+/// view it is left out what nobody can see: how much time they have banked, and how far
+/// their weapon has aimed or reloaded.
 pub fn view(sim: &Sim, state: &State, index: usize) -> State {
     let viewer = &state.players[index];
     let is_visible = |point: Vector| is_in_view(sim, viewer, point);
     let players = state.players.iter().enumerate().map(|(other, player)| {
         let is_known = player.is_alive() && is_body_in_view(sim, viewer, player);
-        if other == index || is_known {
+        if other == index {
             *player
-        } else {
+        } else if is_known {
             Player {
-                pos: [0.0; 3],
-                vel_y: 0.0,
-                yaw: 0,
-                pitch: 0,
-                grounded: true,
-                health: 0,
-                frags: player.frags,
                 cooldown: 0,
                 banked: 0,
                 focus: None,
+                ..*player
+            }
+        } else {
+            Player {
+                frags: player.frags,
+                ..Player::standing_at([0.0; 3])
             }
         }
     });
@@ -191,7 +194,7 @@ pub fn view(sim: &Sim, state: &State, index: usize) -> State {
     let grenades = state.grenades.iter().copied();
     State {
         slice_index: state.slice_index,
-        // The match's own would tell where the shots are going to go.
+        // Nobody knows the match's own.
         rng: Rng(state_hash(&state.slice_index.to_le_bytes()) ^ index as u64),
         next_bullet_id: 0,
         players: players.collect(),
@@ -199,7 +202,9 @@ pub fn view(sim: &Sim, state: &State, index: usize) -> State {
             .filter(|bullet| is_own(bullet.owner) || is_visible(bullet.pos.into()))
             .collect(),
         grenades: grenades
-            .filter(|grenade| is_own(grenade.owner) || is_visible(grenade.pos.into()))
+            .filter(|grenade| {
+                is_own(grenade.owner) || grenade.is_live() && is_visible(grenade.pos.into())
+            })
             .collect(),
     }
 }
@@ -217,6 +222,8 @@ pub struct Bot<'a> {
     pub ticks: usize,
     /// Which way it sidesteps first: 1 for right, -1 for left.
     pub side: i8,
+    /// Where the others went in the slice before, if it knows that.
+    pub trails: Option<&'a [Trail]>,
 }
 
 /// The enemy that a bot deals with.
@@ -227,6 +234,9 @@ pub struct Target {
     /// Whether the bot does not see it.
     pub is_hidden: bool,
     pub distance: f32,
+    /// Where it is going to be soon if it goes on the way that its trail ends, or else
+    /// where it is.
+    pub soon: [f32; 3],
 }
 
 /// A blast to come, and how many ticks after the beginning of the slice.
@@ -250,25 +260,29 @@ pub fn side_of(state: &State, index: usize) -> i8 {
 pub fn plan(
     sim: &Sim,
     state: &State,
+    trails: Option<&[Trail]>,
     index: usize,
     style: Style,
     skill: &Skill,
     memory: &[u8],
 ) -> (Plan, Vec<u8>) {
     let seen = &view(sim, state, index);
+    let bot = Bot {
+        trails,
+        ..Bot::new(sim, seen, index, side_of(seen, index))
+    };
     if style == Style::Human {
-        return human::plan(sim, seen, index, skill, memory);
+        return human::plan(&bot, skill, memory);
     }
-    let bot = Bot::new(sim, seen, index, side_of(seen, index));
 
     let (mut memory, more) = Memory::decode(memory, index, seen.players.len())
         .unwrap_or_else(|| (Memory::new(seen, index), &[]));
     let mut lessons = (style == Style::Adaptive).then(|| {
         let mut lessons = Lessons::decode(more, seen.players.len());
-        lessons.learn(&memory, seen, &sim.config, &sim.spawns);
+        lessons.learn(&memory, &bot);
         lessons
     });
-    memory.update(seen, &sim.spawns, style != Style::Camper);
+    bot.update(&mut memory, style != Style::Camper);
     let plan = if bot.own.is_alive() {
         bot.act(style, &memory, lessons.as_mut())
     } else {
@@ -287,7 +301,49 @@ impl<'a> Bot<'a> {
             own: state.players[index],
             ticks: sim.config.ticks_per_slice.into(),
             side,
+            trails: None,
         }
+    }
+
+    /// Takes in what it gets to know as the slice begins.
+    pub fn update(&self, memory: &mut Memory, walks: bool) {
+        let someone = |feet: Vector| Player::standing_at(feet.into());
+        let news = News {
+            seen: self.state,
+            trails: self.trails,
+            is_in_view: &|feet| is_body_in_view(self.sim, &self.own, &someone(feet)),
+            is_in_sight: &|feet| self.is_seen_at(feet, &self.own),
+            full_health: self.sim.config.player_health,
+        };
+        memory.update(&news, &self.sim.spawns, walks);
+    }
+
+    /// Where the player at `index` went in the slice before, if it did and is alive.
+    pub fn trail_of(&self, index: usize) -> Option<&'a Trail> {
+        let mut trails = self.trails?.iter();
+        trails.find(|trail| trail.player == index && !trail.died)
+    }
+
+    /// Whether the player at `index` is known to have stood still in the slice before.
+    /// It may also have died there.
+    pub fn has_stood(&self, index: usize) -> bool {
+        let has_none = |trails: &[Trail]| trails.iter().all(|trail| trail.player != index);
+        self.trails.is_some_and(has_none)
+    }
+
+    /// Where the player at `index`, who is at `feet`, would be after half of the slice if
+    /// it went on the way that its trail ends, but not through walls.
+    pub fn soon(&self, index: usize, feet: Vector) -> Vector {
+        let Sim { config, level, .. } = self.sim;
+        let velocity = self.trail_of(index).map_or(Vector::ZERO, Trail::velocity);
+        let way = flat(velocity) * (f32::from(config.ticks_per_slice) / 2.0);
+        let length = way.length();
+        if length < ARRIVED {
+            return feet;
+        }
+        let wall = level.cast_ray(body_center(feet, config), way, 1.0);
+        let free = wall.map_or(1.0, |wall| (wall - config.player_radius / length).max(0.0));
+        feet + way * free
     }
 
     /// Itself, to walk ahead with.
@@ -352,10 +408,12 @@ impl<'a> Bot<'a> {
             player,
             is_hidden: !self.is_seen_at(player.pos.into(), &self.own),
             distance: Vector::from(player.pos).distance(self.own.pos.into()),
+            soon: self.soon(index, player.pos.into()).into(),
         }
     }
 
-    /// Whom to deal with: whoever is in sight, or else was last.
+    /// Whom to deal with: whoever is in sight, or else the one whose place it learned
+    /// last, from a trail or as it saw that one.
     fn target_from(&self, memory: &Memory) -> Option<Target> {
         self.target().or_else(|| {
             let (index, sighting) = memory.last_seen(self.own.pos)?;
@@ -365,6 +423,7 @@ impl<'a> Bot<'a> {
                 player,
                 is_hidden: true,
                 distance: Vector::from(player.pos).distance(self.own.pos.into()),
+                soon: self.soon(index, player.pos.into()).into(),
             })
         })
     }
@@ -388,9 +447,12 @@ impl<'a> Bot<'a> {
             // Whoever looks up to throw takes its zone off an enemy who may shoot first.
             let is_unnoticed =
                 || target.is_hidden || !is_body_in_view(self.sim, &target.player, &self.own);
+            // Nor at someone out of view who is on the way to somewhere else.
+            let is_there = || !target.is_hidden || target.soon == target.player.pos;
             matches!(style, Style::Sieger | Style::Adaptive)
-                && memory.is_fresh(target.index)
+                && (memory.is_fresh(target.index) || self.has_stood(target.index))
                 && is_unnoticed()
+                && is_there()
         }) && let Some((frames, blast)) = self.throw(&target.player)
         {
             blasts.push((frames.len() + self.fuse(), blast));
@@ -404,7 +466,7 @@ impl<'a> Bot<'a> {
         let plan = match (&target, lessons) {
             (Some(target), Some(lessons)) => lessons.choose(self, &rest, &first, target),
             (Some(target), None) if target.is_hidden => {
-                rest.approach(&rest.way_to(target.player.pos), style)
+                rest.approach(&rest.way_to(target.soon), style)
             }
             (Some(target), None) => rest.fight(target, style),
             (None, _) if memory.looks > 0 => rest.look_around(memory.looks),
@@ -887,8 +949,13 @@ impl<'a> Bot<'a> {
     /// Against an enemy in sight: faces it, watches it, and walks as the style
     /// demands.
     pub fn fight(&self, enemy: &Target, style: Style) -> Plan {
+        self.fight_within(enemy, style, style.zone_radius())
+    }
+
+    /// The same with a zone of another `radius`. A smaller one aims sooner.
+    pub fn fight_within(&self, enemy: &Target, style: Style, radius: f32) -> Plan {
         let target = self.mark_or_middle(&self.own, enemy.player.pos.into());
-        let (zone, ticks) = self.watch(target, style.zone_radius());
+        let (zone, ticks) = self.watch(target, radius);
         let zone = Some(zone);
 
         // Neither straight ahead nor aside is the way to another floor or up a ramp.

@@ -61,6 +61,8 @@ pub struct Replayed<'a> {
     pub before: &'a State,
     /// `before`, encoded.
     pub state: &'a [u8],
+    /// The trace of the slice before, empty for the first.
+    pub last_trace: &'a [u8],
     /// As they are recorded, by player.
     pub encoded: &'a [Vec<u8>],
     pub plans: &'a [Plan],
@@ -178,6 +180,7 @@ impl Demo {
         let mut state = start.map_err(|error| format!("{error:?}"))?;
         let mut before = State::decode(&state).expect("made by the core");
         let away = self.away(seats);
+        let mut last_trace = Vec::new();
         for (number, slice) in self.slices.iter().enumerate() {
             let failed = |problem: &str| {
                 let (then, now) = (self.abi_version, abi::sim_abi_version());
@@ -203,12 +206,13 @@ impl Demo {
             watch(Replayed {
                 before: &before,
                 state: &state,
+                last_trace: &last_trace,
                 encoded: &encoded,
                 plans: &plans,
                 ticks: &common::decode_trace(&resolved.trace),
                 away: &away[number],
             });
-            state = resolved.state;
+            (state, last_trace) = (resolved.state, resolved.trace);
             before = State::decode(&state).expect("made by the core");
         }
         Ok(())

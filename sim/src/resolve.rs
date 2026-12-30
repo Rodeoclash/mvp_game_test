@@ -12,7 +12,7 @@ use crate::error::SimError;
 use crate::grenade;
 use crate::plan::{self, Frame, Input, Plan};
 use crate::state::{Player, State, state_hash};
-use crate::trace::{Event, Shown, Trace};
+use crate::trace::{Aim, Event, Shown, Trace};
 use crate::zone::Cone;
 
 /// The outcome of one slice.
@@ -83,8 +83,8 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
 pub struct Tick<'a> {
     pub state: &'a State,
     pub inputs: &'a [Input],
-    /// By player, where the shots at its target lead, as yaw and pitch, if there is one.
-    pub aims: &'a [Option<(i32, i32)>],
+    /// By player, how it aims at its target, if there is one.
+    pub aims: &'a [Option<Aim>],
     pub zones_live: &'a [bool],
     pub events: &'a [Event],
 }
@@ -133,8 +133,7 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
         );
 
         let in_flight = state.bullets.len();
-        // Shots only add bullets, so the order matters for nothing but the draws
-        // from the generator and the ids.
+        // Shots only add bullets, so the order matters for nothing but the ids.
         for (index, plan) in plans.iter().enumerate() {
             let player = &state.players[index];
             let cone = plan

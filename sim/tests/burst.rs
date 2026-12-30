@@ -5,12 +5,11 @@
 mod common;
 
 use common::{
-    BACK, BURST_TURN_CAP, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, THROW, TICKS, TURN_CAP,
-    Tick, decode_trace, forward, idle, match_of, play, player, run, sim, sim_with, turn,
+    BACK, BURST_TURN_CAP, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, THROW, TURN_CAP, Tick,
+    decode_trace, forward, idle, match_of, play, player, run, sim, turn,
 };
 use fps_sim::plan::Frame;
 use fps_sim::state::{Grenade, Player, State};
-use fps_sim::trace::EventKind;
 use fps_sim::{Burst, SimError};
 
 /// Walks and turns as fast as it can.
@@ -244,39 +243,4 @@ fn the_ghost_moves_in_a_burst_like_the_player() {
         assert_eq!(ghost.pos, end.players[0].pos);
         assert_eq!(ghost.banked, 0);
     }
-}
-
-#[test]
-fn spread_grows_in_a_burst() {
-    // Without the other inputs, running makes 9 degrees and a burst 13.5.
-    let sim = sim_with(&[
-        ("spread_off_centre_deg", 0.0),
-        ("spread_self_speed_deg", 9.0),
-        ("player_health", 1000.0),
-        ("fire_interval_ticks", 1.0),
-    ]);
-    let widest = |banked| {
-        let shooter = Player {
-            banked,
-            ..player([-16.0, 0.0, 16.0], NORTH)
-        };
-        let target = Player {
-            health: 1000,
-            ..player([-16.0, 0.0, 2.0], SOUTH)
-        };
-        let plan = idle().hold(BACK, 26).hold(FORWARD, 26);
-        let plans = [plan.watch([-16.0, 0.9, 2.0], 1.0), idle()];
-        let (_, ticks) = play(&sim, &match_of(&[shooter, target]), &plans);
-        ticks
-            .iter()
-            .flat_map(|tick| &tick.events)
-            .filter_map(|event| match event.kind {
-                EventKind::Shot { direction, .. } => Some(direction[0].abs().asin().to_degrees()),
-                _ => None,
-            })
-            .fold(0.0, f32::max)
-    };
-    let (running, burst) = (widest(0), widest(TICKS as u16));
-    assert!(running <= 9.0, "{running}");
-    assert!(9.5 < burst && burst <= 13.5, "{burst}");
 }

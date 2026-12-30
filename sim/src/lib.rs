@@ -27,6 +27,7 @@ pub mod rng;
 pub mod skill;
 pub mod state;
 pub mod trace;
+mod trail;
 mod zone;
 
 use crate::bot::Style;
@@ -41,6 +42,18 @@ pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::skill::Skill;
 use crate::state::{Player, State};
+pub use crate::trail::Trail;
+
+/// For how many ticks a zone has to be on the same target before it fires. See
+/// [`Sim::aim_ticks`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AimTicks {
+    /// For a shooter who stands still and a target in the middle of the view.
+    pub least: u32,
+    /// For the largest zone, a shooter who runs, and a target at the edge of the view.
+    /// A burst takes longer still.
+    pub worst: u32,
+}
 
 /// What a plan so far makes of a player's banked time. See [`Sim::burst`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +129,24 @@ impl Sim {
         self.config.zone_reserved_ticks(radius).map(u32::from)
     }
 
+    /// How long a zone of `radius` takes to aim at best, and any zone at worst.
+    pub fn aim_ticks(&self, radius: f32) -> Result<AimTicks, SimError> {
+        let config = &self.config;
+        // Checks the radius.
+        config.zone_reserved_ticks(radius)?;
+        let worst = config.aim_ticks(config.zone_max_radius, config.move_speed, config.half_fov());
+        Ok(AimTicks {
+            least: config.aim_ticks(radius, 0.0, 0.0).into(),
+            worst: worst.into(),
+        })
+    }
+
+    /// Where the others went in the slice of an encoded `trace`, as far as the player
+    /// at index `player` is shown that.
+    pub fn trails(&self, trace: &[u8], player: u32) -> Result<Vec<Trail>, SimError> {
+        trail::trails(trace, player as usize, &self.config)
+    }
+
     /// Where the grenade that the encoded `plan` of the player at index `player`
     /// throws would be after each tick up to its blast, whether or not the player
     /// has one. The first position is one tick after it left the eye, the last is that
@@ -133,8 +164,10 @@ impl Sim {
     /// `style`. Always valid, and always the same for the same arguments. A dead
     /// player gets the empty plan.
     ///
-    /// The bot acts on what is in its view in `state` and on its memory, never on
-    /// anything else that the state holds.
+    /// `trace` is that of the slice that ended with `state`, or empty in the first slice
+    /// of a match. The bot acts on what is in its view in `state`, on its
+    /// [`Sim::trails`], and on its memory, never on anything else that the state and the
+    /// trace hold.
     ///
     /// `memory` is what the bot's last plan came with, or empty for a bot that has
     /// played nothing yet. One that is damaged, or from another version, player or
@@ -142,11 +175,12 @@ impl Sim {
     pub fn bot_plan(
         &self,
         state: &[u8],
+        trace: &[u8],
         player: u32,
         style: Style,
         memory: &[u8],
     ) -> Result<BotPlan, SimError> {
-        self.bot_plan_with(state, player, style, &Skill::AVERAGE, memory)
+        self.bot_plan_with(state, trace, player, style, &Skill::AVERAGE, memory)
     }
 
     /// The same for a bot of a certain `skill`, which only the style `human` has. For
@@ -154,6 +188,7 @@ impl Sim {
     pub fn bot_plan_with(
         &self,
         state: &[u8],
+        trace: &[u8],
         player: u32,
         style: Style,
         skill: &Skill,
@@ -161,7 +196,16 @@ impl Sim {
     ) -> Result<BotPlan, SimError> {
         let mut state = State::decode(state)?;
         state.player_mut(player)?;
-        let (plan, memory) = bot::plan(self, &state, player as usize, style, skill, memory);
+        let trails = if trace.is_empty() {
+            None
+        } else if usize::from(trace[0]) == state.players.len() {
+            Some(self.trails(trace, player)?)
+        } else {
+            return Err(SimError::BadTrace);
+        };
+        let index = player as usize;
+        let trails = trails.as_deref();
+        let (plan, memory) = bot::plan(self, &state, trails, index, style, skill, memory);
         Ok(BotPlan {
             plan: plan.encode(),
             memory,

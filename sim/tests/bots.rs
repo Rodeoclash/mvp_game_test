@@ -4,7 +4,8 @@ mod common;
 
 use common::{
     ARENA, CAMPUS, EAST, FORWARD, IDLE, MAPS, NORTH, OFFICE, Plan, SOUTH, Tick, WEST, bot_plan,
-    distance, idle, match_of, play, player, remembering_plan, sim_on, sim_on_with,
+    decode_trace, distance, encode_plans, idle, informed_plan, match_of, play, player,
+    remembering_plan, sim_on, sim_on_with,
 };
 use fps_sim::bot::Style;
 use fps_sim::plan::Frame;
@@ -35,21 +36,41 @@ fn grenade(owner: u8, pos: [f32; 3]) -> Grenade {
     }
 }
 
-/// Every bot of a match, with its memory.
-struct Bots(Vec<Vec<u8>>);
+/// Every bot of a match.
+struct Bots {
+    memories: Vec<Vec<u8>>,
+    /// Of the slice before.
+    trace: Vec<u8>,
+}
 
 impl Bots {
+    fn new(count: usize) -> Bots {
+        Bots {
+            memories: vec![vec![]; count],
+            trace: vec![],
+        }
+    }
+
+    /// Plays the slice, and remembers how it went.
+    fn play(&mut self, sim: &Sim, state: &State, plans: &[Plan]) -> (State, Vec<Tick>) {
+        let resolved = sim.resolve(&state.encode(), &encode_plans(plans)).unwrap();
+        self.trace = resolved.trace;
+        let state = State::decode(&resolved.state).unwrap();
+        (state, decode_trace(&self.trace))
+    }
+
     /// The plans for a slice. Player `index` plays `style_of(index)`.
     fn plan(&mut self, sim: &Sim, state: &State, style_of: impl Fn(usize) -> Style) -> Vec<Plan> {
         let bytes = state.encode();
         let plan = |(index, memory): (usize, &mut Vec<u8>)| {
             let style = style_of(index);
-            let (plan, new_memory) = remembering_plan(sim, &bytes, index as u32, style, memory);
+            let (plan, new_memory) =
+                informed_plan(sim, &bytes, &self.trace, index as u32, style, memory);
             assert!(!new_memory.is_empty());
             *memory = new_memory;
             plan
         };
-        self.0.iter_mut().enumerate().map(plan).collect()
+        self.memories.iter_mut().enumerate().map(plan).collect()
     }
 }
 
@@ -58,7 +79,7 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
     for map in MAPS {
         let sim = sim_on(map);
         let mut state = State::decode(&sim.initial_state(6, 3).unwrap()).unwrap();
-        let (mut bots, mut again) = (Bots(vec![vec![]; 6]), Bots(vec![vec![]; 6]));
+        let (mut bots, mut again) = (Bots::new(6), Bots::new(6));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
         let (mut throwers, mut bursts, mut heights) = (0, 0, [0; 2]);
         for slice in 0..60 {
@@ -66,9 +87,10 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             let style_of = |player| Style::ALL[(player + slice / 10) % Style::ALL.len()];
             let plans = bots.plan(&sim, &state, style_of);
             assert_eq!(plans, again.plan(&sim, &state, style_of));
-            assert_eq!(bots.0, again.0);
+            assert_eq!(bots.memories, again.memories);
             throwers += plans.iter().filter(|plan| throws(plan)).count();
-            let (next, ticks) = play(&sim, &state, &plans);
+            let (next, ticks) = bots.play(&sim, &state, &plans);
+            again.trace.clone_from(&bots.trace);
             shots += count(&ticks, |kind| matches!(kind, EventKind::Shot { .. }));
             kills += count(&ticks, |kind| {
                 matches!(kind, EventKind::Hit { killed: true, .. })
@@ -121,11 +143,11 @@ fn plans_are_valid_whatever_the_constants() {
             let sim = sim_on_with(map, constants);
             let bytes = sim.initial_state(6, 0).unwrap();
             let mut state = State::decode(&bytes).unwrap();
-            let mut bots = Bots(vec![vec![]; 6]);
+            let mut bots = Bots::new(6);
             for _ in 0..8 {
                 // All but the camper.
                 let plans = bots.plan(&sim, &state, |player| Style::ALL[player + 1]);
-                state = play(&sim, &state, &plans).0;
+                state = bots.play(&sim, &state, &plans).0;
             }
         }
     }
@@ -138,15 +160,15 @@ fn the_dead_do_nothing() {
     state.players[1].health = 0;
     let bytes = state.encode();
     for style in Style::ALL {
-        let answer = sim.bot_plan(&bytes, 1, style, &[]).unwrap();
+        let answer = sim.bot_plan(&bytes, &[], 1, style, &[]).unwrap();
         assert_eq!(answer.plan, idle().encode());
     }
     assert_eq!(
-        sim.bot_plan(&bytes, 2, Style::Camper, &[]),
+        sim.bot_plan(&bytes, &[], 2, Style::Camper, &[]),
         Err(SimError::BadPlayerIndex)
     );
     assert_eq!(
-        sim.bot_plan(&bytes[1..], 0, Style::Camper, &[]),
+        sim.bot_plan(&bytes[1..], &[], 0, Style::Camper, &[]),
         Err(SimError::BadState)
     );
 }
@@ -190,7 +212,7 @@ fn a_bot_knows_nothing_of_an_enemy_behind_it_or_behind_a_wall() {
             let mut grenade = grenade(1, enemy);
             grenade.pos[1] = 0.05;
             state.grenades = vec![grenade];
-            sim.bot_plan(&state.encode(), 0, style, &[]).unwrap()
+            sim.bot_plan(&state.encode(), &[], 0, style, &[]).unwrap()
         };
         // It looks along the corridor to the west.
         let nobody = ask(WEST, BEHIND_THE_WALL, 0);
@@ -293,12 +315,12 @@ fn a_bot_that_sees_nobody_patrols_the_whole_map() {
         let spawns = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
         for style in [Style::Rusher, Style::Adaptive] {
             let mut state = match_of(&spawns.players[..1]);
-            let mut bots = Bots(vec![vec![]]);
+            let mut bots = Bots::new(1);
             let mut unseen: Vec<_> = spawns.players.iter().map(|player| player.pos).collect();
             // Enough to go everywhere once.
             for _ in 0..120 {
                 let plans = bots.plan(&sim, &state, |_| style);
-                let (next, ticks) = play(&sim, &state, &plans);
+                let (next, ticks) = bots.play(&sim, &state, &plans);
                 unseen.retain(|spawn| {
                     let mut points = ticks.iter().map(|tick| tick.players[0].pos);
                     !points.any(|pos| distance(pos, *spawn) < 3.5)
@@ -365,6 +387,20 @@ fn a_sieger_throws_at_who_does_not_look_its_way() {
     let mut gone = state.clone();
     gone.players[1].pos = BEHIND_THE_WALL;
     assert!(throws(&next_plan(&sim, Style::Sieger, &state, &gone)));
+
+    // Not if a trail tells that it is on the way to somewhere else, but if it has got
+    // there and stays.
+    let memory = remembering_plan(&sim, &state.encode(), 0, Style::Sieger, &[]).1;
+    for (from, ticks) in [(10.0, 60), (6.5, 30)] {
+        let start = corridor(EAST, [from, 0.0, 9.0]);
+        let plans = [idle(), idle().turn(9000, 0).hold(FORWARD, ticks - 15)];
+        let resolved = sim.resolve(&start.encode(), &encode_plans(&plans));
+        let resolved = resolved.unwrap();
+        let next = &resolved.state;
+        let plan = informed_plan(&sim, next, &resolved.trace, 0, Style::Sieger, &memory).0;
+        let end = State::decode(next).unwrap().players[1].pos;
+        assert_eq!(throws(&plan), ticks == 30, "{end:?}");
+    }
 }
 
 #[test]
@@ -420,13 +456,13 @@ fn a_bot_goes_on_once_the_grenade_has_gone_off() {
 /// A memory after some slices of a match, and the state that it goes with.
 fn experienced(sim: &Sim) -> (State, Vec<u8>) {
     let mut state = State::decode(&sim.initial_state(3, 1).unwrap()).unwrap();
-    let mut bots = Bots(vec![vec![]; 3]);
+    let mut bots = Bots::new(3);
     let style_of = |player| [Style::Adaptive, Style::Peeker, Style::Rusher][player];
     for _ in 0..25 {
         let plans = bots.plan(sim, &state, style_of);
-        state = play(sim, &state, &plans).0;
+        state = bots.play(sim, &state, &plans).0;
     }
-    (state, bots.0.swap_remove(0))
+    (state, bots.memories.swap_remove(0))
 }
 
 #[test]
@@ -473,7 +509,7 @@ fn a_memory_that_makes_no_sense_counts_as_empty() {
     }
     // A tactic and a target that do not exist: it forgets what it has learned, but not
     // what it has seen.
-    let lessons = 33 + 21 * 3;
+    let lessons = 33 + 22 * 3;
     let without = forge(lessons, 8);
     assert_eq!(forge(lessons + 1, 3), without);
     assert_ne!(without, fresh);
@@ -594,7 +630,7 @@ fn an_adaptive_bot_beats_the_plain_styles() {
     for plain in &Style::ALL[..5] {
         for adaptive in [0, 1] {
             let mut state = State::decode(&sim.initial_state(2, 4).unwrap()).unwrap();
-            let mut bots = Bots(vec![vec![]; 2]);
+            let mut bots = Bots::new(2);
             for _ in 0..30 {
                 let style_of = |player| {
                     if player == adaptive {
@@ -604,7 +640,7 @@ fn an_adaptive_bot_beats_the_plain_styles() {
                     }
                 };
                 let plans = bots.plan(&sim, &state, style_of);
-                state = play(&sim, &state, &plans).0;
+                state = bots.play(&sim, &state, &plans).0;
             }
             frags[0] += state.players[adaptive].frags;
             frags[1] += state.players[1 - adaptive].frags;
@@ -614,12 +650,11 @@ fn an_adaptive_bot_beats_the_plain_styles() {
 }
 
 /// The constants of the test config with fights as quick as in the game.
-const QUICK: [(&str, f64); 5] = [
+const QUICK: [(&str, f64); 4] = [
     ("turn_rate_deg_per_s", 720.0),
     ("move_speed", 10.5),
     ("bullet_speed", 400.0),
     ("bullet_damage", 40.0),
-    ("spread_zone_radius_deg", 4.0),
 ];
 
 #[test]
@@ -633,7 +668,7 @@ fn a_human_bot_beats_each_of_the_plain_styles() {
             let mut state = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
             let places = [[0, 3], [1, 6], [2, 7]][seed / 2];
             state.players = places.map(|place| state.players[place]).to_vec();
-            let mut bots = Bots(vec![vec![]; 2]);
+            let mut bots = Bots::new(2);
             for _ in 0..30 {
                 let style_of = |player| {
                     if player == human {
@@ -643,7 +678,7 @@ fn a_human_bot_beats_each_of_the_plain_styles() {
                     }
                 };
                 let plans = bots.plan(&sim, &state, style_of);
-                state = play(&sim, &state, &plans).0;
+                state = bots.play(&sim, &state, &plans).0;
             }
             frags[0] += state.players[human].frags;
             frags[1] += state.players[1 - human].frags;
@@ -660,7 +695,7 @@ fn a_human_bot_of_less_skill_is_slower_to_react() {
     let state = corridor(EAST - 1500, IN_THE_EAST).encode();
     let [novice, average, expert] = Skill::PRESETS.map(|(_, skill)| {
         let answer = sim
-            .bot_plan_with(&state, 0, Style::Human, &skill, &[])
+            .bot_plan_with(&state, &[], 0, Style::Human, &skill, &[])
             .unwrap();
         assert_eq!(sim.validate_plan(&state, 0, &answer.plan), Ok(()));
         let frames = common::decode_plan(&answer.plan).frames;
@@ -672,8 +707,8 @@ fn a_human_bot_of_less_skill_is_slower_to_react() {
     );
     // Rooms play with the average.
     assert_eq!(
-        sim.bot_plan(&state, 0, Style::Human, &[]),
-        sim.bot_plan_with(&state, 0, Style::Human, &Skill::AVERAGE, &[])
+        sim.bot_plan(&state, &[], 0, Style::Human, &[]),
+        sim.bot_plan_with(&state, &[], 0, Style::Human, &Skill::AVERAGE, &[])
     );
 }
 

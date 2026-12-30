@@ -21,7 +21,7 @@ config :esbuild,
 # wall-clock time.
 config :fps_game, FpsGame.Rooms,
   # Upper bound on the planning phase
-  planning_seconds: 10,
+  planning_seconds: 20,
   match_seconds: 600,
   # The map has a spawn point for each player
   max_players: 6,
@@ -63,19 +63,16 @@ config :fps_game, FpsGame.Sim,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
     zone_max_reserve_fraction: 0.8,
-    # Ticks in a row that a zone is on the same target before it fires at it
-    zone_reaction_ticks: 8,
-    # Half-angle of the spread cone when the shooter stands still with the
-    # target in the centre of the view. The four below add to it.
-    spread_base_deg: 0.0,
-    # Added for a target that runs at move_speed
-    spread_target_speed_deg: 0.0,
-    # Added for a shooter who runs at move_speed
-    spread_self_speed_deg: 1.5,
-    # Added for a target at the edge of the view
-    spread_off_centre_deg: 1.5,
+    # Ticks in a row that a zone is on the same target before it fires at it, with the
+    # smallest zone, a shooter who stands still, and the target in the centre of the view.
+    # The three below add to it.
+    aim_base_ticks: 6,
     # Added for the largest zone
-    spread_zone_radius_deg: 2.0,
+    aim_zone_radius_ticks: 6,
+    # Added for a shooter who runs at move_speed
+    aim_self_speed_ticks: 6,
+    # Added for a target at the edge of the view
+    aim_off_centre_ticks: 4,
     fire_interval_ticks: 6,
     bullet_speed: 400.0,
     bullet_damage: 40,
@@ -101,7 +98,10 @@ config :fps_game, FpsGame.Sim,
     # From the tick of the throw to the blast
     grenade_fuse_ticks: 90,
     # Whole slices after the one of the throw in which its owner has no grenade
-    grenade_cooldown_slices: 2
+    grenade_cooldown_slices: 2,
+    # Metres that a player has to get away from where a slice began for the others to see
+    # where it went
+    trail_min_distance: 0.5
   ]
 
 # Who can see the recorded matches: :open, {:password, password} or :closed

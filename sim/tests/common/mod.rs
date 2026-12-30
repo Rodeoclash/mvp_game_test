@@ -176,6 +176,7 @@ pub struct TracePoint {
     pub pitch: i32,
     /// Yaw and pitch.
     pub aim: (i32, i32),
+    pub aim_progress: u8,
     pub grounded: bool,
     pub health: u32,
     pub alive: bool,
@@ -234,6 +235,7 @@ impl Reader<'_> {
     fn player(&mut self) -> TracePoint {
         let (pos, yaw, pitch) = (self.vector(), self.i32(), self.i32());
         let aim = (self.i32(), self.i32());
+        let aim_progress = self.u8();
         let health = self.u32();
         let flags = self.u8();
         assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST), 0);
@@ -242,6 +244,7 @@ impl Reader<'_> {
             yaw,
             pitch,
             aim,
+            aim_progress,
             grounded: flags & GROUNDED != 0,
             health,
             alive: flags & ALIVE != 0,
@@ -690,34 +693,38 @@ fn bots(seed: u64) -> Vec<Vec<Plan>> {
     played_by(&Style::ALL[..5], &sim_on(OFFICE), seed, 16)
 }
 
-/// The plans of bots in a match, each with the memory of its last plan. They are
+/// The plans of bots in a match, each with the trace of the last slice and the memory of
+/// its last plan. They are
 /// recorded like anyone's.
 fn played_by(styles: &[Style], sim: &Sim, seed: u64, slices: usize) -> Vec<Vec<Plan>> {
     let mut state = sim.initial_state(styles.len() as u32, seed).unwrap();
     let mut memories = vec![vec![]; styles.len()];
+    let mut trace = vec![];
     (0..slices)
         .map(|_| {
             let plans: Vec<Plan> = (0..)
                 .zip(styles)
                 .zip(&mut memories)
                 .map(|((player, style), memory)| {
-                    let (plan, new_memory) = remembering_plan(sim, &state, player, *style, memory);
+                    let (plan, new_memory) =
+                        informed_plan(sim, &state, &trace, player, *style, memory);
                     *memory = new_memory;
                     plan
                 })
                 .collect();
-            state = sim.resolve(&state, &encode_plans(&plans)).unwrap().state;
+            let resolved = sim.resolve(&state, &encode_plans(&plans)).unwrap();
+            (state, trace) = (resolved.state, resolved.trace);
             plans
         })
         .collect()
 }
 
-/// The plan of a bot without a memory, which has to be valid.
+/// The plan of a bot without a memory or a trace, which has to be valid.
 pub fn bot_plan(sim: &Sim, state: &[u8], player: u32, style: Style) -> Plan {
     remembering_plan(sim, state, player, style, &[]).0
 }
 
-/// A bot's plan, which has to be valid, and its new memory.
+/// The plan of a bot that is not told where anyone went, and its new memory.
 pub fn remembering_plan(
     sim: &Sim,
     state: &[u8],
@@ -725,7 +732,21 @@ pub fn remembering_plan(
     style: Style,
     memory: &[u8],
 ) -> (Plan, Vec<u8>) {
-    let BotPlan { plan, memory } = sim.bot_plan(state, player, style, memory).unwrap();
+    informed_plan(sim, state, &[], player, style, memory)
+}
+
+/// A bot's plan, which has to be valid, and its new memory. `trace` is that of the slice
+/// before.
+pub fn informed_plan(
+    sim: &Sim,
+    state: &[u8],
+    trace: &[u8],
+    player: u32,
+    style: Style,
+    memory: &[u8],
+) -> (Plan, Vec<u8>) {
+    let answer = sim.bot_plan(state, trace, player, style, memory);
+    let BotPlan { plan, memory } = answer.unwrap();
     let is_valid = sim.validate_plan(state, player, &plan);
     assert_eq!(is_valid, Ok(()), "{player} {style:?}");
     (decode_plan(&plan), memory)

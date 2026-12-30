@@ -87,11 +87,16 @@ impl Belief {
         }
     }
 
+    /// Whether anything of it is left without the patches that are `empty`.
+    pub fn fits(&self, empty: &[bool]) -> bool {
+        let is_left = |(share, is_empty): (&f32, &bool)| !is_empty && *share > LEAST;
+        self.0.iter().zip(empty).any(is_left)
+    }
+
     /// Nobody is at the patches that are `empty`. If that is everywhere, the belief was
     /// wrong, and it is anywhere else.
     pub fn clear(&mut self, empty: &[bool]) {
-        let is_left = |(share, is_empty): (&f32, &bool)| !is_empty && *share > LEAST;
-        let is_wrong = !self.0.iter().zip(empty).any(is_left);
+        let is_wrong = !self.fits(empty);
         let has_other = empty.iter().any(|is_empty| !is_empty);
         for (share, is_empty) in self.0.iter_mut().zip(empty) {
             if *is_empty {
