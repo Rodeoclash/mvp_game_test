@@ -14,7 +14,7 @@ defmodule FpsGame.SimTest do
   @player_bytes 40
   @bullet_bytes 29
   @grenade_bytes 43
-  @trace_player_bytes 33
+  @trace_player_bytes 34
 
   # From the throw to the blast, with the configured fuse.
   @fuse_ticks 90
@@ -37,7 +37,9 @@ defmodule FpsGame.SimTest do
                "sim_turn_cap" => {:fn, [], [:i32]},
                "sim_zone_reserved_ticks" => {:fn, [:f32], [:i32]},
                "sim_grenade_path" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
-               "sim_bot_plan" => {:fn, [:i32, :i32, :i32, :i32, :i32, :i32], [:i32]},
+               "sim_bot_plan" => {:fn, [:i32, :i32, :i32, :i32, :i32, :i32, :i32, :i32], [:i32]},
+               "sim_aim_ticks" => {:fn, [:f32], [:i32]},
+               "sim_trails" => {:fn, [:i32, :i32, :i32], [:i32]},
                "sim_initial_state" => {:fn, [:i32, :i64], [:i32]},
                "sim_aim" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_validate_plan" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
@@ -54,7 +56,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 11
+      assert Sim.abi_version(sim) == 12
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
     end
@@ -98,7 +100,7 @@ defmodule FpsGame.SimTest do
       seed = 0xFEDC_BA98_7654_3210
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
-      assert <<7::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert <<8::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
@@ -292,7 +294,7 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan([frame(forward: 1)]), plan([])])
-      assert <<7::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
+      assert <<8::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
       assert byte_size(resolved.state) == @state_header_bytes + 2 * @player_bytes
 
       # Each tick ends with the counts of bullets, grenades and events.
@@ -504,7 +506,7 @@ defmodule FpsGame.SimTest do
     end
   end
 
-  describe "bot_plan/5" do
+  describe "bot_plan/6" do
     setup :open_sim
 
     # The scenario was recorded with one bot of each of the first styles, in the order of
@@ -526,15 +528,28 @@ defmodule FpsGame.SimTest do
 
     test "takes in the memory of the slice before", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
-      assert {:ok, first} = Sim.bot_plan(sim, state, 0, :adaptive, <<>>)
-      {:ok, resolved} = Sim.resolve(sim, state, [first.plan, plan([])])
+      assert {:ok, first} = Sim.bot_plan(sim, state, <<>>, 0, :adaptive, <<>>)
+      {:ok, %{state: state, trace: trace}} = Sim.resolve(sim, state, [first.plan, plan([])])
 
-      assert {:ok, second} = Sim.bot_plan(sim, resolved.state, 0, :adaptive, first.memory)
-      assert {:ok, ^second} = Sim.bot_plan(sim, resolved.state, 0, :adaptive, first.memory)
-      assert {:ok, forgetful} = Sim.bot_plan(sim, resolved.state, 0, :adaptive, <<>>)
+      assert {:ok, second} = Sim.bot_plan(sim, state, trace, 0, :adaptive, first.memory)
+      assert {:ok, ^second} = Sim.bot_plan(sim, state, trace, 0, :adaptive, first.memory)
+      assert {:ok, forgetful} = Sim.bot_plan(sim, state, trace, 0, :adaptive, <<>>)
       assert second.memory != first.memory
       assert second.memory != forgetful.memory
-      assert Sim.validate_plan(sim, resolved.state, 0, second.plan) == :ok
+      assert Sim.validate_plan(sim, state, 0, second.plan) == :ok
+    end
+
+    test "learns from the trace where someone out of view went" do
+      {:ok, sim} = Sim.open(Sim.config_json(), map("office01"))
+      {:ok, state} = Sim.initial_state(sim, 2, 0)
+      walk = plan(List.duplicate(frame(forward: 1), 30))
+      {:ok, %{state: state, trace: trace}} = Sim.resolve(sim, state, [plan([]), walk])
+
+      for style <- Sim.bot_styles() do
+        {:ok, shown} = Sim.bot_plan(sim, state, trace, 0, style, <<>>)
+        {:ok, not_shown} = Sim.bot_plan(sim, state, <<>>, 0, style, <<>>)
+        assert {style, shown.memory} != {style, not_shown.memory}
+      end
     end
 
     test "is valid on every map" do
@@ -543,7 +558,7 @@ defmodule FpsGame.SimTest do
         {:ok, state} = Sim.initial_state(sim, length(Sim.bot_styles()), 0)
 
         for {style, player} <- Enum.with_index(Sim.bot_styles()) do
-          assert {:ok, %{plan: plan}} = Sim.bot_plan(sim, state, player, style, <<>>)
+          assert {:ok, %{plan: plan}} = Sim.bot_plan(sim, state, <<>>, player, style, <<>>)
           assert {map, style, Sim.validate_plan(sim, state, player, plan)} == {map, style, :ok}
         end
       end
@@ -551,8 +566,13 @@ defmodule FpsGame.SimTest do
 
     test "rejects bad input", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 1, 0)
-      assert Sim.bot_plan(sim, state, 1, :camper, <<>>) == {:error, :bad_player_index}
-      assert Sim.bot_plan(sim, <<>>, 0, :camper, <<>>) == {:error, :bad_state}
+      assert Sim.bot_plan(sim, state, <<>>, 1, :camper, <<>>) == {:error, :bad_player_index}
+      assert Sim.bot_plan(sim, <<>>, <<>>, 0, :camper, <<>>) == {:error, :bad_state}
+      assert Sim.bot_plan(sim, state, <<1>>, 0, :camper, <<>>) == {:error, :bad_trace}
+
+      {:ok, pair} = Sim.initial_state(sim, 2, 0)
+      {:ok, %{trace: trace}} = Sim.resolve(sim, pair, [plan([]), plan([])])
+      assert Sim.bot_plan(sim, state, trace, 0, :camper, <<>>) == {:error, :bad_trace}
     end
   end
 
@@ -671,20 +691,20 @@ defmodule FpsGame.SimTest do
     {:ok, state} = Sim.initial_state(sim, scenario["player_count"], String.to_integer(scenario["seed"], 16))
     memories = List.duplicate(<<>>, length(styles))
 
-    {_state, memories} =
-      Enum.reduce(slices, {state, memories}, fn slice, {state, memories} ->
+    {_state, _trace, memories} =
+      Enum.reduce(slices, {state, <<>>, memories}, fn slice, {state, trace, memories} ->
         {plans, memories} =
           [styles, memories]
           |> Enum.zip()
           |> Enum.with_index(fn {style, memory}, player ->
-            assert {:ok, answer} = Sim.bot_plan(sim, state, player, style, memory)
+            assert {:ok, answer} = Sim.bot_plan(sim, state, trace, player, style, memory)
             {answer.plan, answer.memory}
           end)
           |> Enum.unzip()
 
         assert Enum.map(plans, &Base.encode16(&1, case: :lower)) == slice["plans"]
         {:ok, resolved} = Sim.resolve(sim, state, plans)
-        {resolved.state, memories}
+        {resolved.state, resolved.trace, memories}
       end)
 
     memories

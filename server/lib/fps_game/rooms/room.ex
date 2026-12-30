@@ -337,10 +337,11 @@ defmodule FpsGame.Rooms.Room do
 
   defp plan(match, player, slot) do
     if player.bot do
+      %{state: state, trace: trace} = match.resolved
       memory = Map.get(match.bot_memories, slot, <<>>)
 
       {:ok, %{plan: plan, memory: memory}} =
-        Sim.bot_plan(match.sim, match.resolved.state, slot, player.bot, memory)
+        Sim.bot_plan(match.sim, state, trace || <<>>, slot, player.bot, memory)
 
       {plan, put_in(match.bot_memories[slot], memory)}
     else

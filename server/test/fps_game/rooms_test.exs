@@ -649,13 +649,13 @@ defmodule FpsGame.RoomsTest do
       %{state: state} = assert_message(ann, :slice, %{index: 0})
       sim = open_sim("office01")
 
-      Enum.reduce(1..3, {state, <<>>}, fn index, {state, memory} ->
-        {:ok, bot} = Sim.bot_plan(sim, state, 1, :rusher, memory)
+      Enum.reduce(1..3, {state, <<>>, <<>>}, fn index, {state, trace, memory} ->
+        {:ok, bot} = Sim.bot_plan(sim, state, trace, 1, :rusher, memory)
         slice = play([ann, bob], [walk(10), walk(20)])
         {:ok, resolved} = Sim.resolve(sim, state, [walk(10), bot.plan, walk(20)])
         assert {slice.index, slice.hash} == {index, resolved.hash}
         assert_message(bob, :status, %{ready: [1], connected: [0, 1, 2]})
-        {resolved.state, bot.memory}
+        {resolved.state, resolved.trace, bot.memory}
       end)
     end
 
@@ -670,16 +670,16 @@ defmodule FpsGame.RoomsTest do
       sim = open_sim("office01")
 
       # One more slice than it takes to pass on a memory.
-      Enum.reduce(1..3, {state, <<>>, <<>>}, fn index, {state, camper_memory, adaptive_memory} ->
-        {:ok, camper} = Sim.bot_plan(sim, state, 1, :camper, camper_memory)
-        {:ok, adaptive} = Sim.bot_plan(sim, state, 2, :adaptive, adaptive_memory)
+      Enum.reduce(1..3, {state, <<>>, <<>>, <<>>}, fn index, {state, trace, camper_memory, adaptive_memory} ->
+        {:ok, camper} = Sim.bot_plan(sim, state, trace, 1, :camper, camper_memory)
+        {:ok, adaptive} = Sim.bot_plan(sim, state, trace, 2, :adaptive, adaptive_memory)
         slice = play([ann], [walk(10)])
         {:ok, resolved} = Sim.resolve(sim, state, [walk(10), camper.plan, adaptive.plan])
         assert {slice.index, slice.hash} == {index, resolved.hash}
         assert camper.memory != <<>>
         refute adaptive.memory in [<<>>, adaptive_memory]
         assert bot_memories(room_id) == %{1 => camper.memory, 2 => adaptive.memory}
-        {resolved.state, camper.memory, adaptive.memory}
+        {resolved.state, resolved.trace, camper.memory, adaptive.memory}
       end)
 
       play_to_the_end(ann, 4)

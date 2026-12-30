@@ -25,7 +25,8 @@ defmodule FpsGame.Sim do
     12 => :plan_bad_zone,
     13 => :plan_over_budget,
     14 => :plan_bad_throw,
-    15 => :bad_bot_style
+    15 => :bad_bot_style,
+    16 => :bad_trace
   }
 
   # In the order of their numbers in the compiled module.
@@ -56,6 +57,7 @@ defmodule FpsGame.Sim do
           | :plan_over_budget
           | :plan_bad_throw
           | :bad_bot_style
+          | :bad_trace
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
@@ -269,16 +271,25 @@ defmodule FpsGame.Sim do
   The encoded plan of a bot that plays the player at index `player`, for the slice that starts from
   `state`, and the bot's new memory.
 
-  Pass that memory in with the next state of the same match. The plan is always valid. The same
-  arguments always give the same result.
+  `last_trace` is the trace of the slice that ended with `state`, empty in the first slice of a
+  match. The bot learns from it what a player is shown of that slice. Pass the memory in with the
+  next state of the same match. The plan is always valid. The same arguments always give the same
+  result.
   """
-  @spec bot_plan(t(), state :: binary(), player :: non_neg_integer(), bot_style(), bot_memory()) ::
-          {:ok, %{plan: binary(), memory: bot_memory()}} | {:error, error()}
-  def bot_plan(%__MODULE__{} = sim, state, player, style, memory)
-      when is_binary(state) and is_integer(player) and style in @bot_styles and is_binary(memory) do
+  @spec bot_plan(
+          t(),
+          state :: binary(),
+          last_trace :: binary(),
+          player :: non_neg_integer(),
+          bot_style(),
+          bot_memory()
+        ) :: {:ok, %{plan: binary(), memory: bot_memory()}} | {:error, error()}
+  def bot_plan(%__MODULE__{} = sim, state, last_trace, player, style, memory)
+      when is_binary(state) and is_binary(last_trace) and is_integer(player) and style in @bot_styles and
+             is_binary(memory) do
     number = Enum.find_index(@bot_styles, &(&1 == style))
 
-    with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, player, number, memory]) do
+    with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, last_trace, player, number, memory]) do
       <<plan_len::little-32, plan::binary-size(plan_len), memory::binary>> = read_output(sim)
       {:ok, %{plan: plan, memory: memory}}
     end
