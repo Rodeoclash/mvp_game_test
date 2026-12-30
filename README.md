@@ -28,7 +28,7 @@ Time that you leave unused is not lost. Every moment in which you do nothing, an
 
 | Level | What it is like |
 | --- | --- |
-| `office02` | The head office of a tech company: three floors around an atrium, with a garden, a yard, and a car park at each end, where the players of one side begin. Every new room starts with it. It is made for two teams and a flag, which do not exist yet, so everyone still plays against everyone |
+| `office02` | The head office of a tech company: an open hall with two decks above it around an atrium, and three wide lanes, one through the building and one on either side of it, from one car park to the other. The players of one side begin in each. Every new room starts with it. It is made for two teams and a flag, which do not exist yet, so everyone still plays against everyone |
 | `office01` | One floor of offices around a hall with cubicles |
 | `campus01` | About three times as large: an office building with two floors, galleries, and balconies, and open ground around it |
 

@@ -176,7 +176,7 @@ The constants describe the one weapon there is; other weapons would bring their 
 ## 7. Level
 
 - Four greybox levels:
-  - `office02`: the head office of a tech company, three floors in a landscaped lot of 110 x 60 m, made for two sides that fight over one flag. The first level of a new room. See section 7.3.
+  - `office02`: the head office of a tech company, three open floors in a lot of 110 x 60 m, with three wide lanes, made for two sides that fight over one flag. The first level of a new room. See section 7.3.
   - `office01`: one floor of offices around a hall with cubicles, with doorways, full-height walls, and partitions low enough to throw over.
   - `campus01`: a site of 70 x 60 m with an office building of two floors on it and open ground around. It has room for close, middle, and long range, and for shooting up and down. See section 7.2.
   - `arena01`: two floors, ramps, cover, and jumping. Quake's DM1 is the reference for layout and flow. The sandbox plays here, and so do most golden demos.
@@ -304,12 +304,17 @@ The level is 70 x 60 m, inside a wall of 8 m, and looks the same when it is turn
 
 `office02` is for two teams and one flag that has to be carried back to one's own end of the lot. Neither exists yet: until then it is played as a deathmatch like the others. What is there is the level, spawning by side, and the marks for the rest. The one half is the mirror image of the other. `sim/examples/mapgen/office02.rs` holds the level as code, and `just mapgen` writes the file.
 
-- **The lot** is 110 x 60 m inside a fence of 5 m. At each end is a car park with the four spawn points of a side, each in a bay behind a van, and its extraction area in the middle. Then comes a forecourt with the main entrance of that end. The garden with its hedges, the promenade, and the plaza are in front of the building, a yard with containers and trucks behind it.
-- **The building** is 44 x 28 m, with three floors 4 m apart. Each end has a lobby, small rooms, a server room, and a kitchen downstairs, desks in one open space on the first floor, and offices and a roof terrace on the second. In the middle is an atrium over all floors with galleries around it.
-- **The objective room** is on the second floor, in the middle, with a door to each side and one towards the atrium. From a spawn point it is 86 to 94 m on foot, eight to nine slices at `MOVE_SPEED`.
-- **Five stairs lead up from each floor**: on each side a walled stairwell and open stairs beside the atrium, and one in the middle of the atrium, in full view. Any one flight for each floor is enough to get to the objective room.
-- **Windows are openings.** The sills and parapets of the upper floors are 1.25 m high: a player's head shows over them, and nobody jumps over one from the floor. The rails inside are 1 m high, and one can jump over them into the atrium.
-- **Long lines** run up to 80 m through the lot, along the garden and the yard, and about 43 m through the upper floors from end to end and across the atrium. None goes from one car park to the other. Along each of them is cover, or a way out of the line, at least every 30 m.
+It is open, in the manner of Dust: fights at 15 to 40 m are to be the normal case, so there are no small rooms, no corridors, and little but large cover.
+
+- **The lot** is 110 x 60 m inside a fence of 5 m. At each end is a car park with the four spawn points of a side, each in a bay behind a van, and its extraction area in the middle. A wall of 3 m closes it off, with a gate of 8 or 9 m to each lane.
+- **Three lanes** lead from one car park to the other: one in front of the building, one behind it, each 16 m wide, and one through the hall. They meet on the forecourts, 12 m deep, and in the middle, where the hall has an entrance of 8 m to each side.
+- **The bends.** In each lane outside, a block at the building and one at the fence leave 8 m each, on opposite sides, and in the hall a core of 5 x 9 m stands in the middle. So no line goes from one car park to the other, and one crosses a lane in bounds.
+- **The building** is 44 x 28 m, with three floors 4 m apart. The ground floor is one hall with eight pillars and an entrance of 8 m on every side. The first floor is open decks around the atrium, with windows all around, and the second is an open roof deck.
+- **The objective room** is on the roof deck, in the middle, about 14 x 9 m, with openings of 5.5 m to each side and one of 7 m towards the atrium. It is about 90 to 105 m on foot from a spawn point, nine to ten slices at `MOVE_SPEED`.
+- **Stairs** are 4 m wide and open to the side. From the hall, each side has one along the back, one along the front, and one in the atrium. From the first floor, each has two on its deck, and one leads over the atrium. Any one flight for each floor is to be enough to get to the objective room.
+- **Windows are openings.** The sills and parapets of the upper floors are 1.25 m high: a player's head shows over them, and nobody jumps over one from the floor. The rails inside are 1 m high, and one can jump over them.
+- **Cover** is either 1.2 m high, so that a head shows over it, or at least 2.2 m, so that nothing does.
+- **Long lines** run about 60 to 70 m outside, along the car parks and forecourts and from a car park into a lane, and about 43 m on the decks from end to end.
 - **Marks.** A level can give each spawn point a side, 0 or 1, and have named zones: here `objective`, `extract_0`, and `extract_1`, after the sides. The client shows the zones. No rule reads them yet.
 - **Spawning by side.** The players are dealt to the sides in turn, by slot: 0 to the west, 1 to the east, 2 to the west, and so on. They begin and respawn on their own side.
 

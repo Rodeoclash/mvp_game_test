@@ -88,7 +88,7 @@ test("a new room plays the office with a side at each end", async ({
   });
 });
 
-test("a player walks from the car park into the lobby", async ({
+test("a player walks from the car park into the hall", async ({
   lobbyOf,
 }, testInfo) => {
   const [ann] = await lobbyOf("Ann");
@@ -105,11 +105,11 @@ test("a player walks from the car park into the lobby", async ({
   await walkTo(ann, [x, gap]);
   await walkTo(ann, [-47.5, gap]);
   await shoot("car-park");
-  // Across the extraction area, and between the hedges to the main entrance.
+  // Across the extraction area, and through the gate to the main entrance.
   await walkTo(ann, [-47.5, 1]);
   await walkTo(ann, [-32, 1]);
   await walkTo(ann, [-21, 1]);
-  await shoot("lobby");
+  await shoot("hall");
   await endSlice(ann);
   expect(await distanceTo(ann, [-21, 0, 1])).toBeLessThan(2 * STEP);
 });
@@ -117,7 +117,7 @@ test("a player walks from the car park into the lobby", async ({
 // The sandbox starts at the first spawn of its map, whatever that is.
 for (const { name, pos, yaw_cdeg } of [
   { name: "atrium", pos: [3.5, 0, 12.8], yaw_cdeg: 1000 },
-  { name: "objective", pos: [-5, 8, -4], yaw_cdeg: 31500 },
+  { name: "objective", pos: [0, 8, -12.8], yaw_cdeg: 18000 },
 ]) {
   test(`the ${name} of the office`, async ({ page }, testInfo) => {
     const problems = watchProblems(page);
