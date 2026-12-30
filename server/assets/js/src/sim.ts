@@ -16,11 +16,10 @@ const ERROR_NAMES: Record<number, string> = {
   10: "plan_turn_rate",
   11: "bad_player_index",
   12: "plan_bad_zone",
+  13: "plan_over_budget",
   14: "plan_bad_throw",
   15: "bad_bot_style",
   16: "bad_trace",
-  17: "plan_bad_window",
-  18: "plan_nothing_to_keep",
 };
 
 /** How a bot can play. The simulation knows them by these positions. */
@@ -43,7 +42,6 @@ const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
 const TRAIL_COUNT_BYTES = 2;
 const TRAIL_HEADER_BYTES = 6;
-const TRAIL_POINT_BYTES = 13;
 
 /** A function about the plan of one player for a state. */
 type PlanCall = (
@@ -67,7 +65,8 @@ interface SimExports {
   ): number;
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
-  sim_aim_ticks(radius: number, age: number): number;
+  sim_zone_reserved_ticks(radius: number): number;
+  sim_aim_ticks(radius: number): number;
   sim_trails(tracePtr: number, traceLen: number, player: number): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
@@ -114,13 +113,9 @@ export interface Burst {
 /** Ticks that a zone has to be on a target before it fires at it. */
 export interface AimTicks {
   /** For a shooter who stands still, with the target in the centre of the view. */
-  now: number;
-  /** The same once the zone is settled. */
-  settled: number;
-  /** For the largest zone in the worst case, so the same for every zone. */
+  least: number;
+  /** For the largest zone in the worst case, so the same for every radius. */
   worst: number;
-  /** The age from which a zone is settled. 0 if none ever is. */
-  settleTicks: number;
 }
 
 /**
@@ -135,8 +130,6 @@ export interface Trail {
   died: boolean;
   /** The feet after each tick. */
   path: readonly Vec3[];
-  /** For each place of the path, whether the player had a zone up. */
-  watching: readonly boolean[];
 }
 
 /** What a bot does, and what it wants to be told with the next state. */
@@ -150,7 +143,7 @@ export interface BotPlan {
 export interface Preview {
   state: Uint8Array;
   trace: Uint8Array;
-  /** Whether the zone that is up in the tick after the plan's frames is live. */
+  /** Whether the plan's zone is live in `state`. */
   zoneLive: boolean;
 }
 
@@ -216,18 +209,17 @@ export class Sim {
     return this.#exports.sim_turn_cap() >>> 0;
   }
 
-  /**
-   * How long a zone of `radius` metres takes to aim that has been live for `age` ticks.
-   */
-  aimTicks(radius: number, age: number): AimTicks {
-    check(this.#exports.sim_aim_ticks(radius, age));
+  /** Ticks that a zone of `radius` metres takes from the time of its plan. */
+  zoneReservedTicks(radius: number): number {
+    check(this.#exports.sim_zone_reserved_ticks(radius));
+    return dataView(this.#outputView()).getUint32(0, true);
+  }
+
+  /** How long a zone of `radius` metres takes to aim. */
+  aimTicks(radius: number): AimTicks {
+    check(this.#exports.sim_aim_ticks(radius));
     const view = dataView(this.#outputView());
-    return {
-      now: view.getUint32(0, true),
-      settled: view.getUint32(4, true),
-      worst: view.getUint32(8, true),
-      settleTicks: view.getUint32(12, true),
-    };
+    return { least: view.getUint32(0, true), worst: view.getUint32(4, true) };
   }
 
   /**
@@ -249,14 +241,10 @@ export class Sim {
         died: view.getUint8(offset + 1) === 1,
         firstTick: view.getUint16(offset + 2, true),
         path: Array.from({ length: count }, (_, i) =>
-          readVec3(view, start + TRAIL_POINT_BYTES * i),
-        ),
-        watching: Array.from(
-          { length: count },
-          (_, i) => view.getUint8(start + TRAIL_POINT_BYTES * i + 12) === 1,
+          readVec3(view, start + PATH_POINT_BYTES * i),
         ),
       };
-      offset = start + TRAIL_POINT_BYTES * count;
+      offset = start + PATH_POINT_BYTES * count;
       return trail;
     });
   }
@@ -403,7 +391,7 @@ export class Sim {
    * Advances the player at index `player` by exactly the frames in `plan`,
    * without ending the slice. Everyone else stays as they are and blocks the way,
    * and nobody fires. Previewing two plans in turn equals previewing their
-   * concatenation, if the second keeps a zone that is up. Only the length of each plan is
+   * concatenation, if both name the same zone. Only the length of each plan is
    * limited, not the total. A throw is not made.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {

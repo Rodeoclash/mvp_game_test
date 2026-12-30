@@ -48,8 +48,7 @@ impl Intent {
         Intent {
             end,
             stands: walked < STANDING,
-            // Of the last zone, as that is the one it watches where it ends.
-            anchor: plan.windows.last().map(|window| window.zone.anchor),
+            anchor: plan.zone.map(|zone| zone.anchor),
             throws: has_grenade && plan.frames.iter().any(|frame| frame.throw),
         }
     }

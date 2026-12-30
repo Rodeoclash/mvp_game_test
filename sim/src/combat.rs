@@ -84,10 +84,10 @@ fn find_target(
 }
 
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires
-/// if it is over and the target in `cone`, that of its zone if that is live, has been the
-/// same for as many ticks before this one as aiming takes with the zone, the speed and
-/// the view of this tick, or has been fired at before. `velocities` are this tick's.
-/// Returns what it aims at, from the first tick in which there is a target.
+/// if it is over and the target in `cone` has been the same for as many ticks before
+/// this one as aiming takes with the zone, the speed and the view of this tick, or
+/// has been fired at before. `velocities` are this tick's. Returns what it aims at,
+/// from the first tick in which there is a target.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -113,9 +113,7 @@ pub fn shoot(
     let offset = point - cone.eye;
     // Unlike the arc cosine, this is precise for small angles.
     let off_centre = libm::atan2f(cone.view.cross(offset).length(), cone.view.dot(offset));
-    let age = state.players[shooter].watch.map_or(0, |watch| watch.age);
-    let speed = velocities[shooter].length();
-    let needed = config.aim_ticks(cone.radius, age, speed, off_centre);
+    let needed = config.aim_ticks(cone.radius, velocities[shooter].length(), off_centre);
     let fires = has_reloaded && (focus.has_fired || focus.ticks >= needed);
     focus.has_fired |= fires;
     let progress = if focus.has_fired {

@@ -61,17 +61,17 @@ defmodule FpsGameWeb.GameComponents do
         <dt>Space</dt>
         <dd>Jump</dd>
         <dt>F (hold)</dt>
-        <dd>Wait: banks time for a burst, or watches if the zone is up</dd>
+        <dd>Wait, which banks time for a burst</dd>
         <dt>Left click</dt>
-        <dd>Raise the zone here, or throw if one is armed. You walk slower with it up</dd>
+        <dd>Place the zone, or throw if one is armed</dd>
         <dt>Wheel</dt>
         <dd>Size of the zone</dd>
         <dt>Right click</dt>
-        <dd>Lower the zone here, or take back the throw first</dd>
+        <dd>Remove the throw, then the zone</dd>
         <dt>G</dt>
         <dd>Arm a throw, or take it back. Look up a little to throw farther</dd>
         <dt>E</dt>
-        <dd>At the start: keep the zone that was up</dd>
+        <dd>Use the last slice's zone again</dd>
         <dt>R</dt>
         <dd>Rewind and clear the plan</dd>
         <dt>Enter</dt>
@@ -101,27 +101,30 @@ defmodule FpsGameWeb.GameComponents do
       <div class="sandbox-budget" data-testid="hud-budget">
         <div class="sandbox-budget-header">
           <div class="sandbox-readout">
-            <span data-testid="seconds-used"></span> / <span data-testid="seconds-per-slice"></span> s
+            <span data-testid="seconds-used"></span>
+            / <span data-testid="seconds-usable"></span>
+            s <small>+ <span data-testid="seconds-reserved"></span> s reserved</small>
           </div>
           <div>
-            <span data-testid="ticks-used"></span> / <span data-testid="ticks-per-slice"></span> ticks
+            <span data-testid="ticks-used"></span>
+            / <span data-testid="ticks-usable"></span>
+            ticks, <span data-testid="ticks-reserved"></span>
+            reserved of <span data-testid="ticks-per-slice"></span>
           </div>
         </div>
         <div class="sandbox-timeline">
           <div class="sandbox-segments" data-testid="timeline-segments"></div>
-          <div data-testid="timeline-watches"></div>
           <div class="sandbox-playhead" data-testid="playhead" hidden></div>
         </div>
         <div class="sandbox-legend">
           <span><i data-kind="moving"></i>Moving</span>
           <span><i data-kind="turning"></i>Turning</span>
           <span><i data-kind="waiting"></i>Waiting</span>
-          <span><i data-kind="airborne"></i>Air</span>
+          <span><i data-kind="airborne"></i>Airborne</span>
           <span><i data-kind="throwing"></i>Throw</span>
           <span><i data-kind="unspent"></i>Unspent</span>
+          <span><i data-kind="reserved"></i>Zone</span>
           <span><i data-kind="burst"></i>Burst</span>
-          <span><i data-kind="watch"></i>Zone</span>
-          <span><i data-kind="settled"></i>Settled</span>
         </div>
       </div>
 
@@ -131,7 +134,6 @@ defmodule FpsGameWeb.GameComponents do
           <strong data-testid="zone-status"></strong>
         </div>
         <div class="sandbox-zone-aim" data-testid="zone-aim"></div>
-        <div class="sandbox-zone-age" data-testid="zone-age" hidden></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>

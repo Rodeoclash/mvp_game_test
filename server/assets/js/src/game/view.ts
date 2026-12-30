@@ -201,16 +201,15 @@ export class View {
       arcMark: arc ? this.#onScreen(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),
       // The player, the start, the end, whether it died there, and the tick that it
-      // begins at, of each. Then the number of ticks with a zone up.
+      // begins at, of each.
       trails: this.#trails.drawn
-        .map(({ player, firstTick, path, watching, died }) =>
+        .map(({ player, firstTick, path, died }) =>
           [
             player,
             text(path[0]),
             text(path[path.length - 1]),
             Number(died),
             firstTick,
-            watching.filter(Boolean).length,
           ].join(" "),
         )
         .join(", "),

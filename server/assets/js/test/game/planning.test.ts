@@ -60,28 +60,30 @@ test.each<[TickKind, Partial<Controls>, boolean]>([
 });
 
 describe("buildTimeline", () => {
-  test("joins runs and ends with the unspent time", () => {
+  test("joins runs and ends with the unspent and the reserved time", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = Array(4).fill(false);
-    const spending = { kinds, bursts, burstLeft: 0 };
+    const spending = { kinds, bursts, burstLeft: 0, reserved: 3 };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, isBurst: false },
       { kind: "waiting", ticks: 1, isBurst: false },
       { kind: "moving", ticks: 1, isBurst: false },
-      { kind: "unspent", ticks: 6, isBurst: false },
+      { kind: "unspent", ticks: 3, isBurst: false },
+      { kind: "reserved", ticks: 3, isBurst: false },
     ]);
   });
 
   test("tells burst ticks apart, those spent and those left", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = [true, true, false, true];
-    const spending = { kinds, bursts, burstLeft: 2 };
+    const spending = { kinds, bursts, burstLeft: 2, reserved: 1 };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, isBurst: true },
       { kind: "waiting", ticks: 1, isBurst: false },
       { kind: "moving", ticks: 1, isBurst: true },
       { kind: "unspent", ticks: 2, isBurst: true },
-      { kind: "unspent", ticks: 4, isBurst: false },
+      { kind: "unspent", ticks: 3, isBurst: false },
+      { kind: "reserved", ticks: 1, isBurst: false },
     ]);
   });
 
@@ -89,11 +91,13 @@ describe("buildTimeline", () => {
     const spending = {
       kinds: ["moving" as const],
       bursts: [false],
-      burstLeft: 12,
+      burstLeft: 9,
+      reserved: 4,
     };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 1, isBurst: false },
-      { kind: "unspent", ticks: 9, isBurst: true },
+      { kind: "unspent", ticks: 5, isBurst: true },
+      { kind: "reserved", ticks: 4, isBurst: false },
     ]);
   });
 
@@ -102,6 +106,7 @@ describe("buildTimeline", () => {
       kinds: ["waiting" as const, "waiting" as const],
       bursts: [false, false],
       burstLeft: 5,
+      reserved: 0,
     };
     expect(buildTimeline(spending, 2)).toEqual([
       { kind: "waiting", ticks: 2, isBurst: false },

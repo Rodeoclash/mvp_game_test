@@ -7,7 +7,7 @@ use common::{
     separation, sim,
 };
 use fps_sim::SimError;
-use fps_sim::plan::{Frame, Window};
+use fps_sim::plan::Frame;
 use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use proptest::collection::vec;
@@ -55,22 +55,14 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
     })
 }
 
-/// A plan that also watches places in the middle of the arena, all the time or in one to
-/// three windows.
+/// A plan that also watches a place in the middle of the arena, cut down to what the zone
+/// leaves of the budget.
 fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     let anchor = (-5f32..5.0, 0f32..2.0, -9f32..3.0);
-    let zone = (anchor, 0.5f32..=4.0);
-    let bounds = prop_oneof![
-        Just(vec![0, TICKS]),
-        prop::collection::btree_set(0..=TICKS, 2..=6).prop_map(|set| set.into_iter().collect()),
-        // Without a pause between them.
-        (1..TICKS).prop_map(|tick| vec![0, tick, tick, TICKS]),
-    ];
-    (valid_plan(), bounds, vec(zone, 3)).prop_map(|(plan, bounds, zones)| {
-        let windows = bounds.as_chunks::<2>().0.iter().zip(zones);
-        windows.fold(plan, |plan, ([start, end], ((x, y, z), radius))| {
-            plan.watch_during(*start..*end, [x, y, z], radius)
-        })
+    (valid_plan(), anchor, 0.5f32..=4.0).prop_map(|(mut plan, (x, y, z), radius)| {
+        let reserved = sim().zone_reserved_ticks(radius).unwrap();
+        plan.frames.truncate(TICKS - reserved as usize);
+        plan.watch([x, y, z], radius)
     })
 }
 
@@ -346,25 +338,14 @@ proptest! {
         let start = sim.preview(&start.encode(), 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
-        // The second part keeps the zone that is up in between.
+        // Each part names the zone again.
+        let part =
+            |frames: &[Frame]| Plan { frames: frames.to_vec(), zone: plan.zone }.encode();
         let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
-        let (before, after) = (first.len() as u16, second.len());
-        let first = Plan { frames: first.to_vec(), windows: plan.windows.clone() };
-        let later = plan.windows.iter().filter(|window| window.end > before);
-        let later = later.map(|window| Window {
-            start: window.start.saturating_sub(before),
-            end: window.end - before,
-            kept: window.start < before,
-            ..*window
-        });
-        let second = Plan { frames: second.to_vec(), windows: later.collect() };
-        let first = sim.preview(&start, 0, &first.encode()).unwrap();
-        let second = sim.preview(&first.state, 0, &second.encode()).unwrap();
+        let first = sim.preview(&start, 0, &part(first)).unwrap();
+        let second = sim.preview(&first.state, 0, &part(second)).unwrap();
         prop_assert_eq!(second.state, whole.state);
-        // At the end of the slice there is no next tick in the whole.
-        if usize::from(before) + after < TICKS {
-            prop_assert_eq!(second.zone_live, whole.zone_live);
-        }
+        prop_assert_eq!(second.zone_live, whole.zone_live);
         let mut points = decode_trace(&first.trace);
         points.extend(decode_trace(&second.trace));
         prop_assert_eq!(points, decode_trace(&whole.trace));

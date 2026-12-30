@@ -51,16 +51,11 @@ pub use crate::trail::Trail;
 /// [`Sim::aim_ticks`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AimTicks {
-    /// For a zone of the age in question, a shooter who stands still, and a target in the
-    /// middle of the view.
-    pub now: u32,
-    /// The same once the zone has settled.
-    pub settled: u32,
-    /// For the largest zone, just raised, a shooter who runs, and a target at the edge of
-    /// the view. A burst takes longer still.
+    /// For a shooter who stands still and a target in the middle of the view.
+    pub least: u32,
+    /// For the largest zone, a shooter who runs, and a target at the edge of the view.
+    /// A burst takes longer still.
     pub worst: u32,
-    /// The age from which a zone has settled, or 0 if zones do not settle.
-    pub settle_ticks: u32,
 }
 
 /// What a plan so far makes of a player's banked time. See [`Sim::burst`].
@@ -123,38 +118,32 @@ impl Sim {
     /// What the encoded `plan` so far makes of the time that the player at index
     /// `player` has banked in `state`, and how far its next frame may turn.
     pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
-        let player = *State::decode(state)?.player_mut(player)?;
-        let plan = Plan::decode(plan, &player, &self.config)?;
-        let mut left = player.banked;
+        let mut left = State::decode(state)?.player_mut(player)?.banked;
+        let plan = Plan::decode(plan, left, &self.config)?;
         for frame in &plan.frames {
             frame.spend(&mut left);
         }
         Ok(Burst {
             left: left.into(),
             turn_cap: saturated(self.config.next_turn_cap(left)),
-            banks: plan.banks(&self.config).into(),
+            banks: plan.banks(&self.config)?.into(),
         })
     }
 
-    /// How long a zone of `radius` that has been live for `age` ticks takes to aim, how
-    /// long once it has settled, and how long any zone takes at worst.
-    pub fn aim_ticks(&self, radius: f32, age: u32) -> Result<AimTicks, SimError> {
+    /// Ticks that a zone of `radius` takes from the frames of its plan.
+    pub fn zone_reserved_ticks(&self, radius: f32) -> Result<u32, SimError> {
+        self.config.zone_reserved_ticks(radius).map(u32::from)
+    }
+
+    /// How long a zone of `radius` takes to aim at best, and any zone at worst.
+    pub fn aim_ticks(&self, radius: f32) -> Result<AimTicks, SimError> {
         let config = &self.config;
-        if !config.is_zone_radius(radius) {
-            return Err(SimError::PlanBadZone);
-        }
-        let at_best = |age| config.aim_ticks(radius, age, 0.0, 0.0).into();
-        let worst = config.aim_ticks(
-            config.zone_max_radius,
-            0,
-            config.move_speed,
-            config.half_fov(),
-        );
+        // Checks the radius.
+        config.zone_reserved_ticks(radius)?;
+        let worst = config.aim_ticks(config.zone_max_radius, config.move_speed, config.half_fov());
         Ok(AimTicks {
-            now: at_best(age.min(u16::MAX.into()) as u16),
-            settled: at_best(config.aim_settle_ticks),
+            least: config.aim_ticks(radius, 0.0, 0.0).into(),
             worst: worst.into(),
-            settle_ticks: config.aim_settle_ticks.into(),
         })
     }
 
@@ -275,8 +264,8 @@ impl Sim {
     /// Checks an encoded plan of the player at index `player` for the slice that
     /// begins with `state`.
     pub fn validate_plan(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<(), SimError> {
-        let mut state = State::decode(state)?;
-        Plan::decode(plan, state.player_mut(player)?, &self.config).map(drop)
+        let banked = State::decode(state)?.player_mut(player)?.banked;
+        Plan::decode(plan, banked, &self.config).map(drop)
     }
 
     /// Plays one slice from an encoded `state`. `plans` holds every player's
@@ -332,7 +321,6 @@ mod tests {
                 cooldown: 0,
                 banked: 0,
                 focus: None,
-                watch: None,
             }
         );
     }

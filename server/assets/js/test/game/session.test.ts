@@ -8,6 +8,7 @@ import {
   encodePlan,
   type Frame,
   IDLE_FRAME,
+  type Vec3,
 } from "../../src/wire";
 import { readPriv } from "../priv";
 
@@ -96,8 +97,7 @@ test("a locked plan ignores all input until it is unlocked", () => {
   session.turn(500, 0);
   plan(5, FORWARD);
   session.resizeZone(2);
-  session.takeDown();
-  session.keepZone();
+  session.removeAction();
   session.rewind();
   expect(session.plan).toEqual(locked);
   expect(session.zone).toEqual(zone);
@@ -124,7 +124,7 @@ test("every change of the draft is reported, with the turn on screen", () => {
   expectChange(() => session.place());
   expectChange(() => session.resizeZone(1));
   expectChange(() => plan(1, FORWARD));
-  expectChange(() => session.takeDown());
+  expectChange(() => session.removeAction());
   session.turn(100, 0);
   draft = session.plan;
   expect(session.toggleThrow()).toBeNull();
@@ -312,20 +312,20 @@ test("the wheel resizes the zone and never changes a throw", () => {
   expect(session.zone?.radius).toBe(0.75);
   expect(session.armedThrow).toEqual(armed);
   // The click is for the throw now.
-  const { watches } = session.slice;
+  const { zone } = session;
   expect(session.place()).toBeNull();
-  expect(session.slice.watches).toBe(watches);
+  expect(session.zone).toEqual(zone);
   session.resizeZone(3);
   expect(session.zone?.radius).toBe(1.5);
   expect(session.slice.grenade).toEqual(armed);
+  expect(session.slice.reserved).toBe(sim.zoneReservedTicks(1.5));
   sim.validatePlan(start, USER, session.plan);
 
-  session.takeDown();
+  session.removeAction();
   expect(session.slice.grenade).toBeNull();
   expect(session.zone).not.toBeNull();
-  expect(session.takeDown()).toBeNull();
+  session.removeAction();
   expect(session.zone).toBeNull();
-  expect(session.takeDown()).toBe("nothing_up");
 });
 
 test("a throw that is taken back leaves the turns and its tick if it turned", () => {
@@ -354,7 +354,7 @@ test("a throw that is taken back leaves the turns and its tick if it turned", ()
   plan(3, FORWARD);
   for (let i = 0; i < 100; i++) {
     throwNow();
-    session.takeDown();
+    session.removeAction();
   }
   expect(framesOf(session.plan)).toEqual(Array(3).fill(walk));
   throwNow();
@@ -499,207 +499,16 @@ test("the time left idle is a burst in the next slice", () => {
   );
 });
 
-test("watching is not banked, nor is the tick of a throw", () => {
+test("what a zone reserves is not banked, nor is the tick of a throw", () => {
   session.turn(0, -600);
   plan(1, IDLE);
-  expect(session.slice.burst.banks).toBe(59);
   session.place();
-  // It is up to the end of the slice.
-  expect(session.slice.burst.banks).toBe(0);
-  plan(10, WAIT);
-  session.takeDown();
-  expect(session.slice.burst.banks).toBe(49);
-  plan(5, WAIT);
+  session.resizeZone(7);
+  const { reserved } = session.slice;
+  expect(reserved).toBeGreaterThan(0);
+  expect(session.slice.burst.banks).toBe(59 - reserved);
   throwNow();
-  expect(session.slice.burst.banks).toBe(48);
-  expect(session.slice.kinds).toHaveLength(17);
-});
-
-/** The first and last tick of each time that a zone is up in the plan. */
-const windows = () =>
-  session.slice.watches.map(({ start, end }) => [start, end]);
-
-test("move, watch, move, watch: a zone is up for what is between", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  plan(10, FORWARD);
-  const speed = () => {
-    const [from, to] = session.slice.path.slice(-2);
-    return Math.hypot(to.x - from.x, to.z - from.z);
-  };
-  const walking = speed();
-  expect(session.place()).toBeNull();
-  expect(session.zone).toMatchObject({ live: true, age: 0, aimed: null });
-  plan(10, FORWARD);
-  expect(speed()).toBeCloseTo(walking / 2);
-  expect(session.zone?.age).toBe(10);
-  expect(session.takeDown()).toBeNull();
-  expect(session.zone).toBeNull();
-  plan(10, FORWARD);
-  expect(speed()).toBeCloseTo(walking);
-  session.place();
-  plan(5, WAIT);
-  // Lowers that one, and raises another.
-  session.place();
-  expect(session.zone?.age).toBe(0);
-  expect(windows()).toEqual([
-    [10, 20],
-    [30, 35],
-    [35, 60],
-  ]);
-
-  // There is no room for a fourth, but the third can still move.
-  session.place();
-  expect(windows()).toHaveLength(3);
-  plan(5, WAIT);
-  const { plan: before } = session;
-  expect(session.place()).toBe("too_many_zones");
-  expect(session.plan).toEqual(before);
-  session.takeDown();
-  expect(session.place()).toBe("too_many_zones");
-  sim.validatePlan(start, USER, session.plan);
-
-  // The ghost walked as the simulation resolves it.
-  const { path, lives } = session.slice;
-  const planned = structuredClone({ path, lives });
-  session.commit();
-  const ticks = decodeTrace(resolve(start, committed[0]).trace);
-  const users = ticks.map(({ players }) => players[USER]);
-  const count = planned.lives.length;
-  expect(users.slice(0, count).map(({ pose }) => pose)).toEqual(
-    planned.path.slice(1),
-  );
-  expect(users.slice(0, count).map(({ zoneLive }) => zoneLive)).toEqual(
-    planned.lives,
-  );
-  expect(
-    users.flatMap(({ isWatching }, tick) => (isWatching ? [tick] : [])),
-  ).toEqual([...Array(10).keys()].flatMap((i) => [10 + i, 30 + i]).sort());
-});
-
-test("a zone settles while it is live, and starts again with a new one", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  session.place();
-  const { settleTicks, now: fresh, settled } = sim.aimTicks(0.5, 0);
-  expect(settleTicks).toBe(20);
-  expect(settled).toBeLessThan(fresh);
-  expect(session.settlingWatches).toMatchObject([{ start: 0, settledAt: 20 }]);
-  for (let age = 0; age < 25; age++) {
-    expect(session.zone).toMatchObject({
-      age,
-      aimTicks: sim.aimTicks(0.5, age),
-    });
-    // The simulation counts the same.
-    const { state } = sim.preview(start, USER, session.plan);
-    const { watch } = decodeState(state).players[USER];
-    if (age > 0) expect(watch?.age).toBe(age);
-    plan(1, WAIT);
-  }
-  expect(session.zone?.aimTicks.now).toBe(settled);
-  session.place();
-  expect(session.zone?.aimTicks.now).toBe(fresh);
-  expect(session.settlingWatches).toMatchObject([
-    { start: 0, end: 25, settledAt: 20 },
-    { start: 25, end: 60, settledAt: 45 },
-  ]);
-  // One that is lowered before that never is.
-  plan(5, WAIT);
-  session.takeDown();
-  expect(session.settlingWatches[1]).toMatchObject({ end: 30, settledAt: 30 });
-});
-
-test("a zone does not settle while its anchor is out of view", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  plan(1, WAIT);
-  session.place();
-  session.turn(9000, 0);
-  plan(15, IDLE);
-  const { age, live } = session.zone ?? {};
-  expect(live).toBe(false);
-  expect(age).toBeGreaterThan(5);
-  expect(age).toBeLessThan(10);
-  plan(5, WAIT);
-  expect(session.zone?.age).toBe(age);
-  const { watch } = decodeState(sim.preview(start, USER, session.plan).state)
-    .players[USER];
-  expect(watch?.age).toBe(age);
-});
-
-test("a zone that is up at the end can be kept, with its age", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  expect(session.keepZone()).toBe("nothing_to_keep");
-  plan(45, FORWARD);
-  session.place();
-  session.resizeZone(4);
-  const { anchor, radius } = session.zone ?? {};
-  const next = playOut(start);
-  // It is down unless it is kept.
-  expect(session.zone).toBeNull();
-  expect(session.keepZone()).toBeNull();
-  expect(session.zone).toMatchObject({ anchor, radius, live: true, age: 15 });
-  expect(session.settlingWatches).toMatchObject([
-    { start: 0, end: 60, settledAt: 5, isKept: true },
-  ]);
-  sim.validatePlan(next, USER, session.plan);
-  expect(session.resizeZone(1)).toBe("kept_size");
-  plan(3, WAIT);
-  expect(session.zone?.age).toBe(18);
-  expect(session.keepZone()).toBe("not_at_start");
-  session.takeDown();
-  expect(windows()).toEqual([[0, 3]]);
-  sim.validatePlan(next, USER, session.plan);
-
-  // Lowered at the end, there is nothing to keep.
-  playOut(next);
-  expect(session.keepZone()).toBe("nothing_to_keep");
-  // The next one is as large as the last.
-  session.place();
-  expect(session.zone).toMatchObject({ radius, age: 0 });
-});
-
-test("the wheel sets the size of the next zone while none is up", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  expect(session.resizeZone(2)).toBeNull();
-  expect(session.zone).toBeNull();
-  expect(session.nextRadius).toBe(1);
-  expect(session.nextAimTicks).toEqual(sim.aimTicks(1, 0));
-  session.place();
-  expect(session.zone?.radius).toBe(1);
-});
-
-test("taking back a throw moves the zones after it", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  plan(5, WAIT);
-  throwNow();
-  plan(5, WAIT);
-  session.place();
-  plan(5, WAIT);
-  session.takeDown();
-  expect(session.slice.grenade).toBeNull();
-  expect(windows()).toEqual([[10, 60]]);
-  session.takeDown();
-  expect(windows()).toEqual([[10, 15]]);
-});
-
-test("in the playback a zone shows only while it is up", () => {
-  session.turn(0, DOWN_TO_FLOOR);
-  plan(10, FORWARD);
-  session.place();
-  plan(10, WAIT);
-  session.takeDown();
-  session.commit();
-  const { trace, state } = resolve(start, committed[0]);
-  session.play(trace, state);
-  const seen: (number | null)[] = [];
-  while (session.phase !== "planning") {
-    seen.push(session.zone?.age ?? null);
-    // A tick, as the playback has half the speed.
-    session.update(2 / TICK_RATE, () => IDLE);
-  }
-  expect(seen).toEqual([
-    ...Array(10).fill(null),
-    ...Array(10).keys(),
-    ...Array(40).fill(null),
-  ]);
+  expect(session.slice.burst.banks).toBe(58 - reserved);
 });
 
 test("a flick turns faster while the burst lasts", () => {
@@ -758,9 +567,9 @@ test("while planning, a zone tells how long one of its size takes to aim", () =>
     const { zone } = session;
     if (!zone) throw new Error("no zone");
     expect(zone.aimed).toBeNull();
-    expect(zone.aimTicks).toEqual(sim.aimTicks(zone.radius, 0));
-    expect(zone.aimTicks.now).toBeLessThan(zone.aimTicks.worst);
-    seen.push(zone.aimTicks.now);
+    expect(zone.aimTicks).toEqual(sim.aimTicks(zone.radius));
+    expect(zone.aimTicks.least).toBeLessThan(zone.aimTicks.worst);
+    seen.push(zone.aimTicks.least);
   }
   const [smallest, larger, largest, smaller, again] = seen;
   expect(larger).toBeGreaterThan(smallest);

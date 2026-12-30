@@ -1,15 +1,7 @@
 //! One player's input for a slice.
 //!
-//! Little-endian: `u16 frame_count`, `window_count: u8`, up to 3, then per window `start:
-//! u16`, `end: u16`, `kept: u8` (0 or 1), `anchor: 3 x f32` and `radius: f32`, then the
-//! frames.
-//!
-//! In a window the player has a zone up: from the tick `start` on, counted from 0, and
-//! before the tick `end`, which is at most the number of ticks in a slice and may lie
-//! past the frames. Windows are in order and do not overlap. One that is `kept` starts at
-//! 0 and goes on with the zone that the player had up as the slice before ended, so its
-//! anchor and radius are those of the state, whatever the plan says. That is refused if
-//! there is none. Every other window raises a new zone.
+//! Little-endian: `u16 frame_count`, `has_zone: u8` (0 or 1), then with a zone
+//! `anchor: 3 x f32` and `radius: f32`, then the frames.
 //!
 //! A frame is `forward: i8`, `strafe: i8`, `flags: u8` (bit 0 = jump, bit 1 = throw a
 //! grenade), `yaw_delta: i16`, `pitch_delta: i16` in centidegrees. Positive yaw turns
@@ -17,22 +9,21 @@
 //! its frame turns to. At most one frame of a plan throws.
 //!
 //! Every frame takes one tick, and its turn is capped. Frames missing up to the end of
-//! the slice mean "stand still". While a zone is up, the player walks more slowly.
+//! the slice mean "stand still". A zone reserves ticks at the end of the slice, which
+//! leaves room for fewer frames.
 //!
 //! A frame of zeros is idle. The state says how many ticks a player has banked by
-//! being idle without a zone in the slice before, and that many frames of its plan, the
-//! first ones that are not idle, are burst frames: they walk faster and may turn farther.
-//! So whether a plan is valid depends on the state it is for.
+//! being idle in the slice before, and that many frames of its plan, the first ones
+//! that are not idle, are burst frames: they walk faster and may turn farther. So
+//! whether a plan is valid depends on the state it is for.
 
 use crate::config::Config;
 use crate::error::SimError;
-use crate::state::{Player, put_vector};
+use crate::state::put_vector;
 
 pub const HEADER_LEN: usize = 3;
-pub const WINDOW_LEN: usize = 21;
+pub const ZONE_LEN: usize = 16;
 pub const FRAME_LEN: usize = 7;
-/// The most windows of a plan.
-pub const MOST_WINDOWS: usize = 3;
 
 const JUMP: u8 = 1;
 const THROW: u8 = 2;
@@ -53,8 +44,6 @@ pub struct Frame {
 pub struct Input {
     pub frame: Frame,
     pub is_burst: bool,
-    /// Whether it has a zone up, which slows its walk.
-    pub is_watching: bool,
 }
 
 /// A circle in the world to watch from wherever the player stands.
@@ -64,70 +53,10 @@ pub struct Zone {
     pub radius: f32,
 }
 
-/// The ticks of a plan in which a zone is up.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Window {
-    pub start: u16,
-    /// The tick after the last.
-    pub end: u16,
-    /// Whether it goes on with the zone of the slice before.
-    pub kept: bool,
-    pub zone: Zone,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
-    pub windows: Vec<Window>,
+    pub zone: Option<Zone>,
     pub frames: Vec<Frame>,
-}
-
-impl Window {
-    /// Decodes a window of `player`. Whether it goes with the others is still open.
-    fn decode(
-        bytes: &[u8; WINDOW_LEN],
-        player: &Player,
-        config: &Config,
-    ) -> Result<Window, SimError> {
-        let ([start0, start1, end0, end1, kept], zone) =
-            bytes.split_first_chunk().expect("it is longer");
-        let (words, _) = zone.as_chunks::<4>();
-        let [x, y, z, radius] = std::array::from_fn(|index| f32::from_le_bytes(words[index]));
-        let (start, end) = (
-            u16::from_le_bytes([*start0, *start1]),
-            u16::from_le_bytes([*end0, *end1]),
-        );
-        let (kept, zone) = match kept {
-            0 => (
-                false,
-                Zone {
-                    anchor: [x, y, z],
-                    radius,
-                },
-            ),
-            1 => {
-                let watch = player.watch.filter(|_| start == 0);
-                (true, watch.ok_or(SimError::PlanNothingToKeep)?.zone)
-            }
-            _ => return Err(SimError::BadPlanEncoding),
-        };
-        if start >= end || end > config.ticks_per_slice {
-            return Err(SimError::PlanBadWindow);
-        }
-        let is_finite = zone.anchor.iter().all(|value| value.is_finite());
-        if !is_finite || !config.is_zone_radius(zone.radius) {
-            return Err(SimError::PlanBadZone);
-        }
-        Ok(Window {
-            start,
-            end,
-            kept,
-            zone,
-        })
-    }
-
-    pub fn contains(&self, tick: usize) -> bool {
-        (usize::from(self.start)..self.end.into()).contains(&tick)
-    }
 }
 
 impl Frame {
@@ -171,19 +100,20 @@ impl Frame {
     }
 }
 
+/// Reads `N` floats from the start of `bytes`, which has to be long enough.
+fn floats<const N: usize>(bytes: &[u8]) -> [f32; N] {
+    let (words, _) = bytes.as_chunks::<4>();
+    std::array::from_fn(|index| f32::from_le_bytes(words[index]))
+}
+
 impl Plan {
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(
-            HEADER_LEN + WINDOW_LEN * self.windows.len() + FRAME_LEN * self.frames.len(),
-        );
+        let mut bytes = Vec::with_capacity(HEADER_LEN + ZONE_LEN + FRAME_LEN * self.frames.len());
         bytes.extend((self.frames.len() as u16).to_le_bytes());
-        bytes.push(self.windows.len() as u8);
-        for window in &self.windows {
-            bytes.extend(window.start.to_le_bytes());
-            bytes.extend(window.end.to_le_bytes());
-            bytes.push(window.kept.into());
-            put_vector(&mut bytes, window.zone.anchor);
-            bytes.extend(window.zone.radius.to_le_bytes());
+        bytes.push(self.zone.is_some().into());
+        if let Some(Zone { anchor, radius }) = self.zone {
+            put_vector(&mut bytes, anchor);
+            bytes.extend(radius.to_le_bytes());
         }
         for frame in &self.frames {
             let flag = |set: bool, bit: u8| if set { bit } else { 0 };
@@ -196,40 +126,39 @@ impl Plan {
     }
 
     /// Splits the plan at the start of `bytes` from the bytes after it, and checks it
-    /// for `player` as the slice begins.
+    /// for a player with `banked` ticks.
     fn split_first<'a>(
         bytes: &'a [u8],
-        player: &Player,
+        mut banked: u16,
         config: &Config,
     ) -> Result<(Plan, &'a [u8]), SimError> {
         let encoding = SimError::BadPlanEncoding;
         let (header, body) = bytes.split_first_chunk::<HEADER_LEN>().ok_or(encoding)?;
-        let [count0, count1, window_count] = *header;
-        let window_count = usize::from(window_count);
-        let (windows, body) = body
-            .split_at_checked(WINDOW_LEN * window_count)
-            .ok_or(encoding)?;
+        let [count0, count1, has_zone] = *header;
+        let (zone, body) = match has_zone {
+            0 => (None, body),
+            1 => {
+                let (zone, rest) = body.split_first_chunk::<ZONE_LEN>().ok_or(encoding)?;
+                let [x, y, z, radius] = floats(zone);
+                let anchor = [x, y, z];
+                (Some(Zone { anchor, radius }), rest)
+            }
+            _ => return Err(encoding),
+        };
         let count = usize::from(u16::from_le_bytes([count0, count1]));
         let (frames, rest) = body.split_at_checked(FRAME_LEN * count).ok_or(encoding)?;
         let (frames, _) = frames.as_chunks();
+        let mut plan = Plan {
+            zone,
+            frames: Vec::new(),
+        };
         if count > usize::from(config.ticks_per_slice) {
             return Err(SimError::PlanTooLong);
         }
-        if window_count > MOST_WINDOWS {
-            return Err(SimError::PlanBadWindow);
+        if count > usize::from(plan.free_ticks(config)?) {
+            return Err(SimError::PlanOverBudget);
         }
-        let windows = windows.as_chunks().0.iter();
-        let windows: Vec<Window> = windows
-            .map(|window| Window::decode(window, player, config))
-            .collect::<Result<_, _>>()?;
-        if windows.windows(2).any(|pair| pair[0].end > pair[1].start) {
-            return Err(SimError::PlanBadWindow);
-        }
-        let mut plan = Plan {
-            windows,
-            frames: Vec::with_capacity(count),
-        };
-        let mut banked = player.banked;
+        plan.frames.reserve_exact(count);
         let mut throws = false;
         for bytes in frames {
             let frame = Frame::decode(bytes, config.next_turn_cap(banked))?;
@@ -243,9 +172,10 @@ impl Plan {
         Ok((plan, rest))
     }
 
-    /// Decodes and validates `bytes` as exactly one plan of `player` as the slice begins.
-    pub fn decode(bytes: &[u8], player: &Player, config: &Config) -> Result<Plan, SimError> {
-        let (plan, rest) = Plan::split_first(bytes, player, config)?;
+    /// Decodes and validates `bytes` as exactly one plan of a player with `banked`
+    /// ticks.
+    pub fn decode(bytes: &[u8], banked: u16, config: &Config) -> Result<Plan, SimError> {
+        let (plan, rest) = Plan::split_first(bytes, banked, config)?;
         if rest.is_empty() {
             Ok(plan)
         } else {
@@ -253,30 +183,35 @@ impl Plan {
         }
     }
 
-    /// The window that the tick is in.
-    pub fn window_at(&self, tick: usize) -> Option<&Window> {
-        self.windows.iter().find(|window| window.contains(tick))
+    /// The ticks that a valid plan banks for the next slice.
+    pub fn banks(&self, config: &Config) -> Result<u16, SimError> {
+        let spent = self.frames.iter().filter(|frame| !frame.is_idle()).count();
+        Ok(self.free_ticks(config)? - spent as u16)
     }
 
-    /// The ticks that it banks for the next slice: those in which the player neither does
-    /// anything nor has a zone up.
-    pub fn banks(&self, config: &Config) -> u16 {
-        let is_banked = |tick: &usize| {
-            self.frames.get(*tick).is_none_or(Frame::is_idle) && self.window_at(*tick).is_none()
+    /// Checks the zone. Returns the ticks that it leaves for frames.
+    fn free_ticks(&self, config: &Config) -> Result<u16, SimError> {
+        let reserved = match self.zone {
+            None => 0,
+            Some(zone) if zone.anchor.iter().all(|value| value.is_finite()) => {
+                config.zone_reserved_ticks(zone.radius)?
+            }
+            Some(_) => return Err(SimError::PlanBadZone),
         };
-        (0..config.ticks_per_slice.into()).filter(is_banked).count() as u16
+        Ok(config.ticks_per_slice - reserved)
     }
 }
 
-/// Decodes and validates one plan for each of the `players`, stored back to back.
+/// Decodes and validates one plan for each player, stored back to back, given the
+/// ticks that each has banked.
 pub fn decode_all(
     mut bytes: &[u8],
-    players: &[Player],
+    banked: impl ExactSizeIterator<Item = u16>,
     config: &Config,
 ) -> Result<Vec<Plan>, SimError> {
-    let mut plans = Vec::with_capacity(players.len());
-    for player in players {
-        let (plan, rest) = Plan::split_first(bytes, player, config)?;
+    let mut plans = Vec::with_capacity(banked.len());
+    for banked in banked {
+        let (plan, rest) = Plan::split_first(bytes, banked, config)?;
         plans.push(plan);
         bytes = rest;
     }
@@ -293,7 +228,6 @@ mod tests {
 
     use super::*;
     use crate::fixtures::{CONFIG, config_with};
-    use crate::state::Watch;
 
     const IDLE: Frame = Frame {
         forward: 0,
@@ -320,29 +254,14 @@ mod tests {
     }
 
     fn plan(frames: &[Frame]) -> Vec<u8> {
-        with_windows(frames, &[])
+        let frames = frames.to_vec();
+        Plan { zone: None, frames }.encode()
     }
 
-    fn with_windows(frames: &[Frame], windows: &[Window]) -> Vec<u8> {
-        let plan = Plan {
-            windows: windows.to_vec(),
-            frames: frames.to_vec(),
-        };
-        plan.encode()
-    }
-
-    const ZONE: Zone = Zone {
-        anchor: [1.0, -2.0, 3.5],
-        radius: 0.75,
-    };
-
-    fn window(start: u16, end: u16) -> Window {
-        Window {
-            start,
-            end,
-            kept: false,
-            zone: ZONE,
-        }
+    fn plan_with_zone(frames: &[Frame], anchor: [f32; 3], radius: f32) -> Vec<u8> {
+        let zone = Some(Zone { anchor, radius });
+        let frames = frames.to_vec();
+        Plan { zone, frames }.encode()
     }
 
     fn check(bytes: &[u8]) -> Result<(), SimError> {
@@ -350,11 +269,7 @@ mod tests {
     }
 
     fn check_with(banked: u16, bytes: &[u8]) -> Result<(), SimError> {
-        let player = Player {
-            banked,
-            ..Player::standing_at([0.0; 3])
-        };
-        Plan::decode(bytes, &player, &Config::parse(CONFIG).unwrap()).map(drop)
+        Plan::decode(bytes, banked, &Config::parse(CONFIG).unwrap()).map(drop)
     }
 
     #[test]
@@ -370,22 +285,9 @@ mod tests {
         let bytes = [1, 0, 0, 1, 0xff, 1, 0x02, 0x01, 0xfe, 0xff];
         assert_eq!(plan(&[frame]), bytes);
         assert_eq!(plan(&[THROW]), [1, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
-        let kept = Window {
-            kept: true,
-            ..window(0, 3)
-        };
-        let windows = with_windows(&[THROW], &[kept, window(3, 258)]);
+        let zone = plan_with_zone(&[], [1.0, -2.0, 3.5], 0.75);
         let floats = [1f32, -2.0, 3.5, 0.75].map(f32::to_le_bytes);
-        let floats = floats.as_flattened();
-        let expected = [
-            &[1, 0, 2][..],
-            &[0, 0, 3, 0, 1],
-            floats,
-            &[3, 0, 2, 1, 0],
-            floats,
-            &[0, 0, 2, 0, 0, 0, 0],
-        ];
-        assert_eq!(windows, expected.concat());
+        assert_eq!(zone, [&[0, 0, 1], floats.as_flattened()].concat());
     }
 
     #[test]
@@ -393,14 +295,12 @@ mod tests {
         let whole = plan(&[IDLE, IDLE]);
         let trailing = [&whole[..], &[0]].concat();
         let extra_frame = [&whole[..], &[0; FRAME_LEN]].concat();
-        let with_zone = with_windows(&[IDLE; 2], &[window(0, 9)]);
-        let relabelled = |bytes: &[u8], window_count| {
+        let with_zone = plan_with_zone(&[IDLE; 2], [1.0; 3], 1.0);
+        let relabelled = |bytes: &[u8], has_zone| {
             let mut bytes = bytes.to_vec();
-            bytes[2] = window_count;
+            bytes[2] = has_zone;
             bytes
         };
-        let mut half_kept = with_zone.clone();
-        half_kept[HEADER_LEN + 4] = 2;
         for bytes in [
             &[],
             &whole[..1],
@@ -408,8 +308,7 @@ mod tests {
             &whole[..HEADER_LEN + FRAME_LEN],
             &trailing,
             &extra_frame,
-            &half_kept,
-            &with_zone[..HEADER_LEN + WINDOW_LEN - 1],
+            &with_zone[..HEADER_LEN + ZONE_LEN - 1],
             &with_zone[..with_zone.len() - 1],
             &relabelled(&with_zone, 2),
             &relabelled(&whole, 1),
@@ -423,22 +322,23 @@ mod tests {
     #[test]
     fn plans_are_decoded_in_order() {
         let config = Config::parse(CONFIG).unwrap();
+        let zone = Zone {
+            anchor: [1.0, -2.0, 3.5],
+            radius: 0.75,
+        };
         let plans = [
             Plan {
-                windows: vec![window(0, 10), window(20, 60)],
+                zone: Some(zone),
                 frames: vec![turn(-600, 0), WALK, THROW],
             },
             Plan::default(),
             Plan {
-                windows: vec![],
+                zone: None,
                 frames: vec![turn(258, -2)],
             },
         ];
         let bytes = plans.clone().map(|plan| plan.encode()).concat();
-        let decode = |count| {
-            let players = vec![Player::standing_at([0.0; 3]); count];
-            decode_all(&bytes, &players, &config)
-        };
+        let decode = |count| decode_all(&bytes, vec![0; count].into_iter(), &config);
         assert_eq!(decode(3).unwrap(), plans);
         for count in [2, 4] {
             assert_eq!(decode(count), Err(SimError::BadPlanEncoding));
@@ -447,16 +347,8 @@ mod tests {
 
     #[test]
     fn zone_must_be_finite_and_within_the_radius_range() {
-        let with = |anchor, radius| {
-            let zone = Zone { anchor, radius };
-            let window = Window {
-                zone,
-                ..window(0, 60)
-            };
-            check(&with_windows(&[], &[window]))
-        };
         for radius in [0.5, 4.0] {
-            assert_eq!(with([1e30; 3], radius), Ok(()));
+            assert_eq!(check(&plan_with_zone(&[], [1e30; 3], radius)), Ok(()));
         }
         for (anchor, radius) in [
             ([0.0, f32::NAN, 0.0], 1.0),
@@ -465,70 +357,33 @@ mod tests {
             ([0.0; 3], 4.01),
             ([0.0; 3], f32::NAN),
         ] {
-            assert_eq!(with(anchor, radius), Err(SimError::PlanBadZone));
-        }
-    }
-
-    #[test]
-    fn windows_are_few_in_order_and_within_the_slice() {
-        for windows in [
-            &[(0, 60)][..],
-            &[(59, 60)],
-            // Right after each other as well.
-            &[(0, 10), (10, 20), (30, 60)],
-        ] {
-            let windows: Vec<_> = windows.iter().map(|(a, b)| window(*a, *b)).collect();
-            assert_eq!(check(&with_windows(&[], &windows)), Ok(()));
-            // They leave all ticks to the frames.
-            assert_eq!(check(&with_windows(&[WALK; 60], &windows)), Ok(()));
-        }
-        for windows in [
-            &[(0, 61)][..],
-            &[(60, 61)],
-            &[(5, 5)],
-            &[(6, 5)],
-            &[(0, 10), (9, 20)],
-            &[(20, 30), (0, 10)],
-            &[(0, 10), (10, 20), (20, 30), (30, 40)],
-        ] {
-            let bytes: Vec<_> = windows.iter().map(|(a, b)| window(*a, *b)).collect();
             assert_eq!(
-                check(&with_windows(&[], &bytes)),
-                Err(SimError::PlanBadWindow),
-                "{windows:?}"
+                check(&plan_with_zone(&[], anchor, radius)),
+                Err(SimError::PlanBadZone)
             );
         }
     }
 
     #[test]
-    fn only_a_zone_that_is_up_can_be_kept_and_only_from_the_start() {
-        let config = Config::parse(CONFIG).unwrap();
-        let kept = |start| Window {
-            kept: true,
-            zone: Zone {
-                anchor: [f32::NAN; 3],
-                radius: -1.0,
-            },
-            ..window(start, 30)
-        };
-        let nobody = Player::standing_at([0.0; 3]);
-        let watching = Player {
-            watch: Some(Watch { zone: ZONE, age: 7 }),
-            ..nobody
-        };
-        let decode = |player: &Player, windows: &[Window]| {
-            Plan::decode(&with_windows(&[], windows), player, &config)
-        };
-        // Its own anchor and radius do not count.
-        let plan = decode(&watching, &[kept(0), window(40, 50)]).unwrap();
-        assert_eq!((plan.windows[0].kept, plan.windows[0].zone), (true, ZONE));
-        let refused = Err(SimError::PlanNothingToKeep);
-        assert_eq!(decode(&nobody, &[kept(0)]), refused);
-        assert_eq!(decode(&watching, &[kept(1)]), refused);
-        assert_eq!(decode(&watching, &[window(0, 5), kept(5)]), refused);
-        // Nobody has to.
-        assert!(decode(&watching, &[window(0, 5)]).is_ok());
-        assert!(decode(&watching, &[]).is_ok());
+    fn zone_takes_its_reservation_from_the_frames() {
+        // The largest zone reserves 48 of 60 ticks, the middle one 24.
+        for (radius, most) in [(0.5, 60), (2.25, 36), (4.0, 12)] {
+            let error = if most == 60 {
+                SimError::PlanTooLong
+            } else {
+                SimError::PlanOverBudget
+            };
+            // It makes no difference what the frames do.
+            for frame in [IDLE, WALK, turn(1, 0)] {
+                let with = |count| check(&plan_with_zone(&vec![frame; count], [0.0; 3], radius));
+                assert_eq!(with(most), Ok(()));
+                assert_eq!(with(most + 1), Err(error));
+            }
+            let throwing = [&[THROW][..], &vec![WALK; most]].concat();
+            let with = |frames| check(&plan_with_zone(frames, [0.0; 3], radius));
+            assert_eq!(with(&throwing[..most]), Ok(()));
+            assert_eq!(with(&throwing), Err(error));
+        }
     }
 
     #[test]
@@ -623,21 +478,23 @@ mod tests {
     }
 
     #[test]
-    fn plans_bank_the_idle_ticks_without_a_zone() {
+    fn plans_bank_what_they_neither_reserve_nor_spend() {
         let config = Config::parse(CONFIG).unwrap();
-        for (windows, frames, expected) in [
-            (vec![], vec![], 60),
-            (vec![], vec![WALK; 60], 0),
-            (vec![], vec![turn(1, 0), IDLE, THROW, WALK, IDLE], 57),
-            (vec![window(0, 60)], vec![], 0),
-            // The first 10 are spent, and 20 to 40 watched.
-            (vec![window(20, 40)], vec![WALK; 10], 30),
-            // What is both counts once.
-            (vec![window(5, 15)], vec![WALK; 10], 45),
-            (vec![window(0, 5), window(55, 60)], vec![IDLE; 60], 50),
+        let zone = |radius| {
+            Some(Zone {
+                anchor: [0.0; 3],
+                radius,
+            })
+        };
+        for (zone, frames, expected) in [
+            (None, vec![], 60),
+            (None, vec![WALK; 60], 0),
+            (None, vec![turn(1, 0), IDLE, THROW, WALK, IDLE], 57),
+            (zone(2.25), vec![WALK; 10], 26),
+            (zone(4.0), vec![WALK; 12], 0),
         ] {
-            let plan = Plan { windows, frames };
-            assert_eq!(plan.banks(&config), expected, "{plan:?}");
+            let plan = Plan { zone, frames };
+            assert_eq!(plan.banks(&config), Ok(expected), "{plan:?}");
         }
     }
 
@@ -645,7 +502,7 @@ mod tests {
     fn huge_turn_rate_allows_any_delta() {
         let config = Config::parse(&config_with("turn_rate_deg_per_s", json!(1e38))).unwrap();
         let plan = plan(&[turn(i16::MIN, i16::MIN)]);
-        assert!(Plan::decode(&plan, &Player::standing_at([0.0; 3]), &config).is_ok());
+        assert!(Plan::decode(&plan, 0, &config).is_ok());
     }
 
     #[test]
@@ -666,18 +523,11 @@ mod tests {
             check(&plan(&[fast, bad_everything])),
             Err(SimError::PlanTurnRate)
         );
-        let with = |count, windows: &[Window]| check(&with_windows(&vec![fast; count], windows));
-        let huge = Window {
-            zone: Zone {
-                radius: 9.0,
-                ..ZONE
-            },
-            ..window(0, 9)
-        };
-        assert_eq!(with(61, &[huge]), Err(SimError::PlanTooLong));
-        assert_eq!(with(9, &[huge; 4]), Err(SimError::PlanBadWindow));
-        assert_eq!(with(9, &[huge; 2]), Err(SimError::PlanBadZone));
-        assert_eq!(with(9, &[window(0, 9); 2]), Err(SimError::PlanBadWindow));
-        assert_eq!(with(9, &[window(0, 9)]), Err(SimError::PlanTurnRate));
+        let with_zone =
+            |count, radius| check(&plan_with_zone(&vec![fast; count], [0.0; 3], radius));
+        assert_eq!(with_zone(61, 9.0), Err(SimError::PlanTooLong));
+        assert_eq!(with_zone(13, 9.0), Err(SimError::PlanBadZone));
+        assert_eq!(with_zone(13, 4.0), Err(SimError::PlanOverBudget));
+        assert_eq!(with_zone(12, 4.0), Err(SimError::PlanTurnRate));
     }
 }

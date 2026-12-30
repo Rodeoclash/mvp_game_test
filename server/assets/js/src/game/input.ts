@@ -96,7 +96,7 @@ export function listen(
 
   // These leave the held keys alone, as the mouse buttons do.
   const actions: Record<string, () => Refusal | null | undefined> = {
-    KeyE: () => session()?.keepZone(),
+    KeyE: () => session()?.reuseZone(),
     KeyG: () => session()?.toggleThrow(),
     KeyT: () => {
       session()?.toggleTrails();
@@ -151,7 +151,7 @@ export function listen(
     if (!isPointerLocked(canvas)) return;
     if (session()?.endReplay()) return;
     if (event.button === LEFT_BUTTON) report(session()?.place());
-    else if (event.button === RIGHT_BUTTON) report(session()?.takeDown());
+    else if (event.button === RIGHT_BUTTON) session()?.removeAction();
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   let lastWheelStep = Number.NEGATIVE_INFINITY;

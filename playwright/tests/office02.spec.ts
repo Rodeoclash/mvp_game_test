@@ -5,7 +5,6 @@ import {
   look,
   position,
   SLICE_TICKS,
-  TICK_RATE,
   tapFor,
   ticksUsed,
   viewOf,
@@ -19,7 +18,7 @@ test.describe.configure({ timeout: 240_000 });
 const MARKS = "objective extract_0 extract_1";
 
 /** Metres that a player walks in a tick, without a burst. */
-const STEP = 10.5 / TICK_RATE;
+const STEP = 10.5 / SLICE_TICKS;
 
 /** Half a turn takes 15 ticks. */
 const TURN_TICKS = 15;

@@ -8,7 +8,7 @@ defmodule FpsGameWeb.TestRooms do
 
   @doc "Opens a room whose phases only end once every player is ready. Playback takes 1 ms."
   def create_room(opts \\ []) do
-    opts = Keyword.merge([planning_seconds: 60, match_seconds: 600, playback_speed: 1500], opts)
+    opts = Keyword.merge([planning_seconds: 60, match_seconds: 600, playback_speed: 1000], opts)
     {:ok, room_id} = Rooms.create(opts)
     close_room_on_exit(room_id)
     room_id

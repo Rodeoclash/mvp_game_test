@@ -64,8 +64,8 @@ pub struct Cone {
 }
 
 impl Cone {
-    /// The cone of a zone that the player has up, if it is live: the player is alive,
-    /// the anchor is in view and no geometry hides it. The view is taken as a circle
+    /// The cone of the player's zone if it is live: the player is alive, the
+    /// anchor is in view and no geometry hides it. The view is taken as a circle
     /// of `fov_deg` across, whatever the shape of the screen.
     pub fn live(player: &Player, zone: &Zone, config: &Config, level: &Level) -> Option<Cone> {
         if !player.is_alive() {

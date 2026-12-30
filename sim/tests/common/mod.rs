@@ -2,13 +2,11 @@
 //! the golden scenarios.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
-use std::ops::Range;
-
 use fps_sim::bot::Style;
-use fps_sim::plan::{Frame, Window, Zone};
+use fps_sim::plan::{Frame, Zone};
 use fps_sim::rng::Rng;
 use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
-use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE, ZONE_UP};
+use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE};
 use fps_sim::{BotPlan, Sim};
 use serde_json::Value;
 
@@ -97,7 +95,7 @@ pub fn sim_on_with(name: &str, constants: &[(&str, f64)]) -> Sim {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub frames: Vec<Frame>,
-    pub windows: Vec<Window>,
+    pub zone: Option<Zone>,
 }
 
 impl Plan {
@@ -107,41 +105,10 @@ impl Plan {
         self
     }
 
-    /// Has a zone up for the whole slice.
-    pub fn watch(self, anchor: [f32; 3], radius: f32) -> Plan {
-        self.watch_during(0..TICKS, anchor, radius)
-    }
-
-    /// Raises a zone in the tick at the start of the range, and lowers it at its end.
-    pub fn watch_during(mut self, ticks: Range<usize>, anchor: [f32; 3], radius: f32) -> Plan {
-        self.windows.push(Window {
-            start: ticks.start as u16,
-            end: ticks.end as u16,
-            kept: false,
-            zone: Zone { anchor, radius },
-        });
+    /// Sets the overwatch zone.
+    pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
+        self.zone = Some(Zone { anchor, radius });
         self
-    }
-
-    /// Goes on with the zone of the slice before until the tick `end`.
-    pub fn keep_until(mut self, end: usize) -> Plan {
-        self.windows.push(Window {
-            start: 0,
-            end: end as u16,
-            kept: true,
-            // Whatever it says here does not count.
-            zone: Zone {
-                anchor: [f32::NAN; 3],
-                radius: 0.0,
-            },
-        });
-        self
-    }
-
-    /// Whether a zone is up in the tick.
-    pub fn is_up(&self, tick: usize) -> bool {
-        let mut windows = self.windows.iter();
-        windows.any(|window| (window.start.into()..window.end.into()).contains(&tick))
     }
 
     /// Appends a frame that does nothing but throw a grenade along the view.
@@ -166,12 +133,8 @@ impl Plan {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
-        bytes.push(self.windows.len() as u8);
-        for window in &self.windows {
-            bytes.extend(window.start.to_le_bytes());
-            bytes.extend(window.end.to_le_bytes());
-            bytes.push(window.kept.into());
-            let Zone { anchor, radius } = window.zone;
+        bytes.push(self.zone.is_some().into());
+        if let Some(Zone { anchor, radius }) = self.zone {
             for value in anchor.into_iter().chain([radius]) {
                 bytes.extend(value.to_le_bytes());
             }
@@ -221,7 +184,6 @@ pub struct TracePoint {
     pub health: u32,
     pub alive: bool,
     pub zone_live: bool,
-    pub zone_up: bool,
     pub burst: bool,
 }
 
@@ -279,9 +241,7 @@ impl Reader<'_> {
         let aim_progress = self.u8();
         let health = self.u32();
         let flags = self.u8();
-        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST | ZONE_UP), 0);
-        // One that is live is up.
-        assert!(flags & ZONE_LIVE == 0 || flags & ZONE_UP != 0);
+        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST), 0);
         TracePoint {
             pos,
             yaw,
@@ -292,7 +252,6 @@ impl Reader<'_> {
             health,
             alive: flags & ALIVE != 0,
             zone_live: flags & ZONE_LIVE != 0,
-            zone_up: flags & ZONE_UP != 0,
             burst: flags & BURST != 0,
         }
     }
@@ -431,7 +390,6 @@ pub fn player(pos: [f32; 3], yaw: i32) -> Player {
         cooldown: 0,
         banked: 0,
         focus: None,
-        watch: None,
     }
 }
 
@@ -583,7 +541,7 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
     let mut plan = || Plan {
         frames: (0..TICKS).map(|_| random.frame()).collect(),
-        windows: vec![],
+        zone: None,
     };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
 }
@@ -601,27 +559,22 @@ fn combat() -> Vec<Vec<Plan>> {
             idle(),
             idle().turn(9000, 0),
         ],
-        // Player 0 keeps its zone, and lowers it in the slice after. Player 2 lowers its own
-        // for a few steps.
         vec![
-            idle().keep_until(60),
+            idle(),
             idle().turn(9000, 0),
             idle().watch(south, 3.0),
             idle().hold(RIGHT, 20).watch(north, 1.5),
         ],
         vec![
-            forward(60).keep_until(20),
+            forward(60),
             forward(20),
-            forward(10)
-                .watch_during(10..30, south, 4.0)
-                .watch_during(30..45, south, 1.0)
-                .watch_during(50..60, south, 3.0),
+            idle().watch(south, 4.0),
             idle().hold(strafe_left, 20).watch(north, 1.5),
         ],
         vec![
             idle(),
             idle().hold(JUMP, 1),
-            forward(10).watch_during(15..60, south, 3.0),
+            forward(10).watch(south, 3.0),
             idle().watch(north, 1.5),
         ],
     ]
@@ -682,8 +635,8 @@ fn grenades() -> Vec<Vec<Plan>> {
 const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
 /// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
-/// than it otherwise could. Player 1 banks the ticks without its zone and spends them
-/// on jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
+/// than it otherwise could. Player 1 banks what a zone leaves and spends it on
+/// jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
     let curve = |yaw_delta| Frame {
         yaw_delta,
@@ -693,7 +646,7 @@ fn burst() -> Vec<Vec<Plan>> {
     vec![
         vec![
             idle(),
-            idle().watch_during(24..48, north, 2.25),
+            idle().watch(north, 2.25),
             idle(),
             idle().turn(9000, 3000).throw(),
         ],
@@ -805,17 +758,10 @@ pub fn informed_plan(
 pub fn decode_plan(bytes: &[u8]) -> Plan {
     let mut reader = Reader(bytes);
     let count = u16::from_le_bytes(reader.bytes());
-    let windows = (0..reader.u8())
-        .map(|_| Window {
-            start: u16::from_le_bytes(reader.bytes()),
-            end: u16::from_le_bytes(reader.bytes()),
-            kept: reader.bool(),
-            zone: Zone {
-                anchor: reader.vector(),
-                radius: f32::from_le_bytes(reader.bytes()),
-            },
-        })
-        .collect();
+    let zone = reader.bool().then(|| Zone {
+        anchor: reader.vector(),
+        radius: f32::from_le_bytes(reader.bytes()),
+    });
     let frames = (0..count)
         .map(|_| {
             let [forward, strafe, flags, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
@@ -831,7 +777,7 @@ pub fn decode_plan(bytes: &[u8]) -> Plan {
         })
         .collect();
     assert!(reader.0.is_empty());
-    Plan { windows, frames }
+    Plan { zone, frames }
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no

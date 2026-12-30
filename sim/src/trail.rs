@@ -24,8 +24,6 @@ pub struct Trail {
     pub first_tick: usize,
     /// Where its feet were after that tick and each one that follows. Never empty.
     pub path: Vec<Vector>,
-    /// For each of these points, whether it had a zone up in that tick.
-    pub watching: Vec<bool>,
     /// Whether it died at the end of the path.
     pub died: bool,
 }
@@ -52,18 +50,19 @@ pub fn trails(
         let way = || {
             bodies
                 .of(player)
-                .take_while(move |body| std::mem::replace(&mut was_alive, body.is_alive))
+                .take_while(move |(_, is_alive)| std::mem::replace(&mut was_alive, *is_alive))
         };
-        let Some(start) = way().next().map(|body| body.feet) else {
+        let Some((start, _)) = way().next() else {
             continue;
         };
-        if !way().any(|body| body.feet.distance(start) >= config.trail_min_distance) {
+        if !way().any(|(feet, _)| feet.distance(start) >= config.trail_min_distance) {
             continue;
         }
         let mut piece: Option<Trail> = None;
-        for (tick, (body, own)) in way().zip(bodies.of(viewer)).enumerate() {
-            let eye = own.feet + Vector::Y * config.eye_height;
-            if !own.is_alive || visible_point(eye, body.feet, config, level).is_none() {
+        for (tick, ((feet, is_alive), (own_feet, sees))) in way().zip(bodies.of(viewer)).enumerate()
+        {
+            let eye = own_feet + Vector::Y * config.eye_height;
+            if !sees || visible_point(eye, feet, config, level).is_none() {
                 trails.extend(piece.take());
                 continue;
             }
@@ -71,12 +70,10 @@ pub fn trails(
                 player,
                 first_tick: tick,
                 path: Vec::new(),
-                watching: Vec::new(),
                 died: false,
             });
-            piece.path.push(body.feet);
-            piece.watching.push(body.is_watching);
-            piece.died = !body.is_alive;
+            piece.path.push(feet);
+            piece.died = !is_alive;
         }
         trails.extend(piece);
     }
@@ -130,7 +127,6 @@ mod tests {
             player: 1,
             first_tick: 0,
             path: path.iter().map(|(x, z)| Vector::new(*x, 0.0, *z)).collect(),
-            watching: vec![false; path.len()],
             died: false,
         }
     }

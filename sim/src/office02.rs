@@ -230,7 +230,7 @@ fn leap_out(start: Vector, yaw: i32) -> Vector {
     };
     let ticks = SIM.ticks_per_slice() as usize;
     let plan = Plan {
-        windows: vec![],
+        zone: None,
         frames: vec![frame; ticks],
     };
     let mut bytes = state.encode();
@@ -289,7 +289,7 @@ fn a_player_walks_from_every_spawn_to_the_objective() {
                         ..Frame::default()
                     };
                     let plan = Plan {
-                        windows: vec![],
+                        zone: None,
                         frames: vec![frame; (ticks.ceil() as usize).min(60)],
                     };
                     let next = SIM.resolve(&state.encode(), &plan.encode()).unwrap().state;
@@ -453,7 +453,6 @@ fn the_windows_overlook_the_lot() {
 #[test]
 fn long_lines_have_cover_along_them() {
     let places = places();
-    let (mut worst, mut longest) = (0.0_f32, 0.0_f32);
     for floor in [0.0, 4.0, 8.0] {
         println!("at {floor}");
         for line in lines(floor) {
@@ -466,11 +465,7 @@ fn long_lines_have_cover_along_them() {
                 line.1.x,
                 line.1.z
             );
-            worst = worst.max(exposed);
-            longest = longest.max(line.0.distance(line.1));
+            assert!(exposed <= 40.0 && line.0.distance(line.1) < 85.0);
         }
     }
-    println!("{worst} m exposed, {longest} m long");
-    // The longest run is across the lanes in front of the building.
-    assert!(worst <= 60.0 && longest < 85.0);
 }

@@ -270,11 +270,12 @@ function watchDummy(): void {
   expect(session.place()).toBeNull();
 }
 
-test("the first zone is the smallest, is live and takes no time", () => {
+test("a new zone is the smallest, is live and takes no time", () => {
   watchDummy();
   // The ramp behind the dummy.
   expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
   expect(session.zone).toMatchObject({ radius: 0.5, live: true });
+  expect(session.slice.reserved).toBe(0);
   expect(session.slice.kinds).toEqual([]);
 });
 
@@ -283,20 +284,47 @@ test("there is no zone on the sky", () => {
   plan(20, IDLE);
   expect(session.place()).toBe("no_surface");
   expect(session.zone).toBeNull();
+  expect(session.resizeZone(1)).toBe("no_zone");
 });
 
-test("a zone of any size leaves the whole slice to the plan", () => {
+test("a zone takes the time that the simulation says from the plan", () => {
   watchDummy();
-  expect(session.resizeZone(100)).toBeNull();
-  expect(session.zone?.radius).toBe(4);
-  plan(100, WAIT);
-  expect(session.slice.kinds).toHaveLength(60);
-  // Nothing begins or ends after the last tick.
-  expect(session.place()).toBe("no_time");
-  expect(session.takeDown()).toBe("no_time");
-  expect(session.zone).not.toBeNull();
+  expect(session.resizeZone(6)).toBeNull();
+  const reserved = sim.zoneReservedTicks(2);
+  expect(reserved).toBeGreaterThan(0);
+  expect(session.slice.reserved).toBe(reserved);
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60 - reserved);
+  session.turn(500, 0);
+  expect(session.pose.yaw).toBe(0);
   session.commit();
   expect(session.phase).toBe("action");
+});
+
+test("a zone cannot grow into time that is spent, but can shrink", () => {
+  watchDummy();
+  session.resizeZone(6);
+  plan(30, FORWARD);
+  const { zone } = session;
+  expect(session.resizeZone(8)).toBe("no_budget");
+  expect(session.zone).toEqual(zone);
+  expect(session.resizeZone(-2)).toBeNull();
+  expect(session.zone?.radius).toBe(1.5);
+  session.removeAction();
+  expect(session.zone).toBeNull();
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60);
+});
+
+test("a zone leaves room for the turn that is on screen", () => {
+  watchDummy();
+  plan(12, WAIT);
+  session.turn(100, 0);
+  // The largest zone leaves 12 ticks, and the turn needs a 13th.
+  expect(session.resizeZone(100)).toBe("no_budget");
+  expect(session.resizeZone(13)).toBeNull();
+  session.commit();
+  expect(session.slice.kinds).toHaveLength(13);
 });
 
 test("a zone is only live while its anchor is in view", () => {
@@ -310,20 +338,45 @@ test("a zone is only live while its anchor is in view", () => {
   expect(session.zone?.live).toBe(true);
 });
 
-test("rewinding removes the zones but not the one that can be kept", () => {
+test("rewinding removes the zone but not the one of the last slice", () => {
   watchDummy();
   session.resizeZone(4);
-  const { anchor, radius } = session.zone ?? {};
+  const { zone } = session;
   session.commit();
   finishPlayback();
 
   session.place();
+  session.resizeZone(8);
   plan(10, FORWARD);
   session.rewind();
   expect(session.zone).toBeNull();
-  expect(session.slice).toMatchObject({ kinds: [], watches: [] });
-  expect(session.keepZone()).toBeNull();
-  expect(session.zone).toMatchObject({ anchor, radius, age: 60 });
+  expect(session.slice).toMatchObject({ kinds: [], reserved: 0 });
+  expect(session.reuseZone()).toBeNull();
+  expect(session.zone).toEqual(zone);
+  session.rewind();
+  plan(100, FORWARD);
+  expect(session.slice.kinds).toHaveLength(60);
+});
+
+test("the zone of the last slice can be used again if it is visible", () => {
+  watchDummy();
+  expect(session.reuseZone()).toBe("no_previous");
+  session.resizeZone(4);
+  const { zone } = session;
+  session.commit();
+  finishPlayback();
+  expect(session.zone).toBeNull();
+
+  session.turn(9000, 0);
+  plan(20, IDLE);
+  expect(session.reuseZone()).toBe("not_visible");
+  session.rewind();
+  plan(50, WAIT);
+  expect(session.reuseZone()).toBe("no_budget");
+  expect(session.zone).toBeNull();
+  session.rewind();
+  expect(session.reuseZone()).toBeNull();
+  expect(session.zone).toEqual(zone);
 });
 
 test("a zoned dummy is shot, dies and respawns", () => {

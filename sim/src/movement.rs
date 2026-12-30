@@ -27,8 +27,6 @@ pub struct Mover {
     dt: f32,
     /// Horizontal, outside and in a burst frame.
     strides: [f32; 2],
-    /// What they are multiplied by with a zone up.
-    watch_move_factor: f32,
     jump_velocity: f32,
     gravity: f32,
     step_height: f32,
@@ -60,7 +58,6 @@ impl Mover {
             feet_to_center: Vector::new(0.0, half_height, 0.0),
             dt: config.dt,
             strides: [false, true].map(|is_burst| config.stride(is_burst)),
-            watch_move_factor: config.watch_move_factor,
             jump_velocity: config.jump_velocity,
             gravity: config.gravity,
             step_height: config.step_height,
@@ -77,21 +74,13 @@ impl Mover {
     /// Advances `player` by one tick of input, which has turned it already. Returns
     /// how far it moved.
     pub fn step(&self, obstacles: &QueryPipeline, player: &mut Player, input: Input) -> Vector {
-        let Input {
-            frame,
-            is_burst,
-            is_watching,
-        } = input;
-        let mut stride = self.strides[usize::from(is_burst)];
-        if is_watching {
-            stride *= self.watch_move_factor;
-        }
+        let Input { frame, is_burst } = input;
         if player.grounded {
             player.vel_y = if frame.jump { self.jump_velocity } else { 0.0 };
         }
         player.vel_y -= self.gravity * self.dt;
 
-        let desired = wish_direction(player.yaw, frame) * stride
+        let desired = wish_direction(player.yaw, frame) * self.strides[usize::from(is_burst)]
             + Vector::new(0.0, player.vel_y * self.dt, 0.0);
         let feet = Vector::from(player.pos);
         let movement = self.controller.move_shape(

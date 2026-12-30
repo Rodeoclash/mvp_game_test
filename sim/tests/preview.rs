@@ -10,9 +10,12 @@ use fps_sim::SimError;
 use fps_sim::plan::Frame;
 use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
-/// Adds the idle frames that resolving plays after a short plan.
+/// Adds the idle frames that resolving plays after a short plan. Leaves out the
+/// zone, which would not leave room for them.
 fn pad(plan: &Plan) -> Plan {
-    plan.clone().hold(IDLE, TICKS - plan.frames.len())
+    let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
+    plan.zone = None;
+    plan
 }
 
 #[test]
@@ -150,44 +153,6 @@ fn preview_reports_when_the_zone_is_live() {
 }
 
 #[test]
-fn the_zone_that_counts_is_the_one_of_the_next_tick() {
-    let sim = sim();
-    let state = sim.initial_state(1, 0).unwrap();
-    let ahead = [-16.0, 1.6, 2.0];
-    let is_live = |plan: Plan| {
-        let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
-        let end = State::decode(&preview.state).unwrap().players[0];
-        (end.watch.is_some(), preview.zone_live)
-    };
-    let stand = |ticks| idle().hold(IDLE, ticks);
-    assert_eq!(
-        is_live(stand(9).watch_during(10..20, ahead, 1.0)),
-        (false, false)
-    );
-    assert_eq!(
-        is_live(stand(10).watch_during(10..20, ahead, 1.0)),
-        (false, true)
-    );
-    assert_eq!(
-        is_live(stand(19).watch_during(10..20, ahead, 1.0)),
-        (true, true)
-    );
-    assert_eq!(
-        is_live(stand(20).watch_during(10..20, ahead, 1.0)),
-        (true, false)
-    );
-    // After the last tick, there is only the zone that was up in that.
-    assert_eq!(
-        is_live(stand(60).watch_during(10..60, ahead, 1.0)),
-        (true, true)
-    );
-    assert_eq!(
-        is_live(stand(60).watch_during(10..59, ahead, 1.0)),
-        (false, false)
-    );
-}
-
-#[test]
 fn a_plan_without_frames_reports_the_zone_right_now() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
@@ -226,11 +191,6 @@ fn previews_never_fire_or_move_bullets() {
     let plan = plans[0].clone().hold(IDLE, 30).encode();
     let preview = sim.preview(&state.encode(), 0, &plan).unwrap();
     let mut after = State::decode(&preview.state).unwrap();
-    // The new zone aims at nobody yet, and is 30 ticks old.
-    assert_eq!(after.players[0].focus, None);
-    assert_eq!(after.players[0].watch.unwrap().age, 30);
-    let Player { focus, watch, .. } = state.players[0];
-    (after.players[0].focus, after.players[0].watch) = (focus, watch);
     // Standing still wobbles by the 1e-4 of the character controller.
     after.players[0].pos = state.players[0].pos;
     assert_eq!(after, state);
@@ -291,10 +251,9 @@ fn bad_input_is_rejected() {
         (fast_turn, SimError::PlanTurnRate),
         (idle().watch([0.0; 3], 0.4).encode(), SimError::PlanBadZone),
         (
-            idle().watch_during(0..61, [0.0; 3], 4.0).encode(),
-            SimError::PlanBadWindow,
+            forward(13).watch([0.0; 3], 4.0).encode(),
+            SimError::PlanOverBudget,
         ),
-        (idle().keep_until(9).encode(), SimError::PlanNothingToKeep),
         (throws_twice.encode(), SimError::PlanBadThrow),
         (forward(TICKS).turn(1, 0).encode(), SimError::PlanTooLong),
     ] {

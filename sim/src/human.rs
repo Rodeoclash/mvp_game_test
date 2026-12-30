@@ -11,9 +11,8 @@
 //!    is reached, takes too long, or no longer fits what it believes. The tactics of a
 //!    single slice carry it out.
 //! 3. It learns the habits of each enemy, from trails and from what it sees: beside what the
-//!    adaptive bot learns, the ways that they take, how fast they go, when in a slice they
-//!    have a zone up and when not, how long they hold a place, whether they come back to a
-//!    corner, and whether they throw grenades at somebody who stands.
+//!    adaptive bot learns, the ways that they take, how fast they go, how long they hold a place, whether they come back to a corner, and
+//!    whether they throw grenades at somebody who stands.
 //! 4. It has the limits of a [`Skill`]: it is slow when something new shows up, puts its
 //!    zone a little off, forgets, and weighs only so much.
 //!
@@ -35,15 +34,12 @@
 //!   at somebody who stands, both up to 255,
 //! - `pace: u8`, how fast it goes when it goes, up to 255 for a burst, or 0 if it does not
 //!   know,
-//! - `rhythm: 6 x u8`, for each sixth of a slice how much it tends to have a zone up then, up
-//!   to 255, and 128 before the bot has seen it,
 //! - per patch of the grid `haunt: u8`, how much that player has been there,
 //! - per patch `share: u16`, the belief.
 //!
 //! The record of its own seat means nothing. Then follow the lessons of an adaptive bot.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use rapier3d::prelude::Vector;
 
@@ -57,7 +53,7 @@ use crate::bot::{Bot, Coming, Style, Target, flat, is_body_in_view, prefixed};
 use crate::grenade::Blast;
 use crate::memory::Memory;
 use crate::nav::Ways;
-use crate::plan::{Frame, Plan, Window, Zone};
+use crate::plan::{Frame, Plan, Zone};
 use crate::resolve;
 use crate::rng::Rng;
 use crate::skill::Skill;
@@ -67,7 +63,7 @@ use crate::trail::Trail;
 use crate::zone::{Cone, eye};
 
 const HEADER_LEN: usize = 54;
-const HABITS_LEN: usize = 9 + BEATS;
+const HABITS_LEN: usize = 9;
 const NO_GOAL: u8 = u8::MAX;
 
 /// Closer to a place than this, in metres, it has got there.
@@ -103,20 +99,6 @@ const MOVING_STAYS: f32 = 0.5;
 const HAUNT_PULL: f32 = 3.0;
 const RUSH_PULL: f32 = 2.0;
 const WAY_PULL: f32 = 3.0;
-/// Into how many parts it divides a slice to tell when somebody watches, for how many ticks
-/// it has to see one of them, what it takes a part for that it has not seen, below what
-/// somebody rarely watches then, and above what usually.
-const BEATS: usize = 6;
-const LEAST_BEAT: usize = 3;
-const UNKNOWN_BEAT: u8 = 128;
-const RARELY: u8 = 80;
-const USUALLY: u8 = 176;
-/// The share of all places where somebody may be that has to come into sight for it to
-/// expect a contact, and how many ticks at a time it thinks ahead to find out when.
-const CONTACT: f32 = 0.2;
-const CONTACT_STEP: usize = 5;
-/// The part of a slice for which it stops to watch in the end if it expects none.
-const LOOKOUT_PART: usize = 4;
 /// It looks at every so manieth point of a trail.
 const TRAIL_STEP: usize = 5;
 /// What having been at a place adds to a haunt, and the share that it loses in a slice.
@@ -147,7 +129,7 @@ const LATE: f32 = 0.25;
 const TURNING: f32 = 0.8;
 /// Its zones are at least this many times as large as they are usually off.
 const MARGIN: f32 = 1.5;
-/// The zone that it raises without anything to expect.
+/// The zone that it leaves time for when it walks.
 const WALKING_RADIUS: f32 = 1.0;
 /// Nobody watches a place closer than this.
 const NEAREST_WATCHED: f32 = 1.5;
@@ -214,8 +196,6 @@ struct Opponent {
     throws: u8,
     /// How fast it goes when it goes, as a share of a burst. 0 before it has seen that.
     pace: u8,
-    /// By part of a slice, how much it tends to have a zone up then.
-    rhythm: [u8; BEATS],
     haunts: Vec<u8>,
     belief: Belief,
 }
@@ -270,7 +250,6 @@ impl Mind {
             returns: 0,
             throws: 0,
             pace: 0,
-            rhythm: [UNKNOWN_BEAT; BEATS],
             haunts: vec![0; count],
             belief: beliefs[index % 2].clone(),
         };
@@ -308,7 +287,6 @@ impl Mind {
                 opponent.throws,
                 opponent.pace,
             ]);
-            bytes.extend(opponent.rhythm);
             bytes.extend(&opponent.haunts);
             opponent.belief.encode(&mut bytes);
         }
@@ -346,7 +324,6 @@ impl Mind {
         let opponent = |record: &[u8]| {
             let (frags, record) = record.split_first_chunk()?;
             let ([streak, holds, returns, throws, pace], record) = record.split_first_chunk()?;
-            let (rhythm, record) = record.split_first_chunk()?;
             let (haunts, belief) = record.split_at_checked(patch_count)?;
             Some(Opponent {
                 frags: i32::from_le_bytes(*frags),
@@ -355,7 +332,6 @@ impl Mind {
                 returns: *returns,
                 throws: *throws,
                 pace: *pace,
-                rhythm: *rhythm,
                 haunts: haunts.to_vec(),
                 belief: Belief::decode(belief),
             })
@@ -688,19 +664,6 @@ impl Opponent {
                 ((3.0 * f32::from(self.pace) + pace) / 4.0) as u8
             };
         }
-        let mut beats = [(0, 0); BEATS];
-        for trail in bot.trails_of(index) {
-            for (tick, is_watching) in (trail.first_tick..).zip(&trail.watching) {
-                let (seen, watched) = &mut beats[beat(tick, config.ticks_per_slice)];
-                *seen += 1;
-                *watched += usize::from(*is_watching);
-            }
-        }
-        for (rhythm, (seen, watched)) in self.rhythm.iter_mut().zip(beats) {
-            if seen >= LEAST_BEAT {
-                *rhythm = ((3 * usize::from(*rhythm) + 255 * watched / seen) / 4) as u8;
-            }
-        }
         if let Some(trail) = bot.trail_of(index).filter(|_| bot.is_settled(index))
             && let Some(end) = nav.patch_at(trail.end())
         {
@@ -734,44 +697,6 @@ impl Opponent {
             }
         }
         self.haunt(patches);
-    }
-
-    /// The first part of a slice in which it rarely has a zone up, if it usually has one in
-    /// another.
-    fn gap(&self) -> Option<usize> {
-        let has_rhythm = self.rhythm.iter().any(|beat| *beat > USUALLY);
-        let gap = self.rhythm.iter().position(|beat| *beat < RARELY);
-        gap.filter(|_| has_rhythm)
-    }
-
-    /// The `plan` that somebody else would make in its place, without a zone when it rarely
-    /// has one up.
-    fn in_rhythm(&self, mut plan: Plan, ticks: u16) -> Plan {
-        if self.gap().is_none() {
-            return plan;
-        }
-        let mut windows = Vec::new();
-        for window in &plan.windows {
-            let mut start = window.start;
-            let watched: Vec<bool> = (window.start..window.end)
-                .map(|tick| self.rhythm[beat(tick.into(), ticks)] >= RARELY)
-                .collect();
-            for run in watched.chunk_by(|a, b| a == b) {
-                let end = start + run.len() as u16;
-                if run[0] {
-                    let kept = window.kept && start == window.start;
-                    windows.push(Window {
-                        start,
-                        end,
-                        kept,
-                        ..*window
-                    });
-                }
-                start = end;
-            }
-        }
-        plan.windows = windows;
-        plan
     }
 
     /// It has been at all these patches.
@@ -830,11 +755,6 @@ impl Opponent {
         });
         belief
     }
-}
-
-/// The part of a slice of so many `ticks` that a tick is in.
-fn beat(tick: usize, ticks: u16) -> usize {
-    (tick * BEATS / usize::from(ticks)).min(BEATS - 1)
 }
 
 /// Plans a slice for the player that `bot` is.
@@ -1048,11 +968,13 @@ impl<'a> Thinker<'a> {
         let plan = match target {
             Some(target) => self.choose(&rest, &first, &target),
             // Nobody else plays.
-            None => rest.approach(&rest.way_to(self.memory.goal), Style::Human, None),
+            None => rest.approach(&rest.way_to(self.memory.goal), Style::Human),
         };
         let plan = self.blunder(&rest, plan);
         let plan = prefixed(&first, rest.avoid(&blasts, plan));
-        self.mind.went = [bot.ticks / 2, bot.ticks].map(|ticks| bot.at(&plan, ticks).pos);
+        let (first, last) = plan.frames.split_at(plan.frames.len().min(bot.ticks / 2));
+        let middle = bot.after(first);
+        self.mind.went = [middle.own.pos, middle.after(last).own.pos];
         plan
     }
 
@@ -1337,7 +1259,6 @@ impl<'a> Thinker<'a> {
         let mut value = 0.0;
         let mut weight = 1.0;
         let mut route = way.route.clone();
-        let prey = self.target_at(rest, way.goal.target, way.goal.shun.into());
         for slice in 0..self.skill.depth.max(1) {
             let begin = state.clone();
             let own = Bot::new(sim, &begin, rest.index, rest.side);
@@ -1363,7 +1284,7 @@ impl<'a> Thinker<'a> {
                     other.fight(&itself, style)
                 } else {
                     let to = self.headed_for(index, own.own.pos);
-                    other.approach(&other.way_to(to), style, Some(&itself))
+                    other.approach(&other.way_to(to), style)
                 };
             }
             let throw = way.throw.as_ref().filter(|_| slice == 0);
@@ -1376,7 +1297,7 @@ impl<'a> Thinker<'a> {
                 if slice > 0 {
                     route = sim.nav.path(own.own.pos.into(), place);
                 }
-                own.approach(&route, Style::Peeker, Some(&prey))
+                own.approach(&route, Style::Peeker)
             } else {
                 own.hold(&own.way_to(way.goal.shun), 1.5)
             };
@@ -1395,7 +1316,7 @@ impl<'a> Thinker<'a> {
                 break;
             }
             for (player, plan) in state.players.iter_mut().zip(&plans) {
-                player.banked = plan.banks(&sim.config);
+                player.banked = plan.banks(&sim.config).unwrap_or(0);
             }
         }
         // Quiet slices make it want to meet somebody.
@@ -1499,11 +1420,10 @@ impl<'a> Thinker<'a> {
                 + self.skill.whim * dice.unit()
         };
         for option in &mut all {
-            option.1 = self.within_its_limits(rest, std::mem::take(&mut option.1));
+            let plan = self.within_its_limits(rest, std::mem::take(&mut option.1));
+            option.1 = prefixed(first, plan);
         }
-        let whole = |(tactic, plan): &(Tactic, Plan)| (*tactic, prefixed(first, plan.clone()));
-        let played: Vec<(Tactic, Plan)> = all.iter().map(whole).collect();
-        let priors: Vec<f32> = played.iter().map(&mut prior).collect();
+        let priors: Vec<f32> = all.iter().map(&mut prior).collect();
         // What comes off badly in the first case is not worth a second thought.
         let mut left: Vec<usize> = (0..all.len()).collect();
         let mut sums = vec![0.0; all.len()];
@@ -1511,7 +1431,7 @@ impl<'a> Thinker<'a> {
         for case in &forecast.cases {
             chance += case.chance;
             for index in &left {
-                sums[*index] += forecast.worth_in(case, &played[*index].1);
+                sums[*index] += forecast.worth_in(case, &all[*index].1);
             }
             let value = |index: usize| sums[index] / chance + priors[index];
             left.sort_by(|a, b| value(*b).total_cmp(&value(*a)));
@@ -1519,7 +1439,8 @@ impl<'a> Thinker<'a> {
         }
         let best = left[0];
         drop(forecast);
-        let (tactic, plan) = all.swap_remove(best);
+        let (tactic, mut plan) = all.swap_remove(best);
+        plan.frames.drain(..first.len());
         self.mind.repeats = if last == Some(tactic) {
             self.mind.repeats.saturating_add(1).min(5)
         } else {
@@ -1546,7 +1467,7 @@ impl<'a> Thinker<'a> {
         goal: Option<&Goal>,
         route: &[Vector],
     ) -> Vec<(Tactic, Plan)> {
-        let mut all = vec![(Tactic::Hold, self.march(rest, route, 0..0, false))];
+        let mut all = vec![(Tactic::Hold, self.march(rest, route, 0.0, false))];
         if let Some(goal) = goal {
             let tactic = match goal.kind {
                 Kind::Hunt => Tactic::Push,
@@ -1556,19 +1477,9 @@ impl<'a> Thinker<'a> {
             };
             let is_there = Vector::from(rest.own.pos).distance(goal.place.into()) < 1.0;
             if !is_there {
-                let stop = self.stop(rest, route);
-                all.push((tactic, self.march(rest, route, 0..stop, false)));
-                all.push((tactic, self.march(rest, route, 0..stop, true)));
-                // Across all that somebody may watch, without a stop.
-                all.push((tactic, self.march(rest, route, 0..rest.ticks, false)));
-                all.push((
-                    Tactic::Peek,
-                    self.march(rest, route, 0..rest.ticks / 2, false),
-                ));
-                if let Some(start) = self.gap(rest, target.index) {
-                    let end = rest.ticks - rest.ticks / LOOKOUT_PART;
-                    all.push((tactic, self.march(rest, route, start..end, false)));
-                }
+                all.push((tactic, self.march(rest, route, 1.0, false)));
+                all.push((tactic, self.march(rest, route, 1.0, true)));
+                all.push((Tactic::Peek, self.march(rest, route, 0.5, false)));
             }
         }
         // As if it knew, if it nearly does.
@@ -1583,57 +1494,32 @@ impl<'a> Thinker<'a> {
         all
     }
 
-    /// The tick in which it best stops and raises its zone if it follows the `route`: some
-    /// time before it expects somebody to come into sight, so that the zone has settled by
-    /// then, and otherwise late.
-    fn stop(&self, rest: &Bot, route: &[Vector]) -> usize {
-        let mut walker = *rest;
-        let mut ticks = 0;
-        let (frames, _) = rest.travel(route, rest.ticks, None);
-        for frames in frames.chunks(CONTACT_STEP) {
-            walker = walker.after(frames);
-            ticks += frames.len();
-            if self.is_contact(rest, &walker.own) {
-                let settle = usize::from(rest.sim.config.aim_settle_ticks);
-                return ticks.saturating_sub(settle);
-            }
-        }
-        rest.ticks - rest.ticks / LOOKOUT_PART
-    }
-
-    /// Whether `viewer` likely sees somebody, if it looks there.
-    fn is_contact(&self, rest: &Bot, viewer: &Player) -> bool {
-        let (mut all, mut in_sight) = (0.0, 0.0);
-        for spot in &self.spots {
-            all += spot.weight;
-            if rest.mark(viewer, spot.feet).is_some() {
-                in_sight += spot.weight;
-            }
-        }
-        in_sight > 0.0 && in_sight >= CONTACT * all
-    }
-
-    /// The tick of the `rest` in which the player begins to have no zone up, if it has seen
-    /// that one do so again and again.
-    fn gap(&self, rest: &Bot, player: usize) -> Option<usize> {
-        let gap = self.mind.opponents[player].gap()?;
-        let ticks = usize::from(rest.sim.config.ticks_per_slice);
-        (gap * ticks / BEATS).checked_sub(ticks - rest.ticks)
-    }
-
-    /// Waits, follows the `route` during the ticks of `walk`, stops, and then watches where
-    /// somebody would show. With its eyes `fixed` it also looks at where somebody would show
-    /// now while it walks.
-    fn march(&self, rest: &Bot, route: &[Vector], walk: Range<usize>, fixed: bool) -> Plan {
-        let mut frames = vec![Frame::default(); walk.start];
-        if !walk.is_empty() && !route.is_empty() {
+    /// Follows the `route` for a `part` of the time that a zone leaves, and watches where
+    /// somebody would show then. With its eyes `fixed` it also looks at where somebody
+    /// would show now while it walks.
+    fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
+        let (_, free) = rest.watch(rest.own.pos.into(), WALKING_RADIUS);
+        let walk = (free as f32 * part) as usize;
+        let (mut frames, mut end) = if walk == 0 || route.is_empty() {
+            (Vec::new(), rest.own)
+        } else {
             let look_at = fixed.then(|| self.aim(rest, &rest.own, route).0);
-            let waited = rest.after(&frames);
-            frames.extend(waited.travel(route, walk.len(), look_at).0);
+            rest.travel(route, walk, look_at)
+        };
+        let (mut anchor, mut radius) = self.aim(rest, &end, route);
+        let mut turns = rest.turns(end, rest.towards(&end, anchor), free);
+        if frames.len() + turns.len() > free {
+            // It has to stop earlier to have time to look there.
+            frames.truncate(free - turns.len());
+            end = rest.after(&frames).own;
+            (anchor, radius) = self.aim(rest, &end, route);
+            turns = rest.turns(end, rest.towards(&end, anchor), free - frames.len());
         }
-        let there = rest.after(&frames);
-        let (anchor, radius) = self.aim(rest, &there.own, route);
-        prefixed(&frames, there.guard(anchor, radius))
+        frames.extend(turns);
+        Plan {
+            zone: Some(zone_in(rest, frames.len(), anchor, radius)),
+            frames,
+        }
     }
 
     /// Where somebody shows, seen from where `viewer` stands, and how much each of that
@@ -1699,7 +1585,7 @@ impl<'a> Thinker<'a> {
                     .filter(|(mark, _)| cone.contains(*mark))
                     .map(|(_, weight)| weight)
                     .sum();
-                let aiming = f32::from(config.aim_ticks(radius, 0, 0.0, 0.0));
+                let aiming = f32::from(config.aim_ticks(radius, 0.0, 0.0));
                 let value = covered / (1.0 + LATE * aiming) - turning;
                 if value > best_value {
                     (best, best_value) = (Some((*anchor, radius)), value);
@@ -1740,9 +1626,7 @@ impl<'a> Thinker<'a> {
                 let to = self.headed_for(target.index, self.bot.own.pos);
                 let rival = Rival::new(self.bot, &state, target.index, to);
                 let plan = rival.plan(next).or_else(|| rival.plan(Move::Stand));
-                let opponent = &self.mind.opponents[target.index];
-                let ticks = rest.sim.config.ticks_per_slice;
-                plans[target.index] = opponent.in_rhythm(plan.unwrap_or_default(), ticks);
+                plans[target.index] = plan.unwrap_or_default();
             }
             cases.push(Case {
                 chance,
@@ -1757,66 +1641,36 @@ impl<'a> Thinker<'a> {
         cases
     }
 
-    /// The plan with zones that are no smaller than it is good at placing one. It knows
-    /// that much about itself, and somebody beside a small zone is not shot at at all. What
-    /// it keeps stays as it is.
+    /// The plan with a zone that is no smaller than it is good at placing one. It knows
+    /// that much about itself, and somebody beside a small zone is not shot at at all.
     fn within_its_limits(&self, rest: &Bot, plan: Plan) -> Plan {
-        let config = &rest.sim.config;
-        let windows = plan.windows.iter().map(|window| {
-            let Window { zone, .. } = *window;
-            if window.kept {
-                return *window;
-            }
-            let there = eye(&rest.at(&plan, window.start.into()), config);
-            let distance = there.distance(zone.anchor.into());
-            let radius = zone.radius.max(MARGIN * self.skill.aim_error * distance);
-            Window {
-                zone: Zone {
-                    radius: radius.min(config.zone_max_radius),
-                    ..zone
-                },
-                ..*window
-            }
-        });
+        let Some(zone) = plan.zone else { return plan };
+        let end = eye(&rest.after(&plan.frames).own, &rest.sim.config);
+        let distance = end.distance(zone.anchor.into());
+        let radius = zone.radius.max(MARGIN * self.skill.aim_error * distance);
         Plan {
-            windows: windows.collect(),
-            frames: plan.frames,
+            zone: Some(zone_in(rest, plan.frames.len(), zone.anchor.into(), radius)),
+            ..plan
         }
     }
 
-    /// Puts the zones of a plan a little off, and makes them larger than they should be.
+    /// Puts the zone of a plan a little off, and makes it larger than it should be.
     fn blunder(&self, rest: &Bot, plan: Plan) -> Plan {
-        let mut dice = self.dice(6);
-        let windows = plan.windows.iter().map(|window| {
-            if window.kept {
-                return *window;
-            }
-            let ends = [window.start, window.end].map(|tick| rest.at(&plan, tick.into()));
-            Window {
-                zone: self.misplaced(rest, window.zone, ends, &mut dice),
-                ..*window
-            }
-        });
-        Plan {
-            windows: windows.collect(),
-            frames: plan.frames,
-        }
-    }
-
-    /// Where it really puts a `zone` that it has up between these `ends`.
-    fn misplaced(&self, rest: &Bot, zone: Zone, ends: [Player; 2], dice: &mut Rng) -> Zone {
+        let Some(zone) = plan.zone else { return plan };
         let Sim { config, level, .. } = rest.sim;
+        let mut dice = self.dice(6);
         // Two dice make small errors likelier than large ones.
         let mut off = || dice.unit() + dice.unit() - 1.0;
+        let end = rest.after(&plan.frames).own;
         let meant = Vector::from(zone.anchor);
         let is_clear = |eye: Vector, point: Vector| {
             let wall = level.cast_ray(eye, point - eye, 1.0);
             // Anchors may be on a surface.
             wall.is_none_or(|share| share > 0.99)
         };
-        // It puts the zone there from where it sees the place: as it raises it, or in the
-        // end.
-        let eyes = ends.map(|viewer| eye(&viewer, config));
+        // It puts the zone there from where it sees the place: in the end, or as it
+        // begins.
+        let eyes = [end, rest.own].map(|viewer| eye(&viewer, config));
         let from = eyes.into_iter().find(|eye| is_clear(*eye, meant));
         let own_eye = from.unwrap_or(eyes[0]);
         let offset = meant - own_eye;
@@ -1828,11 +1682,20 @@ impl<'a> Thinker<'a> {
         let wall = from.and_then(|eye| level.cast_ray(eye, aimed, 1.0));
         let anchor = own_eye + aimed * wall.unwrap_or(1.0);
         let radius = zone.radius * (1.0 + self.skill.zone_error * dice.unit());
-        Zone {
-            anchor: anchor.into(),
-            radius: radius.min(config.zone_max_radius),
+        Plan {
+            zone: Some(zone_in(rest, plan.frames.len(), anchor, radius)),
+            ..plan
         }
     }
+}
+
+/// A zone of at most `radius` that fits behind `used` ticks of the `rest` of a slice.
+fn zone_in(rest: &Bot, used: usize, anchor: Vector, radius: f32) -> Zone {
+    let left = Bot {
+        ticks: rest.ticks - used,
+        ..*rest
+    };
+    left.watch(anchor, radius).0
 }
 
 #[cfg(test)]
@@ -1904,7 +1767,6 @@ mod tests {
             player: 1,
             first_tick: 0,
             path: (0..60).map(|tick| end - back(tick)).collect(),
-            watching: vec![false; 60],
             died: false,
         }
     }
@@ -1925,7 +1787,6 @@ mod tests {
         // Out of sight half-way through the slice, it is somewhere from there on.
         let lost = Trail {
             path: trail.path[..30].to_vec(),
-            watching: vec![false; 30],
             ..trail.clone()
         };
         let lost = told(&sim, &[&[lost]]);
@@ -1950,81 +1811,6 @@ mod tests {
             spawns.any(|spawn| feet.distance(spawn.pos.into()) < 2.0)
         };
         assert!(believed(&sim, &died, is_at_spawn) > 0.99);
-    }
-
-    #[test]
-    fn it_learns_when_somebody_has_no_zone_up_and_plans_for_that() {
-        let sim = sim();
-        // Runs for the first third of each slice, and watches from then on.
-        let trail = Trail {
-            watching: (0..60).map(|tick| tick >= 20).collect(),
-            ..eastward(IN_THE_EAST.into())
-        };
-        let slices = |count: usize| vec![std::slice::from_ref(&trail); count];
-        // It takes more than one slice to be sure.
-        assert_eq!(told(&sim, &slices(1)).opponents[1].gap(), None);
-        let mind = told(&sim, &slices(4));
-        let opponent = &mind.opponents[1];
-        assert_eq!(opponent.gap(), Some(0));
-        // Nor is it one if somebody never has a zone up, or always.
-        for is_watching in [false, true] {
-            let trail = Trail {
-                watching: vec![is_watching; 60],
-                ..trail.clone()
-            };
-            let told = told(&sim, &[std::slice::from_ref(&trail); 4]);
-            assert_eq!(told.opponents[1].gap(), None);
-        }
-
-        let window = |start, end| Window {
-            start,
-            end,
-            kept: false,
-            zone: Zone {
-                anchor: [0.0; 3],
-                radius: 1.0,
-            },
-        };
-        let plan = |windows| Plan {
-            windows,
-            frames: vec![],
-        };
-        // Whatever that one would do else, it has no zone up in the first third.
-        let expected = opponent.in_rhythm(plan(vec![window(0, 10), window(15, 60)]), 60);
-        assert_eq!(expected, plan(vec![window(20, 60)]));
-        let stranger = &told(&sim, &[]).opponents[1];
-        let same = plan(vec![window(0, 60)]);
-        assert_eq!(stranger.in_rhythm(same.clone(), 60), same);
-    }
-
-    #[test]
-    fn it_raises_its_zone_before_it_expects_somebody_to_come_into_sight() {
-        let sim = sim();
-        let state = duel(&sim, WEST, BEHIND_THE_WALL);
-        let seen = crate::bot::view(&sim, &state, 0);
-        let bot = Bot::new(&sim, &seen, 0, 1);
-        let mut mind = Mind::new(&sim, &seen);
-        let patch = sim.nav.patch_at(BEHIND_THE_WALL.into()).unwrap();
-        mind.opponents[1].belief = Belief::at(patch, sim.nav.patches().len());
-        let (memory, mut lessons) = (Memory::new(&seen, 0), Lessons::decode(&[], 2));
-        let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &Skill::AVERAGE);
-        let route = bot.way_to(BEHIND_THE_WALL);
-        let stop = thinker.stop(&bot, &route);
-        let (frames, _) = bot.travel(&route, bot.ticks, None);
-        let is_in_sight = |ticks: usize| {
-            let viewer = bot.after(&frames[..ticks.min(frames.len())]).own;
-            thinker.is_contact(&bot, &viewer)
-        };
-        assert!(!is_in_sight(stop), "{stop}");
-        // It stops only for that, not at once or because the slice is over.
-        let settle = usize::from(sim.config.aim_settle_ticks);
-        assert!(0 < stop && stop < 45, "{stop}");
-        assert!(is_in_sight(stop + settle));
-        let plan = thinker.march(&bot, &route, 0..stop, false);
-        let [window] = plan.windows[..] else {
-            panic!("{plan:?}");
-        };
-        assert_eq!((usize::from(window.start), window.end), (stop, 60));
     }
 
     #[test]
@@ -2298,8 +2084,8 @@ mod tests {
                 let (memory, mut lessons) = (Memory::new(&state, 0), Lessons::decode(&[], 2));
                 let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &skill);
                 let plan = bot.fight(&bot.target_at(1), Style::Peeker);
-                let meant = plan.windows[0].zone;
-                let zone = thinker.blunder(&bot, plan).windows[0].zone;
+                let meant = plan.zone.unwrap();
+                let zone = thinker.blunder(&bot, plan).zone.unwrap();
                 off += Vector::from(zone.anchor).distance(meant.anchor.into()) / 40.0;
                 radius += zone.radius / 40.0;
             }

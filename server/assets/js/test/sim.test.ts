@@ -6,7 +6,7 @@ import {
   encodePlan,
   IDLE_FRAME,
   type Tick,
-  type Watch,
+  type Zone,
 } from "../src/wire";
 import { readPriv } from "./priv";
 
@@ -45,9 +45,8 @@ function padToSlice(plan: Uint8Array): Uint8Array {
 }
 
 /** Around the place 14 m in front of spawn 0 where player 2 starts. */
-function watch(radius: number, start = 0, end = 60): Watch {
-  const anchor = { x: -16, y: 0.9, z: 2 };
-  return { zone: { anchor, radius }, start, end, isKept: false };
+function zone(radius: number): Zone {
+  return { anchor: { x: -16, y: 0.9, z: 2 }, radius };
 }
 
 const WALK = { ...IDLE_FRAME, forward: 1 };
@@ -64,7 +63,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(14);
+  expect(sim.abiVersion()).toBe(13);
 });
 
 test("reports the derived config", () => {
@@ -129,35 +128,24 @@ test("results survive later calls and memory growth", () => {
   expect(sim.resolve(start, [plan(FORWARD)])).toEqual(first);
 });
 
-test("a player fires only while a zone is up", () => {
-  const start = sim.initialState(3, 1n);
-  const watches = [watch(1, 10, 25), watch(1, 40, 50)];
-  const shooting = encodePlan(Array(60).fill(IDLE_FRAME), watches);
-  sim.validatePlan(start, 0, shooting);
-  const { trace } = sim.resolve(start, [shooting, plan(), plan()]);
-  const shots = decodeTrace(trace).flatMap(({ events }, tick) =>
-    events.some(({ kind }) => kind === "shot") ? [tick] : [],
-  );
-  const isUp = (tick: number) =>
-    watches.some(({ start, end }) => start <= tick && tick < end);
-  expect(shots.length).toBeGreaterThan(1);
-  expect(shots.every(isUp)).toBe(true);
+test("reports what a zone costs", () => {
+  expect(sim.zoneReservedTicks(0.5)).toBe(0);
+  expect(sim.zoneReservedTicks(2.25)).toBe(24);
+  expect(sim.zoneReservedTicks(4)).toBe(48);
+  validate(encodePlan(Array(12).fill(WALK), zone(4)));
 });
 
 test("tells how long a zone takes to aim", () => {
-  const [small, large] = [0.5, 4].map((radius) => sim.aimTicks(radius, 0));
-  expect(small).toEqual({ now: 6, settled: 0, worst: 22, settleTicks: 20 });
-  expect(large).toEqual({ now: 12, settled: 6, worst: 22, settleTicks: 20 });
-  expect(sim.aimTicks(4, 10).now).toBe(9);
-  expect(sim.aimTicks(4, 20).now).toBe(6);
-  const plans = [encodePlan([], [watch(4)]), plan(), plan()];
+  expect(sim.aimTicks(0.5)).toEqual({ least: 6, worst: 22 });
+  expect(sim.aimTicks(4)).toEqual({ least: 12, worst: 22 });
+  const plans = [encodePlan([], zone(4)), plan(), plan()];
   const { trace } = sim.resolve(sim.initialState(3, 1n), plans);
   const ticks = decodeTrace(trace);
   const first = ticks.findIndex(({ events }) => events.length > 0);
   const progress = ticks.map(({ players }) => players[0].aimProgress);
-  // The zone settles as it aims.
-  expect(first).toBeGreaterThan(large.settled);
-  expect(first).toBeLessThan(large.now);
+  // The body is a little below the centre of the view, which takes longer.
+  expect(first).toBeGreaterThanOrEqual(12);
+  expect(first).toBeLessThan(15);
   expect(progress.indexOf(255)).toBe(first);
   for (let i = 1; i <= first; i++) {
     expect(progress[i]).toBeGreaterThan(progress[i - 1]);
@@ -173,7 +161,7 @@ test("trails show who moved, up to a death", () => {
   // Player 1 stands, 2 walks in the first zone, and 3 walks behind a pillar.
   const walk = encodePlan(Array(60).fill(WALK));
   const nudge = encodePlan([WALK]);
-  const plans = [encodePlan([], [watch(2)]), nudge, walk, walk];
+  const plans = [encodePlan([], zone(2)), nudge, walk, walk];
   const { trace } = sim.resolve(start, plans);
   const ticks = decodeTrace(trace);
   const trails = sim.trails(trace, 0);
@@ -227,13 +215,13 @@ test("finds the point under the crosshair", () => {
 
 test("a preview reports when the zone is live", () => {
   const state = sim.initialState(1, 0n);
-  const live = sim.preview(state, 0, encodePlan([], [watch(1)]));
+  const live = sim.preview(state, 0, encodePlan([], zone(1)));
   expect(live).toMatchObject({ zoneLive: true, state });
   expect(sim.preview(state, 0, encodePlan([])).zoneLive).toBe(false);
 
   // Turning away at 6 degrees a tick, the anchor leaves the view past 45.
   const turn = { ...IDLE_FRAME, yaw: 600 };
-  const plan = encodePlan(Array(15).fill(turn), [watch(1)]);
+  const plan = encodePlan(Array(15).fill(turn), zone(1));
   const away = sim.preview(state, 0, plan);
   expect(away.zoneLive).toBe(false);
   const ticks = decodeTrace(away.trace);
@@ -245,23 +233,23 @@ test("a preview reports when the zone is live", () => {
 
 test("a watching player kills the enemy in its zone", () => {
   const start = sim.initialState(3, 1n);
-  const plans = [encodePlan([], [watch(1)]), plan(), plan()];
+  const plans = [encodePlan([], zone(1)), plan(), plan()];
   const { state, trace } = sim.resolve(start, plans);
   const ticks = decodeTrace(trace);
   const events = (tick: Tick) => tick.events;
 
   const shots = ticks.flatMap(events).filter(({ kind }) => kind === "shot");
   expect(shots).toHaveLength(6);
-  // Not before the zone has been on it for 6 ticks, one less than with a fresh
-  // one, but it is aimed at from the first one on.
-  expect(sim.aimTicks(1, 0).now).toBe(7);
-  expect(ticks.findIndex(({ events }) => events.length > 0)).toBe(6);
+  // Not before the zone has been on it for 7 ticks, but it is aimed at from the
+  // first one on.
+  expect(sim.aimTicks(1).least).toBe(7);
+  expect(ticks.findIndex(({ events }) => events.length > 0)).toBe(7);
   expect(ticks[0].players[0].aim.pitch).toBeCloseTo(-286, -1);
-  expect(ticks[6].events).toMatchObject([
+  expect(ticks[7].events).toMatchObject([
     { kind: "shot", owner: 0, bullet: 0, point: { x: -16, z: 16 } },
   ]);
-  expect(ticks[6].bullets).toMatchObject([{ id: 0, owner: 0 }]);
-  expect(ticks[7].bullets[0].pos.z).toBeCloseTo(15, 1);
+  expect(ticks[7].bullets).toMatchObject([{ id: 0, owner: 0 }]);
+  expect(ticks[8].bullets[0].pos.z).toBeCloseTo(15, 1);
 
   // 13.6 m to the body at 1 m per tick.
   const hits = ticks.flatMap((tick, index) =>
@@ -270,13 +258,13 @@ test("a watching player kills the enemy in its zone", () => {
       .map(({ victim, killed }) => [index, victim, killed]),
   );
   expect(hits).toEqual([
-    [20, 2, false],
-    [26, 2, false],
-    [32, 2, false],
-    [38, 2, true],
+    [21, 2, false],
+    [27, 2, false],
+    [33, 2, false],
+    [39, 2, true],
   ]);
-  expect(ticks[37].players[2]).toMatchObject({ health: 25, alive: true });
-  expect(ticks[38].players[2]).toMatchObject({ health: 0, alive: false });
+  expect(ticks[38].players[2]).toMatchObject({ health: 25, alive: true });
+  expect(ticks[39].players[2]).toMatchObject({ health: 0, alive: false });
   expect(ticks[59].players[0]).toMatchObject({ health: 100, zoneLive: true });
 
   const end = decodeState(state);
@@ -293,7 +281,7 @@ test("bullets in flight are frozen between slices", () => {
   const constants = JSON.parse(new TextDecoder().decode(config));
   constants.player_health = 1000;
   sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
-  const plans = [encodePlan([], [watch(1)]), plan(), plan()];
+  const plans = [encodePlan([], zone(1)), plan(), plan()];
   const { state, trace } = sim.resolve(sim.initialState(3, 1n), plans);
   const { bullets, players } = decodeState(state);
   expect(bullets.map(({ id }) => id)).toEqual([7, 8]);
@@ -302,8 +290,8 @@ test("bullets in flight are frozen between slices", () => {
     expect(owner).toBe(0);
     expect(Math.hypot(vel.x, vel.y, vel.z)).toBeCloseTo(60, 3);
   }
-  // The last shot was on tick 54, and 5 of the 6 ticks after it have passed.
-  expect(players[0].cooldown).toBe(1);
+  // The last shot was on tick 55, and 4 of the 6 ticks after it have passed.
+  expect(players[0].cooldown).toBe(2);
 });
 
 test("turns and throws take a tick each, and are not idle", () => {
@@ -325,7 +313,7 @@ test("the trace tells the view of the plan and the aim apart", () => {
   const start = sim.initialState(3, 1n);
   // Player 2 is straight ahead, which is 18 degrees to the left in the end.
   const turns = Array(3).fill({ ...IDLE_FRAME, yaw: -600 });
-  const plans = [encodePlan(turns, [watch(1)]), plan(), plan()];
+  const plans = [encodePlan(turns, zone(1)), plan(), plan()];
   const ticks = decodeTrace(sim.resolve(start, plans).trace);
   const [shooter, , target] = ticks[5].players;
   expect(shooter.pose).toMatchObject({ yaw: 34_200, pitch: 0 });
@@ -496,16 +484,11 @@ describe("errors", () => {
       11,
       () => sim.preview(sim.initialState(2, 0n), 2, plan(FORWARD)),
     ],
-    ["plan_bad_zone", 12, () => sim.aimTicks(4.5, 0)],
+    ["plan_bad_zone", 12, () => sim.zoneReservedTicks(4.5)],
     [
-      "plan_bad_window",
-      17,
-      () => validate(encodePlan([], [watch(1, 0, 9), watch(1, 8, 20)])),
-    ],
-    [
-      "plan_nothing_to_keep",
-      18,
-      () => validate(encodePlan([], [{ ...watch(1), isKept: true }])),
+      "plan_over_budget",
+      13,
+      () => validate(encodePlan(Array(13).fill(WALK), zone(4))),
     ],
     ["plan_bad_throw", 14, () => validate(encodePlan([THROW, THROW]))],
     ["bad_trace", 16, () => sim.trails(new Uint8Array(2), 0)],

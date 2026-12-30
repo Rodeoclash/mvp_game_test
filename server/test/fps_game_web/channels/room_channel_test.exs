@@ -116,7 +116,7 @@ defmodule FpsGameWeb.RoomChannelTest do
     test "refuses invalid plans with the name of the error" do
       [ann, _bob] = start_match(create_room())
 
-      assert_error(plan(ann, walk(91)), :plan_too_long)
+      assert_error(plan(ann, walk(61)), :plan_too_long)
       assert_error(plan(ann, <<>>), :bad_plan_encoding)
       assert_error(push(ann, "plan", %{plan: "not Base64!"}), :bad_plan_encoding)
     end

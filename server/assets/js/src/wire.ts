@@ -2,13 +2,13 @@
 // together.
 
 const PLAN_HEADER_BYTES = 3;
-const WATCH_BYTES = 21;
+const ZONE_VALUES = 4;
 const FRAME_BYTES = 7;
 const JUMP_FLAG = 1;
 const THROW_FLAG = 2;
 
 const STATE_HEADER_BYTES = 24;
-const STATE_PLAYER_BYTES = 58;
+const STATE_PLAYER_BYTES = 40;
 const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
@@ -24,9 +24,6 @@ const GROUNDED_FLAG = 1;
 const ALIVE_FLAG = 2;
 const ZONE_LIVE_FLAG = 4;
 const BURST_FLAG = 8;
-const WATCHING_FLAG = 16;
-// Of a player in a state.
-const ZONE_UP_FLAG = 8;
 
 const SHOT = 1;
 const HIT = 2;
@@ -92,21 +89,6 @@ export interface Zone {
   radius: number;
 }
 
-/** How many watches a plan has room for. */
-export const MAX_WATCHES = 3;
-
-/**
- * A window of a plan in which the zone is up: from the tick `start` to before the
- * tick `end`.
- */
-export interface Watch {
-  zone: Zone;
-  start: number;
-  end: number;
-  /** Whether it goes on with the zone that was up before, from the first tick on. */
-  isKept: boolean;
-}
-
 export interface Player {
   pose: Pose;
   health: number;
@@ -119,11 +101,6 @@ export interface Player {
    * previewed state, those that the plan has not spent.
    */
   banked: number;
-  /**
-   * The zone that was up as the last tick ended, if one was, with the number of ticks
-   * for which it has been live.
-   */
-  watch: { zone: Zone; age: number } | null;
 }
 
 /** A bullet in flight. The `id` tells bullets apart from tick to tick. */
@@ -168,9 +145,6 @@ export interface TracePlayer {
   aimProgress: number;
   health: number;
   alive: boolean;
-  /** Whether a zone was up, which slows the player down. */
-  isWatching: boolean;
-  /** Whether that zone could fire, as its anchor was in sight. */
   zoneLive: boolean;
   /** Whether the player spent a banked tick on this one. */
   isBurst: boolean;
@@ -199,28 +173,20 @@ export interface Tick {
 
 export function encodePlan(
   frames: readonly Frame[],
-  watches: readonly Watch[] = [],
+  zone: Zone | null = null,
 ): Uint8Array {
-  const framesStart = PLAN_HEADER_BYTES + WATCH_BYTES * watches.length;
+  const framesStart = PLAN_HEADER_BYTES + (zone ? 4 * ZONE_VALUES : 0);
   const bytes = new Uint8Array(framesStart + FRAME_BYTES * frames.length);
   const view = dataView(bytes);
   view.setUint16(0, frames.length, true);
-  view.setUint8(2, watches.length);
-  let offset = PLAN_HEADER_BYTES;
-  for (const { zone, start, end, isKept } of watches) {
-    view.setUint16(offset, start, true);
-    view.setUint16(offset + 2, end, true);
-    view.setUint8(offset + 4, Number(isKept));
-    // The simulation knows the zone that is kept.
-    if (!isKept) {
-      const { anchor, radius } = zone;
-      const values = [anchor.x, anchor.y, anchor.z, radius];
-      for (const [i, value] of values.entries()) {
-        view.setFloat32(offset + 5 + 4 * i, value, true);
-      }
+  if (zone) {
+    const { anchor, radius } = zone;
+    view.setUint8(2, 1);
+    for (const [i, value] of [anchor.x, anchor.y, anchor.z, radius].entries()) {
+      view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
     }
-    offset += WATCH_BYTES;
   }
+  let offset = framesStart;
   for (const frame of frames) {
     view.setInt8(offset, frame.forward);
     view.setInt8(offset + 1, frame.strafe);
@@ -254,16 +220,6 @@ export function decodeState(state: Uint8Array): State {
         frags: view.getInt32(offset + 28, true),
         cooldown: view.getUint16(offset + 32, true),
         banked: view.getUint16(offset + 34, true),
-        watch:
-          (flags & ZONE_UP_FLAG) === 0
-            ? null
-            : {
-                zone: {
-                  anchor: readVec3(view, offset + 40),
-                  radius: view.getFloat32(offset + 52, true),
-                },
-                age: view.getUint16(offset + 56, true),
-              },
       };
     }),
     bullets: Array.from({ length: bulletCount }, (_, i) => {
@@ -312,7 +268,6 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
       aimProgress: view.getUint8(offset + 28),
       health: view.getUint32(offset + 29, true),
       alive: (flags & ALIVE_FLAG) !== 0,
-      isWatching: (flags & WATCHING_FLAG) !== 0,
       zoneLive: (flags & ZONE_LIVE_FLAG) !== 0,
       isBurst: (flags & BURST_FLAG) !== 0,
     };
