@@ -98,6 +98,7 @@ async function newDriver(): Promise<RoomDriver> {
       zone_resize_step_m: 0.5,
       aim_ease_seconds: 0.12,
       trail_mode: "all",
+      mark_mode: "all",
     },
     channel,
     onLobbyRefused: (reason) => refusals.push(reason),

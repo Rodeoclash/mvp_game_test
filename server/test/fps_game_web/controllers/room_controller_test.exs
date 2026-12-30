@@ -80,7 +80,7 @@ defmodule FpsGameWeb.RoomControllerTest do
     assert conn |> get(body["wasm_path"]) |> response(200)
 
     assert body["presentation"] |> Map.keys() |> Enum.sort() ==
-             ~w(aim_ease_seconds mouse_sensitivity_cdeg_per_px playback_speed trail_mode zone_resize_step_m)
+             ~w(aim_ease_seconds mark_mode mouse_sensitivity_cdeg_per_px playback_speed trail_mode zone_resize_step_m)
   end
 
   defp assert_create_button(html) do

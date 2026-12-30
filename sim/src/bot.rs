@@ -313,7 +313,7 @@ impl<'a> Bot<'a> {
             is_in_sight: &|feet| self.is_seen_at(feet, &self.own),
             full_health: self.sim.config.player_health,
         };
-        memory.update(&news, &self.sim.spawns, walks);
+        memory.update(&news, &self.sim.patrol[self.index % 2], walks);
     }
 
     /// The pieces of the way that the player at `index` went in the slice before.

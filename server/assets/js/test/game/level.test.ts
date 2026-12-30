@@ -8,17 +8,23 @@ import {
   Vector3,
 } from "three";
 import { expect, test } from "vitest";
-import { buildLevel, parseLevel } from "../../src/game/level";
+import {
+  buildLevel,
+  type Kind as LevelKind,
+  parseLevel,
+} from "../../src/game/level";
 import { readPriv } from "../priv";
+
+const textures = { grid: new Texture(), grain: new Texture() };
 
 function levelOf(name: string, scale = 1) {
   const map = parseLevel(readPriv(`static/maps/${name}.json`));
-  const level = buildLevel(map, scale, new Texture());
+  const level = buildLevel(map, scale, textures);
   level.updateMatrixWorld();
   return { map, level };
 }
 
-test.each(["arena01", "office01", "campus01"])(
+test.each(["arena01", "office01", "campus01", "office02"])(
   "%s is drawn whole, in a few meshes",
   (name) => {
     const { map, level } = levelOf(name);
@@ -35,10 +41,36 @@ test.each(["arena01", "office01", "campus01"])(
     const boxes = map.boxes.length;
     const ramps = map.ramps.length;
     expect(count(Mesh)).toBe(3 * (12 * boxes + 8 * ramps));
-    expect(count(LineSegments)).toBe(2 * (12 * boxes + 9 * ramps));
-    expect(level.children.length).toBeLessThanOrEqual(16);
+    // Lines on the ground have no edges drawn.
+    const lines = map.boxes.filter(({ kind }) => kind === "paint").length;
+    expect(count(LineSegments)).toBe(2 * (12 * (boxes - lines) + 9 * ramps));
+    expect(level.children.length).toBeLessThanOrEqual(20);
   },
 );
+
+test("what a part is made of decides how it looks", () => {
+  const tintsOf = (...kinds: LevelKind[]) =>
+    buildLevel(
+      {
+        boxes: kinds.map((kind, i) => ({
+          center: [3 * i, 0, 0],
+          half: [1, 1, 1],
+          kind,
+        })),
+        ramps: [],
+      },
+      1,
+      textures,
+    )
+      .children.filter((child) => child instanceof Mesh)
+      .map(({ material }) => material.color.getHex());
+  // Parts of other kinds in between change nothing.
+  const [grass, asphalt] = tintsOf("grass", "asphalt", "grass");
+  expect(tintsOf("asphalt", "grass")).toEqual([asphalt, grass]);
+  expect(asphalt).not.toBe(grass);
+  // Cars next to each other differ.
+  expect(new Set(tintsOf("car", "glass", "car", "glass")).size).toBe(3);
+});
 
 test("the campus has its size, floors and ramps, at any scale", () => {
   const { level } = levelOf("campus01", 2);

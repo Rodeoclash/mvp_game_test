@@ -553,7 +553,7 @@ defmodule FpsGame.SimTest do
     end
 
     test "is valid on every map" do
-      for map <- ~w(arena01 campus01 office01) do
+      for map <- ~w(arena01 campus01 office01 office02) do
         {:ok, sim} = Sim.open(Sim.config_json(), map(map))
         {:ok, state} = Sim.initial_state(sim, length(Sim.bot_styles()), 0)
 

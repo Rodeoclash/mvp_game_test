@@ -93,6 +93,11 @@ export async function position(page: Page): Promise<number[]> {
   return (text ?? "").split(" ").map(Number);
 }
 
+/** How far the user of `page` is from `place`, in metres. */
+export async function distanceTo(page: Page, place: number[]): Promise<number> {
+  return between(await position(page), place);
+}
+
 /** Holds `key` until the plan has at least `ticks` ticks. */
 export async function holdUntil(page: Page, key: string, ticks: number) {
   await page.keyboard.down(key);

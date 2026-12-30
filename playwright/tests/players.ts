@@ -14,6 +14,8 @@ const VIEWPORT = { width: 960, height: 540 };
 export interface PlayerOptions {
   /** Whether planning and the match end within seconds by themselves. */
   isQuick: boolean;
+  /** The level that rooms play, or `null` for the one that they start with. */
+  level: string | null;
 }
 
 interface Fixtures {
@@ -27,6 +29,7 @@ interface Fixtures {
 
 export const test = base.extend<Fixtures & PlayerOptions>({
   isQuick: [false, { option: true }],
+  level: [null, { option: true }],
 
   baseURL: async ({ baseURL, isQuick }, use) => {
     const quick = process.env.QUICK_BASE_URL ?? "http://localhost:4001";
@@ -66,11 +69,12 @@ export const test = base.extend<Fixtures & PlayerOptions>({
     expect(problems).toEqual([]);
   },
 
-  lobbyOf: async ({ newPage }, use) => {
+  lobbyOf: async ({ newPage, level }, use) => {
     await use(async (...names) => {
       const first = await newPage("/");
       await first.getByTestId("create-room").click();
       await join(first, names[0]);
+      if (level) await chooseLevel(first, level);
       const link = await first.getByTestId("lobby-link").inputValue();
       const others = await Promise.all(names.slice(1).map(() => newPage(link)));
       // One after another, as the order decides where everyone starts.
@@ -113,6 +117,13 @@ async function join(page: Page, name: string): Promise<void> {
   await page.getByTestId("room-name").fill(name);
   await page.getByTestId("room-join").click();
   await expect(page.getByTestId("room-lobby")).toBeVisible();
+}
+
+/** Chooses the level called `name` in the lobby. */
+export async function chooseLevel(page: Page, name: string): Promise<void> {
+  const levels = page.getByTestId("lobby-map");
+  await levels.selectOption(name);
+  await expect(levels).toHaveValue(name);
 }
 
 /** Adds a bot in the lobby, and waits until it is there. */

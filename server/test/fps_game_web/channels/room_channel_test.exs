@@ -70,8 +70,8 @@ defmodule FpsGameWeb.RoomChannelTest do
       for {client, slot} <- Enum.with_index(clients) do
         started = assert_event(client, "started", %{slot: ^slot})
         assert Base.decode64!(started.config_b64) == Sim.config_json()
-        assert started.map == "office01"
-        assert started.map_path == "/maps/office01.json"
+        assert started.map == "office02"
+        assert started.map_path == "/maps/office02.json"
       end
 
       %{state_b64: before} = assert_event(ann, "slice", %{index: 0, trace_b64: nil, hash: nil})
@@ -198,7 +198,7 @@ defmodule FpsGameWeb.RoomChannelTest do
     test "is chosen in the lobby and loaded from the path of the match" do
       room_id = create_room()
       [ann, bob] = for name <- ~w(Ann Bob), do: join_room!(room_id, name)
-      assert_event(bob, "lobby", %{map: "office01", maps: ["office01", "campus01"]})
+      assert_event(bob, "lobby", %{map: "office02", maps: ["office02", "office01", "campus01"]})
 
       assert_ok(push(ann, "set_map", %{map: "campus01"}))
       for client <- [ann, bob], do: assert_event(client, "lobby", %{map: "campus01"})
@@ -296,7 +296,7 @@ defmodule FpsGameWeb.RoomChannelTest do
   ## Simulation
 
   defp open_sim do
-    path = Application.app_dir(:fps_game, "priv/static/maps/office01.json")
+    path = Application.app_dir(:fps_game, "priv/static/maps/office02.json")
     {:ok, sim} = Sim.open(Sim.config_json(), File.read!(path))
     sim
   end

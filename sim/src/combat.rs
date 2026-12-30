@@ -1,4 +1,4 @@
-//! Shots, bullets, damage and respawn.
+//! Shots, bullets, and damage.
 
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::RayCast;
@@ -6,7 +6,6 @@ use rapier3d::prelude::{Capsule, Ray, Vector};
 
 use crate::config::Config;
 use crate::level::Level;
-use crate::map::Spawn;
 use crate::state::{Bullet, Focus, Player, State};
 use crate::trace::{Aim, Event, EventKind, FULL_AIM};
 use crate::zone::{Cone, facing};
@@ -259,41 +258,5 @@ pub fn move_bullets(
                 killed,
             },
         });
-    }
-}
-
-/// Puts every dead player back at the spawn farthest from its nearest living
-/// enemy, or at the one with the lowest index among equals. In index order, and
-/// each counts as living for the next, so two never pick the same spot while
-/// there is another.
-pub fn respawn_dead(players: &mut [Player], spawns: &[Spawn], config: &Config) {
-    for index in 0..players.len() {
-        if players[index].is_alive() {
-            continue;
-        }
-        // Whoever had it in the zone does not keep it there.
-        for player in players.iter_mut() {
-            player
-                .focus
-                .take_if(|focus| usize::from(focus.target) == index);
-        }
-        let nearest_enemy = |spawn: &Spawn| {
-            players
-                .iter()
-                .filter(|player| player.is_alive())
-                .map(|player| Vector::from(player.pos).distance_squared(spawn.pos.into()))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let (mut best, mut best_distance) = (&spawns[0], nearest_enemy(&spawns[0]));
-        for spawn in &spawns[1..] {
-            let distance = nearest_enemy(spawn);
-            if distance > best_distance {
-                (best, best_distance) = (spawn, distance);
-            }
-        }
-        players[index] = Player {
-            frags: players[index].frags,
-            ..Player::at_spawn(best, config.player_health)
-        };
     }
 }

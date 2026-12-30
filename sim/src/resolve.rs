@@ -11,6 +11,7 @@ use crate::combat;
 use crate::error::SimError;
 use crate::grenade;
 use crate::plan::{self, Frame, Input, Plan};
+use crate::spawning;
 use crate::state::{Player, State, state_hash};
 use crate::trace::{Aim, Event, Shown, Trace};
 use crate::zone::Cone;
@@ -67,7 +68,7 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
         player.banked = plan.banks(config)?;
     }
     // Whoever respawns has nothing banked.
-    combat::respawn_dead(&mut state.players, &sim.spawns, config);
+    spawning::respawn_dead(&mut state.players, &sim.spawns, &mut state.rng, config);
     grenade::end_slice(&mut state.grenades);
     state.slice_index = state.slice_index.wrapping_add(1);
 
@@ -103,6 +104,7 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
         level,
         mover,
         spawns: _,
+        patrol: _,
         nav: _,
     } = sim;
     let player_count = state.players.len();

@@ -20,11 +20,14 @@ pub mod map;
 mod memory;
 mod movement;
 mod nav;
+#[cfg(test)]
+mod office02;
 mod physics;
 pub mod plan;
 pub mod resolve;
 pub mod rng;
 pub mod skill;
+mod spawning;
 pub mod state;
 pub mod trace;
 mod trail;
@@ -41,7 +44,7 @@ use crate::plan::Plan;
 pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::skill::Skill;
-use crate::state::{Player, State};
+use crate::state::State;
 pub use crate::trail::Trail;
 
 /// For how many ticks a zone has to be on the same target before it fires. See
@@ -79,6 +82,8 @@ pub struct BotPlan {
 pub struct Sim {
     config: Config,
     spawns: Vec<Spawn>,
+    /// Where bots of each side go with nobody to go for, see [`spawning::patrol`].
+    patrol: [Vec<[f32; 3]>; 2],
     level: Level,
     mover: Mover,
     nav: Nav,
@@ -93,6 +98,7 @@ impl Sim {
             nav: Nav::new(&map, &level.bounds(), &config),
             level,
             mover: Mover::new(&config),
+            patrol: [0, 1].map(|side| spawning::patrol(&map, side)),
             spawns: map.spawns,
             config,
         })
@@ -227,22 +233,26 @@ impl Sim {
         Ok(zone::aim(player, &self.config, &self.level).map(Into::into))
     }
 
-    /// The encoded state at match start, with player `i` standing at spawn `i`.
-    /// All randomness of the match follows from `seed`.
+    /// Whether the map has a side for each player, that of the player at index `i` being
+    /// `i % 2`.
+    pub fn has_sides(&self) -> bool {
+        spawning::has_sides(&self.spawns)
+    }
+
+    /// The encoded state at match start. Player `i` stands at spawn `i`, or on a map with
+    /// sides at one of its side that `seed` picks. All randomness of the match follows
+    /// from `seed`.
     pub fn initial_state(&self, player_count: u32, seed: u64) -> Result<Vec<u8>, SimError> {
-        let count = u8::try_from(player_count).map_err(|_| SimError::BadPlayerCount)?;
-        let spawns = self
-            .spawns
-            .get(..usize::from(count))
-            .filter(|spawns| !spawns.is_empty())
+        let count = u8::try_from(player_count)
+            .ok()
+            .filter(|count| *count > 0)
             .ok_or(SimError::BadPlayerCount)?;
-        let players = spawns
-            .iter()
-            .map(|spawn| Player::at_spawn(spawn, self.config.player_health))
-            .collect();
+        let mut rng = Rng(seed);
+        let players = spawning::start(&self.spawns, count.into(), &mut rng, &self.config)
+            .ok_or(SimError::BadPlayerCount)?;
         Ok(State {
             slice_index: 0,
-            rng: Rng(seed),
+            rng,
             next_bullet_id: 0,
             players,
             bullets: Vec::new(),
@@ -288,6 +298,7 @@ mod tests {
 
     use super::*;
     use crate::fixtures::{CONFIG, MAP, config_with};
+    use crate::state::Player;
 
     #[test]
     fn initial_state_places_players_at_their_spawns() {

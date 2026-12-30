@@ -11,7 +11,7 @@ test("the demos are not for everyone", async ({ request }) => {
 });
 
 test.describe("after a match", () => {
-  test.use({ isQuick: true });
+  test.use({ isQuick: true, level: "office01" });
   test.describe.configure({ timeout: 240_000 });
 
   test("its demo can be downloaded", async ({ lobbyOf, browser, baseURL }) => {

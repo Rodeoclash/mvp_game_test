@@ -20,7 +20,6 @@
 
 use rapier3d::prelude::Vector;
 
-use crate::map::Spawn;
 use crate::rng::Rng;
 use crate::state::{Player, State, put_vector, state_hash};
 use crate::trail::Trail;
@@ -200,7 +199,7 @@ impl Memory {
 
     /// Takes in what the bot gets to know at the beginning of a slice. The same again
     /// changes nothing.
-    pub fn update(&mut self, news: &News, spawns: &[Spawn], walks: bool) {
+    pub fn update(&mut self, news: &News, patrol: &[[f32; 3]], walks: bool) {
         let News { seen, trails, .. } = *news;
         let elapsed = seen.slice_index.wrapping_sub(self.slice_index);
         let elapsed = u8::try_from(elapsed).unwrap_or(u8::MAX);
@@ -250,22 +249,22 @@ impl Memory {
 
         let most = if walks { PATIENCE } else { WATCH_FOR };
         if self.goal_age >= most || distance(self.goal, own.pos) < REACHED {
-            self.pick_goal(own.pos, spawns);
+            self.pick_goal(own.pos, patrol);
         }
     }
 
-    /// Picks one of the spawn points, which are all over a map, but not where it is,
+    /// Picks one of the places to patrol, which are all over a map, but not where it is,
     /// nor one that it has been to before it has been to all of them.
-    fn pick_goal(&mut self, own_pos: [f32; 3], spawns: &[Spawn]) {
-        let is_far = |spawn: &Spawn| distance(spawn.pos, own_pos) >= REACHED;
+    fn pick_goal(&mut self, own_pos: [f32; 3], patrol: &[[f32; 3]]) {
+        let is_far = |place: [f32; 3]| distance(place, own_pos) >= REACHED;
         // Also the goal so far, whether it has got there or given up.
-        for (index, spawn) in spawns.iter().enumerate().take(64) {
-            self.visited |= u64::from(!is_far(spawn) || spawn.pos == self.goal) << index;
+        for (index, place) in patrol.iter().enumerate().take(64) {
+            self.visited |= u64::from(!is_far(*place) || *place == self.goal) << index;
         }
         let left = |visited: u64| {
-            let spawns = spawns.iter().enumerate();
-            spawns.filter(move |(index, spawn)| {
-                is_far(spawn) && (*index >= 64 || visited >> index & 1 == 0)
+            let places = patrol.iter().copied().enumerate();
+            places.filter(move |(index, place)| {
+                is_far(*place) && (*index >= 64 || visited >> index & 1 == 0)
             })
         };
         if left(self.visited).next().is_none() {
@@ -276,7 +275,7 @@ impl Memory {
         let count = left(self.visited).count();
         let pick = (random.unit() * count as f32) as usize;
         let goal = left(self.visited).nth(pick);
-        self.goal = goal.map_or(own_pos, |(_, spawn)| spawn.pos);
+        self.goal = goal.map_or(own_pos, |(_, place)| place);
         self.goal_age = 0;
     }
 

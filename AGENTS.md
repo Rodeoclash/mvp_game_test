@@ -7,12 +7,14 @@
 > - a single-player sandbox with a tuning panel (`/sandbox`)
 > - multiplayer rooms (`/r/<uuid>`): lobby, choice of the map, bots, networked slice loop, scoreboard, end of the match, reconnect
 > - demos: a recording of every match, and a page to download them (`/demos`)
-> - three maps: rooms play `office01` or `campus01`, the sandbox plays `arena01`
+> - four maps: rooms play `office02`, `office01`, or `campus01`, the sandbox plays `arena01`
+> - spawning by side, and marks for an objective room and two extraction areas, on `office02`
 > - a tool that plays bots against each other (`just selfplay`), and one that compares people and bots in recorded matches (`just demostats`)
 > - the test suites, the production image, and the workflows that deploy it and roll it back
 >
 > These do not:
 >
+> - teams and the flag that `office02` is made for: it is played as a deathmatch, and no rule reads its marks
 > - the zone variants `screen_fixed` and `after_move`, and the constant `ZONE_MODE`
 > - trace filtering: every client receives the full state and trace
 > - the frag lost by falling out of the level: nothing checks for a fall, and all maps are walled in
@@ -89,7 +91,7 @@ Architectural rules that must hold:
 docker/                 Development images: sim.dev.Dockerfile, server.dev.Dockerfile
 sim/                    Rust crate: the simulation core (builds to wasm32-unknown-unknown)
   src/                  ABI, formats, level and capsule cast, movement, blocking, zones, combat, grenades and their physics, bots and navigation, slice resolve
-  examples/             selfplay.rs, which plays bots against each other, demostats.rs, which reads demos, and measure/, what both measure
+  examples/             selfplay.rs, which plays bots against each other, demostats.rs, which reads demos, measure/, what both measure, and mapgen/, which writes office02.json
   tests/                Movement, burst, blocking, combat, trail, grenade, bot, preview, property, golden demo, and WASM import tests; helpers in common/
 server/                 Mix project (Phoenix)
   lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
@@ -100,7 +102,7 @@ server/                 Mix project (Phoenix)
     src/sandbox/        Single-player sandbox: driver, dummies, tuning
   config/               config.exs, dev.exs, test.exs, prod.exs, runtime.exs
   priv/sim_fixtures/    Test config (not the game's config) and golden demos, shared by every test suite
-  priv/static/maps/     Level data files: arena01, campus01, and office01
+  priv/static/maps/     Level data files: arena01, campus01, office01, and office02
   priv/static/sim/      Built .wasm module (gitignored)
   rel/                  Release scripts
   test/                 Mirrors lib/; shared helpers in test/support/
@@ -124,6 +126,7 @@ just build              # rebuild the dev images, after a change under docker/
 just sim-build          # build the WASM module, copy it to server/priv/static/sim
 just sim-test           # simulation tests with coverage
 just sim-bless          # rewrite the golden demos
+just mapgen             # write the maps that are generated, and print their plans
 just selfplay           # bots against each other, with the game's constants
 just demostats demos    # how people and bots play in the demos of a directory, and how alike
 just server-test        # server tests with coverage
@@ -217,7 +220,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - The collision capsule is the configured player size shrunk on every side by the 0.02 m skin (`SKIN` in `sim/src/config.rs`), so that resting positions match the configured dimensions.
 - Players block each other in `sim/src/blocking.rs`. Other players are obstacles of the full configured size, like the level.
 - `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
-- Every random draw of a rule goes through `sim/src/rng.rs`, whose state is part of the world state. No rule draws today: shooting has no luck in it, on purpose. Bots draw from generators of their own.
+- Every random draw of a rule goes through `sim/src/rng.rs`, whose state is part of the world state. Only spawning on a map with sides draws (`sim/src/spawning.rs`): shooting has no luck in it, on purpose. Bots draw from generators of their own.
 - A change that alters the results of the golden scenarios requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos: resolved again, they give other hashes. They name the `ABI_VERSION` they were recorded with, but nothing that changes with the rules alone.
 
 ### Rust: physically simulated things
@@ -276,10 +279,10 @@ A new constant of the game:
 
 A new map:
 
-1. `server/priv/static/maps/<name>.json`, in the format of `sim/src/map.rs`: `name`, `spawns`, `boxes`, `ramps`. It needs a spawn for each of `max_players`, and walls all around, as nothing happens to a player who falls out.
+1. `server/priv/static/maps/<name>.json`, in the format of `sim/src/map.rs`: `name`, `spawns`, `boxes`, `ramps`, and as options a `side` for every spawn, `zones`, and a `kind` for boxes and ramps, which only the client reads. A new kind also needs a look in `server/assets/js/src/game/level.ts`. It needs a spawn for each of `max_players`, on each side for half of them, and walls all around, as nothing happens to a player who falls out. `office02` is generated: change `sim/examples/mapgen/office02.rs`, never the file, and run `just mapgen`. `sim/src/office02.rs` tests what the map promises.
 2. For bots, floors and ramps that can be walked on: `sim/src/nav.rs` builds a grid with a layer for each, linked where a player can walk from one to the next, and keeps only what can be reached on foot from a spawn. Bots do not jump, and do not walk off ledges to get somewhere, but for the human one: `Nav` also looks for places where a leap leads across or down, and `every_leap_gets_a_bot_across` in `bot.rs` tries all of them on every map.
 3. A constant, `MAPS`, and `map` in `sim/tests/common/mod.rs`. The tests of the bots and `just selfplay` go through `MAPS`.
-4. No spawn in sight of another, if rooms play it. Add the map to the list in `nobody_spawns_in_sight_of_another_spawn` in `sim/tests/bots.rs`.
+4. No spawn in sight of another, if rooms play it. On a map with sides that counts most between the sides, but as long as there are no teams, also within one. Add the map to the list in `nobody_spawns_in_sight_of_another_spawn` in `sim/tests/bots.rs`.
 5. To offer it in rooms, the key `maps` of `FpsGame.Rooms`; `map` is the one that a new room starts with. The tests of `rooms.ex` and of the channel name the maps on offer. The room tests in `playwright/tests/room.spec.ts` walk by the places of `office01`, and some server tests name it. The sandbox's map is in `server/lib/fps_game_web/controllers/sandbox_controller.ex`.
 6. `SPEC.md` section 7.
 
@@ -366,6 +369,7 @@ Demos do not record the skill of a bot. With `demos=`, matches begin like those 
 | `sim/src/abi.rs`, `sim/src/error.rs` | WASM entry points of the simulation core, and its error codes |
 | `sim/src/config.rs` | The constants the core takes, and their limits |
 | `sim/src/plan.rs`, `sim/src/state.rs`, `sim/src/trace.rs` | Binary formats |
+| `sim/src/spawning.rs` | Where players begin and respawn, by side or not |
 | `sim/src/resolve.rs` | Order of steps in a tick, slice resolve, and the ghost walk |
 | `sim/src/trail.rs` | What a player is shown of where the others went |
 | `sim/src/cast.rs` | Shape cast of the players' capsules |
@@ -386,7 +390,9 @@ Demos do not record the skill of a bot. With `demos=`, matches begin like those 
 | `playwright/tests/players.ts` | Fixtures for tests with several players |
 | `server/priv/sim_fixtures/config.json` | Constants for tests and golden demos, apart from the game's |
 | `server/priv/sim_fixtures/golden.json` | Golden demos; written only by `just sim-bless` |
-| `server/priv/static/maps/office01.json` | The office, which a new room starts with |
+| `server/priv/static/maps/office02.json` | The headquarters for two sides, which a new room starts with; written only by `just mapgen` |
+| `sim/examples/mapgen/office02.rs` | The headquarters as code |
+| `server/priv/static/maps/office01.json` | The office of one floor, for rooms |
 | `server/priv/static/maps/campus01.json` | The campus with a building of two floors, the other map for rooms |
 | `server/priv/static/maps/arena01.json` | The arena, for the sandbox and most tests |
 | `server/priv/static/robots.txt` | Must disallow everything; rooms are found by link only |

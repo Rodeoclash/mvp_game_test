@@ -17,6 +17,7 @@ const REFUSALS: Record<string, string> = {
 
 /** What to call a level, by its name on the server. */
 const MAP_LABELS: Record<string, string> = {
+  office02: "Office HQ, three floors",
   office01: "Office",
   campus01: "Campus, two floors",
 };

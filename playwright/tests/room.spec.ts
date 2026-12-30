@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import {
   armThrow,
   between,
+  distanceTo,
   drawnArc,
   drawnTrails,
   expectNoOverlaps,
@@ -20,6 +21,7 @@ import {
 } from "./helpers";
 import {
   addBot,
+  chooseLevel,
   cover,
   expectPlanning,
   hashOf,
@@ -30,12 +32,8 @@ import {
 } from "./players";
 
 test.describe.configure({ timeout: 120_000 });
-
-/** How far `page` is from `[x, y, z]`, in metres. */
-async function distanceTo(page: Page, [x, y, z]: number[]): Promise<number> {
-  const [ownX, ownY, ownZ] = await position(page);
-  return Math.hypot(ownX - x, ownY - y, ownZ - z);
-}
+// Most tests walk by its places.
+test.use({ level: "office01" });
 
 /**
  * Moves the second player to join and the third sideways, out of the corners
@@ -276,33 +274,31 @@ test("everyone in the lobby can add and remove bots", async ({
   }
 });
 
-test("everyone in the lobby can choose the level", async ({ lobbyOf }) => {
-  const pages = await lobbyOf("Ann", "Bob");
-  const [ann, bob] = pages.map((page) => page.getByTestId("lobby-map"));
-  await expect(ann).toHaveValue("office01");
-  await expect(ann.locator("option")).toHaveText([
-    "Office",
-    "Campus, two floors",
-  ]);
-  await ann.selectOption("campus01");
-  await expect(bob).toHaveValue("campus01");
-  await bob.selectOption("office01");
-  await expect(ann).toHaveValue("office01");
-});
+test.describe("in a new room", () => {
+  test.use({ level: null });
 
-/** Chooses the campus in the lobby, and waits until the room has it. */
-async function chooseCampus(page: Page): Promise<void> {
-  const levels = page.getByTestId("lobby-map");
-  await levels.selectOption("campus01");
-  await expect(levels).toHaveValue("campus01");
-}
+  test("everyone in the lobby can choose the level", async ({ lobbyOf }) => {
+    const pages = await lobbyOf("Ann", "Bob");
+    const [ann, bob] = pages.map((page) => page.getByTestId("lobby-map"));
+    await expect(ann).toHaveValue("office02");
+    await expect(ann.locator("option")).toHaveText([
+      "Office HQ, three floors",
+      "Office",
+      "Campus, two floors",
+    ]);
+    await ann.selectOption("campus01");
+    await expect(bob).toHaveValue("campus01");
+    await bob.selectOption("office01");
+    await expect(ann).toHaveValue("office01");
+  });
+});
 
 test("a match against an adaptive bot on the campus", async ({
   lobbyOf,
 }, testInfo) => {
   const pages = await lobbyOf("Ann");
   const [ann] = pages;
-  await chooseCampus(ann);
+  await chooseLevel(ann, "campus01");
   await addBot(ann, "adaptive");
   await startMatch(pages);
   await expect(ann.getByTestId("player")).toContainText("Bot Adaptive");
@@ -329,7 +325,7 @@ test("a match against an adaptive bot on the campus", async ({
 test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
   test.setTimeout(240_000);
   const [ann] = await lobbyOf("Ann");
-  await chooseCampus(ann);
+  await chooseLevel(ann, "campus01");
   // With three bots before him, Bob is the fifth player, who starts upstairs.
   // Campers never walk, and none of them sees Ann or Bob on his way.
   for (let bots = 0; bots < 3; bots++) await addBot(ann, "camper");

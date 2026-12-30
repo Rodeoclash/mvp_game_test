@@ -7,6 +7,9 @@ export type Constants = Record<string, number>;
 /** Whose trails show when a match begins. */
 export const TRAIL_MODES = ["all", "off"] as const;
 
+/** Whether the places that matter to the sides are marked. */
+export const MARK_MODES = ["all", "off"] as const;
+
 /** The constants of the client alone, also from the server's config. */
 export type Presentation = {
   playback_speed: number;
@@ -15,6 +18,7 @@ export type Presentation = {
   /** Wall-clock time. */
   aim_ease_seconds: number;
   trail_mode: (typeof TRAIL_MODES)[number];
+  mark_mode: (typeof MARK_MODES)[number];
 };
 
 /** The options of a session for the player at index `player`. */
@@ -40,6 +44,7 @@ export function sessionOptions(
 /** The options to draw `session` with. `names` are those of all players. */
 export function viewOptions(
   constants: Constants,
+  presentation: Presentation,
   session: Session,
   names: readonly string[],
 ): ViewOptions {
@@ -54,6 +59,7 @@ export function viewOptions(
     bulletSpeed: constants.bullet_speed,
     tickRate: constants.tick_rate,
     ticksPerSlice: session.ticksPerSlice,
+    showsMarks: presentation.mark_mode === "all",
     player: session.player,
     names,
   };

@@ -35,6 +35,12 @@ pub struct Played {
 /// seed. Bots do not know the seed, so from the same places they would play much the
 /// same match every time.
 fn start(sim: &Sim, count: usize, seed: u64) -> State {
+    if sim.has_sides() {
+        // The core does that itself, and keeps everyone on their side.
+        let state = sim.initial_state(count as u32, seed);
+        let state = state.expect("every map has as many");
+        return State::decode(&state).expect("made by the core");
+    }
     let state = sim
         .initial_state(SPAWNS as u32, seed)
         .expect("every map has as many");

@@ -87,7 +87,7 @@ async function start(root: HTMLElement): Promise<void> {
       throw error;
     }
     const names = ["You", ...dummies.map((_, i) => `Dummy ${i + 1}`)];
-    view.load(level, viewOptions(constants, session, names));
+    view.load(level, viewOptions(constants, presentation, session, names));
     return { session, names, tuning: current };
   };
 

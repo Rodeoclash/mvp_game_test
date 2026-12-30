@@ -53,7 +53,7 @@ defmodule FpsGame.RoomsTest do
       assert %{snapshot: [{:room, :lobby, lobby}]} = join!(room_id, "Ann")
       assert lobby.max_players == config[:max_players]
       assert lobby.min_players == config[:min_players]
-      assert {lobby.map, lobby.maps} == {"office01", ["office01", "campus01"]}
+      assert {lobby.map, lobby.maps} == {"office02", ["office02", "office01", "campus01"]}
     end
 
     test "refuses unknown options" do

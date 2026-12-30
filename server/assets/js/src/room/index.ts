@@ -225,7 +225,10 @@ function runMatches(
     }
     const { session, constants, names, map } = match;
     if (session !== drawn) {
-      view.load(parseLevel(map), viewOptions(constants, session, names));
+      view.load(
+        parseLevel(map),
+        viewOptions(constants, presentation, session, names),
+      );
       drawn = session;
     }
     view.draw(session);

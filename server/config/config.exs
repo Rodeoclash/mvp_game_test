@@ -31,9 +31,9 @@ config :fps_game, FpsGame.Rooms,
   # How long a room stays open with nobody connected
   empty_room_ttl_seconds: 300,
   # The maps that the players of a room choose from, files in priv/static/maps
-  maps: ["office01", "campus01"],
+  maps: ["office02", "office01", "campus01"],
   # The one that a new room starts with
-  map: "office01",
+  map: "office02",
   # Where the demos of matches are written. DEMO_DIR in the environment overrides it.
   demo_dir: Path.expand("../../demos", __DIR__)
 
@@ -128,7 +128,9 @@ config :fps_game, FpsGameWeb.Presentation,
   aim_ease_seconds: 0.12,
   # Whether a match begins with the paths of the others in the last slice on show: "all" or "off".
   # A key toggles them.
-  trail_mode: "all"
+  trail_mode: "all",
+  # Whether the objective and the extraction areas of a map that has them are marked: "all" or "off"
+  mark_mode: "all"
 
 config :fps_game, FpsGameWeb.SandboxController,
   # The players to shoot at, in spawn order after the user's. The kinds are in

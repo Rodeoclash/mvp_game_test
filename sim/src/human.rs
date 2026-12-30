@@ -57,6 +57,7 @@ use crate::plan::{Frame, Plan, Zone};
 use crate::resolve;
 use crate::rng::Rng;
 use crate::skill::Skill;
+use crate::spawning::spawns_of;
 use crate::state::{Bullet, Player, State, put_vector, state_hash};
 use crate::trail::Trail;
 use crate::zone::{Cone, eye};
@@ -229,17 +230,20 @@ fn someone_at(feet: Vector, player: &Player) -> Player {
 }
 
 impl Mind {
-    /// Before it has seen anything: everyone is at some spawn point.
+    /// Before it has seen anything: everyone is at some spawn point of theirs.
     fn new(sim: &Sim, seen: &State) -> Mind {
         let count = sim.nav.patches().len();
-        let mut spawns = vec![0.0; count];
-        for spawn in &sim.spawns {
-            if let Some(patch) = sim.nav.patch_at(spawn.pos.into()) {
-                spawns[patch] = 1.0;
+        // Sides repeat after two players, and without sides all have the same spawns.
+        let beliefs = [0, 1].map(|player| {
+            let mut spawns = vec![0.0; count];
+            for spawn in spawns_of(&sim.spawns, player) {
+                if let Some(patch) = sim.nav.patch_at(spawn.pos.into()) {
+                    spawns[patch] = 1.0;
+                }
             }
-        }
-        let belief = Belief::over(spawns);
-        let opponent = |player: &Player| Opponent {
+            Belief::over(spawns)
+        });
+        let opponent = |(index, player): (usize, &Player)| Opponent {
             frags: player.frags,
             streak: 0,
             holds: 0,
@@ -247,14 +251,14 @@ impl Mind {
             throws: 0,
             pace: 0,
             haunts: vec![0; count],
-            belief: belief.clone(),
+            belief: beliefs[index % 2].clone(),
         };
         Mind {
             goal: None,
             since_death: u8::MAX,
             repeats: 0,
             went: [[0.0; 3]; 2],
-            opponents: seen.players.iter().map(opponent).collect(),
+            opponents: seen.players.iter().enumerate().map(opponent).collect(),
         }
     }
 
@@ -374,7 +378,7 @@ impl Mind {
             .iter()
             .map(|patch| is_body_in_view(sim, &own, &someone_at(patch.feet, &own)))
             .collect();
-        let reborn = self.reborn(bot);
+        let reborn = [0, 1].map(|player| self.reborn(bot, player));
         let others = || (0..seen.len()).filter(|index| *index != bot.index);
         // Those of whom neither a trail nor the view tells where they are now.
         let is_at_large = |index: &usize| !is_in_view(*index) && !bot.is_settled(*index);
@@ -472,7 +476,7 @@ impl Mind {
                 continue;
             }
             if trail.is_some_and(|trail| trail.died) {
-                opponent.belief = reborn.clone();
+                opponent.belief = reborn[index % 2].clone();
                 opponent.belief.clear(&empty);
                 continue;
             }
@@ -488,7 +492,7 @@ impl Mind {
             let ticks = trail.map_or(ticks, |trail| trail.ticks_ago(config) as f32);
             let habits = lessons.habits(index);
             opponent.belief = opponent.later(bot, index, habits, &to_own, ticks);
-            opponent.belief.mix(&reborn, deaths[index]);
+            opponent.belief.mix(&reborn[index % 2], deaths[index]);
             let belief = &mut opponent.belief;
             belief.clear(&empty);
 
@@ -588,11 +592,19 @@ impl Mind {
         (0..seen.len()).map(died).collect()
     }
 
-    /// Where somebody would be who has just died: at the spawn point that is farthest from
-    /// everybody else, of whom it knows where some are.
-    fn reborn(&self, bot: &Bot) -> Belief {
+    /// Where the player at index `player`, or another one of its side, would be if it had
+    /// just died: at the spawn point that is farthest from everybody else, of whom it knows
+    /// where some are. On a map with sides, at any of its own.
+    fn reborn(&self, bot: &Bot, player: usize) -> Belief {
         let sim = bot.sim;
         let mut weights = vec![0.0; sim.nav.patches().len()];
+        if sim.has_sides() {
+            let spawns = spawns_of(&sim.spawns, player);
+            for patch in spawns.filter_map(|spawn| sim.nav.patch_at(spawn.pos.into())) {
+                weights[patch] = 1.0;
+            }
+            return Belief::over(weights);
+        }
         let in_view = bot.state.players.iter().filter(|player| player.is_alive());
         let others = (0..bot.state.players.len()).filter_map(|index| bot.trail_of(index));
         let living: Vec<Vector> = in_view
@@ -1321,9 +1333,9 @@ impl<'a> Thinker<'a> {
 
     /// Where a player goes who does not see the bot, which is at `own`: on the way that its
     /// trail ends, unless that leads to the bot. There if that one may know, or else to some
-    /// spawn point, like anyone who looks around.
+    /// place to patrol, like anyone who looks around.
     fn headed_for(&self, player: usize, own: [f32; 3]) -> [f32; 3] {
-        let spawns = &self.bot.sim.spawns;
+        let patrol = &self.bot.sim.patrol[player % 2];
         if let Some(trail) = self.bot.trail_of(player) {
             let end = trail.end();
             let soon = self.bot.soon(player, end);
@@ -1342,7 +1354,7 @@ impl<'a> Thinker<'a> {
             return own;
         }
         let roll = self.dice(7 + player as u8).unit();
-        spawns[(roll * spawns.len() as f32) as usize].pos
+        patrol[(roll * patrol.len() as f32) as usize]
     }
 
     /// How a player tends to play, as one of the plain styles.

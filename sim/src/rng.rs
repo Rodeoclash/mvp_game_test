@@ -1,5 +1,5 @@
-//! The match's only source of randomness: SplitMix64, seeded by the host. Nothing in a
-//! slice is random today, so no rule draws from it. Bots have generators of their own.
+//! The match's only source of randomness: SplitMix64, seeded by the host. Only the places
+//! where players spawn on a map with sides are drawn from it. Bots have generators of their own.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rng(pub u64);

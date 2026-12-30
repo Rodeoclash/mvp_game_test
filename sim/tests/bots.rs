@@ -3,11 +3,12 @@
 mod common;
 
 use common::{
-    ARENA, CAMPUS, EAST, FORWARD, IDLE, MAPS, NORTH, OFFICE, Plan, SOUTH, Tick, WEST, bot_plan,
-    decode_trace, distance, encode_plans, idle, informed_plan, match_of, play, player,
+    ARENA, CAMPUS, EAST, FORWARD, HEADQUARTERS, IDLE, MAPS, NORTH, OFFICE, Plan, SOUTH, Tick, WEST,
+    bot_plan, decode_trace, distance, encode_plans, idle, informed_plan, match_of, play, player,
     remembering_plan, sim_on, sim_on_with,
 };
 use fps_sim::bot::Style;
+use fps_sim::map::Map;
 use fps_sim::plan::Frame;
 use fps_sim::skill::Skill;
 use fps_sim::state::{Grenade, State, state_hash};
@@ -112,10 +113,66 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             "{map}: {throwers} throws, {blast_hits} hits"
         );
         assert!(
-            map == OFFICE || heights.iter().all(|ticks| *ticks > 500),
+            // On the headquarters see the test below, as it takes longer to get up there.
+            [OFFICE, HEADQUARTERS].contains(&map) || heights.iter().all(|ticks| *ticks > 500),
             "{map}: {heights:?}"
         );
     }
+}
+
+#[test]
+fn bots_get_around_the_headquarters() {
+    // As in the game.
+    let sim = sim_on_with(
+        HEADQUARTERS,
+        &[
+            ("move_speed", 10.5),
+            ("turn_rate_deg_per_s", 720.0),
+            ("bullet_speed", 400.0),
+            ("bullet_damage", 40.0),
+        ],
+    );
+    // By storey, row, and column, the ticks that somebody was in each 5 m of the lot.
+    let mut visits = [[[0; 22]; 12]; 3];
+    let mut kills = [0; 3];
+    for (count, seed) in [(2, 1), (2, 2), (2, 3), (4, 4), (6, 5)] {
+        let mut state = State::decode(&sim.initial_state(count as u32, seed).unwrap()).unwrap();
+        let mut bots = Bots::new(count);
+        for _ in 0..80 {
+            // All but the camper.
+            let style_of = |player| Style::ALL[1 + (player + seed as usize) % 6];
+            let plans = bots.plan(&sim, &state, style_of);
+            let (next, ticks) = bots.play(&sim, &state, &plans);
+            let storey = |pos: [f32; 3]| ((pos[1] + 0.5) / 4.0) as usize;
+            for point in ticks.iter().flat_map(|tick| &tick.players) {
+                let [x, _, z] = point.pos;
+                let (row, column) = ((z + 30.0) / 5.0, (x + 55.0) / 5.0);
+                visits[storey(point.pos)][row as usize][column as usize] += 1;
+            }
+            for tick in &ticks {
+                for event in &tick.events {
+                    if let EventKind::Hit { killed: true, .. } = event.kind {
+                        kills[storey(tick.players[usize::from(event.owner)].pos)] += 1;
+                    }
+                }
+            }
+            state = next;
+        }
+    }
+    for storey in visits {
+        println!();
+        for row in storey {
+            println!("{}", row.map(|ticks| format!("{ticks:>5}")).concat());
+        }
+    }
+    println!("kills by the storey of the shooter: {kills:?}");
+    // The objective room, and the stairs of both sides.
+    assert!(visits[2][4][10] + visits[2][4][11] > 200);
+    let is_used = |columns: std::ops::Range<usize>| {
+        let rows = visits[1].iter();
+        rows.flat_map(|row| &row[columns.clone()]).sum::<i32>() > 200
+    };
+    assert!(is_used(6..11) && is_used(11..16));
 }
 
 #[test]
@@ -316,7 +373,18 @@ fn a_bot_that_sees_nobody_patrols_the_whole_map() {
         for style in [Style::Rusher, Style::Adaptive] {
             let mut state = match_of(&spawns.players[..1]);
             let mut bots = Bots::new(1);
-            let mut unseen: Vec<_> = spawns.players.iter().map(|player| player.pos).collect();
+            // The marks for the first side, if the map has any.
+            let zones = Map::parse(common::map(map), 1.0).unwrap().zones;
+            let zones = zones.iter().filter(|zone| zone.name != "extract_1");
+            let mut unseen: Vec<_> = zones
+                .map(|zone| {
+                    let middle = |axis: usize| (zone.min[axis] + zone.max[axis]) / 2.0;
+                    [middle(0), zone.min[1], middle(2)]
+                })
+                .collect();
+            if unseen.is_empty() {
+                unseen = spawns.players.iter().map(|player| player.pos).collect();
+            }
             // Enough to go everywhere once.
             for _ in 0..120 {
                 let plans = bots.plan(&sim, &state, |_| style);
@@ -541,7 +609,9 @@ fn sees_point(sim: &Sim, from: [f32; 3], center: [f32; 3]) -> bool {
 
 #[test]
 fn nobody_spawns_in_sight_of_another_spawn() {
-    for map in [OFFICE, CAMPUS] {
+    // On the headquarters nobody sees one of the other side either, which is what counts
+    // once there are teams.
+    for map in [OFFICE, CAMPUS, HEADQUARTERS] {
         let sim = sim_on(map);
         let state = State::decode(&sim.initial_state(8, 0).unwrap()).unwrap();
         for (index, viewer) in state.players.iter().enumerate() {

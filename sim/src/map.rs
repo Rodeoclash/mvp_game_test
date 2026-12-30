@@ -10,7 +10,12 @@ use crate::error::SimError;
 #[serde(deny_unknown_fields)]
 pub struct Map {
     pub name: String,
+    /// Either each has a side, and both sides have some, or none has.
     pub spawns: Vec<Spawn>,
+    /// Named places. No rule reads them: they are for hosts to show, and bots patrol them.
+    /// `extract_0` and `extract_1` belong to the side of that number.
+    #[serde(default)]
+    pub zones: Vec<Zone>,
     pub boxes: Vec<Cuboid>,
     pub ramps: Vec<Ramp>,
 }
@@ -21,6 +26,43 @@ pub struct Spawn {
     /// Feet position.
     pub pos: [f32; 3],
     pub yaw_cdeg: i32,
+    /// Whose it is, 0 or 1. See [`crate::spawning`].
+    pub side: Option<u8>,
+}
+
+/// A box that is no obstacle. It stands on the floor at `min.y`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub name: String,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// What something looks like it is made of. Only for hosts to draw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Asphalt,
+    Paving,
+    Grass,
+    /// Floors of a building.
+    Floor,
+    /// The outer walls of a building, with sills and rails.
+    Wall,
+    /// Its inner walls.
+    Partition,
+    /// Around the lot, and other walls outdoors.
+    Fence,
+    Car,
+    Glass,
+    Furniture,
+    /// Hedges and the crowns of trees.
+    Foliage,
+    Metal,
+    Stairs,
+    /// Lines on the ground.
+    Paint,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -28,6 +70,7 @@ pub struct Spawn {
 pub struct Cuboid {
     pub center: [f32; 3],
     pub half: [f32; 3],
+    pub kind: Option<Kind>,
 }
 
 /// A wedge whose top surface climbs from `min.y` to `max.y` towards `rise`.
@@ -37,6 +80,7 @@ pub struct Ramp {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub rise: Rise,
+    pub kind: Option<Kind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -90,14 +134,30 @@ impl Map {
             .ramps
             .iter_mut()
             .flat_map(|ramp| [&mut ramp.min, &mut ramp.max]);
-        for value in spawns.chain(boxes).chain(ramps).flatten() {
+        let zones = self
+            .zones
+            .iter_mut()
+            .flat_map(|zone| [&mut zone.min, &mut zone.max]);
+        for value in spawns.chain(boxes).chain(ramps).chain(zones).flatten() {
             *value *= scale;
         }
     }
 
     fn is_valid(&self) -> bool {
         let finite = |point: &[f32; 3]| point.iter().all(|value| value.is_finite());
+        let has_extent = |min: &[f32; 3], max: &[f32; 3]| {
+            finite(min) && finite(max) && min.iter().zip(max).all(|(min, max)| min < max)
+        };
+        let count = |side: Option<u8>| {
+            self.spawns
+                .iter()
+                .filter(|spawn| spawn.side == side)
+                .count()
+        };
+        let [free, west, east] = [None, Some(0), Some(1)].map(count);
+        let is_sided = west > 0 && east > 0 && west + east == self.spawns.len();
         !self.spawns.is_empty()
+            && (free == self.spawns.len() || is_sided)
             && self
                 .spawns
                 .iter()
@@ -107,11 +167,14 @@ impl Map {
                     && finite(&cuboid.half)
                     && cuboid.half.iter().all(|half| *half > 0.0)
             })
-            && self.ramps.iter().all(|ramp| {
-                finite(&ramp.min)
-                    && finite(&ramp.max)
-                    && ramp.min.iter().zip(&ramp.max).all(|(min, max)| min < max)
-            })
+            && self
+                .ramps
+                .iter()
+                .all(|ramp| has_extent(&ramp.min, &ramp.max))
+            && self
+                .zones
+                .iter()
+                .all(|zone| has_extent(&zone.min, &zone.max))
     }
 }
 
@@ -219,6 +282,56 @@ mod tests {
             ),
             Err(SimError::BadMap)
         );
+    }
+
+    #[test]
+    fn marks_are_optional_and_scaled() {
+        let fixture = Map::parse(MAP, 1.0).unwrap();
+        assert!(fixture.spawns.iter().all(|spawn| spawn.side.is_none()));
+        assert_eq!(fixture.zones, []);
+
+        let zone = |max: Value| {
+            let map = json!({
+                "name": "marks",
+                "spawns": [{"pos": [0, 0, 0], "yaw_cdeg": 0}],
+                "zones": [{"name": "objective", "min": [1, 2, 3], "max": max}],
+                "boxes": [{"center": [0, 0, 0], "half": [1, 1, 1], "kind": "grass"}],
+                "ramps": [],
+            });
+            Map::parse(map.to_string().as_bytes(), 2.0)
+        };
+        let map = zone(json!([4, 5, 6])).unwrap();
+        assert_eq!(map.zones[0].min, [2.0, 4.0, 6.0]);
+        assert_eq!(map.zones[0].max, [8.0, 10.0, 12.0]);
+        assert_eq!(map.boxes[0].kind, Some(Kind::Grass));
+        assert_eq!(zone(json!([4, 2, 6])), Err(SimError::BadMap));
+        assert_eq!(zone(json!([4, 1e39, 6])), Err(SimError::BadMap));
+        assert_eq!(
+            parse_with(
+                "/boxes/0",
+                json!({"center": [0, 0, 0], "half": [1, 1, 1], "kind": "lava"})
+            ),
+            Err(SimError::BadMap)
+        );
+    }
+
+    #[test]
+    fn every_spawn_has_a_side_or_none_has() {
+        let with = |sides: &[Value]| {
+            let spawn = |side| json!({"pos": [0, 0, 0], "yaw_cdeg": 0, "side": side});
+            let spawns: Vec<Value> = sides.iter().map(spawn).collect();
+            parse_with("/spawns", spawns.into()).map(drop)
+        };
+        assert_eq!(with(&[json!(0), json!(1), json!(1)]), Ok(()));
+        assert_eq!(with(&[json!(null), json!(null)]), Ok(()));
+        for bad in [
+            &[json!(0), json!(null)][..],
+            &[json!(0), json!(0)],
+            &[json!(1)],
+            &[json!(0), json!(1), json!(2)],
+        ] {
+            assert_eq!(with(bad), Err(SimError::BadMap), "{bad:?}");
+        }
     }
 
     #[test]

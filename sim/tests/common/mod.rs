@@ -16,7 +16,9 @@ const CONFIG: &[u8] = include_bytes!("../../../server/priv/sim_fixtures/config.j
 pub const ARENA: &str = "arena01";
 pub const OFFICE: &str = "office01";
 pub const CAMPUS: &str = "campus01";
-pub const MAPS: [&str; 3] = [OFFICE, ARENA, CAMPUS];
+/// The office for two sides.
+pub const HEADQUARTERS: &str = "office02";
+pub const MAPS: [&str; 4] = [OFFICE, ARENA, CAMPUS, HEADQUARTERS];
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
@@ -57,6 +59,7 @@ pub fn map(name: &str) -> &'static [u8] {
         ARENA => include_bytes!("../../../server/priv/static/maps/arena01.json"),
         OFFICE => include_bytes!("../../../server/priv/static/maps/office01.json"),
         CAMPUS => include_bytes!("../../../server/priv/static/maps/campus01.json"),
+        HEADQUARTERS => include_bytes!("../../../server/priv/static/maps/office02.json"),
         other => panic!("unknown map {other}"),
     }
 }

@@ -167,7 +167,7 @@ The constants describe the one weapon there is; other weapons would bring their 
 - Free-for-all deathmatch, 2 to 6 players, Quake deathmatch rules.
 - A kill scores one frag for the shooter or thrower. A death by one's own grenade costs one frag.
 - A death by falling out of the level is to cost one frag as well. This is not built yet: nothing checks for a fall, and all levels are walled in.
-- A dead player respawns at the start of the next slice with full health and no banked time, at the spawn point farthest from all living enemies (chosen deterministically).
+- A dead player respawns at the start of the next slice with full health and no banked time, at the spawn point farthest from all living enemies (chosen deterministically). On a level with sides, it is one of its own side that the seed of the match picks (section 7.3).
 - The match lasts `MATCH_SECONDS` (600) of wall-clock time and ends at the first slice boundary after that.
 - Win: the most frags when the match ends. A tie for first is a shared win. Everyone else loses.
 - No anti-turtling rule to start. Whether turtling happens is one of the things the playtest is meant to show.
@@ -175,11 +175,12 @@ The constants describe the one weapon there is; other weapons would bring their 
 
 ## 7. Level
 
-- Three hand-built greybox levels:
+- Four greybox levels:
+  - `office02`: the head office of a tech company, three floors in a landscaped lot of 110 x 60 m, made for two sides that fight over one flag. The first level of a new room. See section 7.3.
   - `office01`: one floor of offices around a hall with cubicles, with doorways, full-height walls, and partitions low enough to throw over.
   - `campus01`: a site of 70 x 60 m with an office building of two floors on it and open ground around. It has room for close, middle, and long range, and for shooting up and down. See section 7.2.
   - `arena01`: two floors, ramps, cover, and jumping. Quake's DM1 is the reference for layout and flow. The sandbox plays here, and so do most golden demos.
-- `office01` and `campus01` are for rooms. On both, no spawn point is in sight of another, and nobody can stand where they see the spawn point that is farthest from them. Otherwise a lone enemy, who always respawns there, could be shot in every slice.
+- `office02`, `office01`, and `campus01` are for rooms. On all of them, no spawn point is in sight of another. On `office01` and `campus01`, nobody can stand where they see the spawn point that is farthest from them. Otherwise a lone enemy, who always respawns there, could be shot in every slice. On `office02`, nobody outside a car park sees a spawn point in it.
 - Each is defined in a data file, with a global `ARENA_SCALE` so the overall size can be tuned without editing the level. The right size is unknown.
 - Players are to use one simple rigged model with idle, run, jump, fire, and death animations, tinted per player. Bare capsules make the action phase too hard to read. The model is not built yet: a player is a tinted capsule with a visor, a name, and a health bar.
 
@@ -215,7 +216,7 @@ With no enemy in sight, a bot does the first of these that applies:
 
 1. If it has just been hurt, or an enemy next to it has just got out of its view, and it neither saw anyone a slice ago nor knows from a trail of somebody who could see it, it looks around. It turns right round, and watches as large a zone there as the time left after the turn allows. If it is hurt again, it looks to one side, and then to the other.
 2. It goes for the enemy whose place it learned last, the nearest of several. It goes to where that one would be after half a slice if it had gone on since on the way that its trail ends, or else to where it was last.
-3. It patrols: it walks to one spawn point after another, in an order that follows from the slice number and its player index, and to all of them before it repeats one. They are on every floor and all over a level.
+3. It patrols: it walks to one spawn point after another, in an order that follows from the slice number and its player index, and to all of them before it repeats one. They are on every floor and all over a level. On a level with marks (section 7.3) it walks between the objective room and the extraction area of its own side instead.
 
 On the way it looks where it walks, and at the end it turns to the farthest place on the rest of the way that it sees from there. The camper only turns, to a new direction every four slices.
 
@@ -254,7 +255,7 @@ A small whim, which follows from the slice number, keeps it from being predictab
 
 The human bot gets to know no more than the others, and adds four things to the adaptive one:
 
-- **Where everyone may be.** For each enemy out of view it keeps a probability for every patch of about 2 x 2 m of the floors. A trail puts all of it where the trail ends. From there, and without a trail from where the bot took the enemy to be, it spreads as far as that one can have got since, at the pace that it usually goes. It is cleared where the bot sees the floor and nobody is there. A bullet in view that nobody whose place it knows can have fired, a grenade just thrown, and being hurt by somebody unseen shift the belief to where that can have come from. An enemy who has died, by its trail or by what everyone has scored, is at the spawn points far from everybody whose place the bot knows. From there it thinks on to the middle of the coming slice: an enemy on the move most likely goes on along the way that its trail ends and along the ways that it often takes, as fast as it usually goes, and one who often stands most likely stays. The bot watches where somebody is likeliest to come into view then, and throws grenades at where somebody very likely still is.
+- **Where everyone may be.** For each enemy out of view it keeps a probability for every patch of about 2 x 2 m of the floors. A trail puts all of it where the trail ends. From there, and without a trail from where the bot took the enemy to be, it spreads as far as that one can have got since, at the pace that it usually goes. It is cleared where the bot sees the floor and nobody is there. A bullet in view that nobody whose place it knows can have fired, a grenade just thrown, and being hurt by somebody unseen shift the belief to where that can have come from. An enemy who has died, by its trail or by what everyone has scored, is at the spawn points far from everybody whose place the bot knows, or on a level with sides at any of its own side. From there it thinks on to the middle of the coming slice: an enemy on the move most likely goes on along the way that its trail ends and along the ways that it often takes, as fast as it usually goes, and one who often stands most likely stays. The bot watches where somebody is likeliest to come into view then, and throws grenades at where somebody very likely still is.
 - **Goals for several slices.** It hunts an enemy where that one most likely is, flanks by a way around, holds a place that overlooks the way the enemy would come, recovers out of sight after it was hurt or killed, or denies a place with a grenade. To pick one, it plays each through for three slices against enemies where they may be. It keeps the goal until it gets there, until that has taken too long, or until it no longer believes that the enemy is there. A hunt follows the trail of its enemy. An enemy in sight comes first. The tactics of the single slice are those of the adaptive bot, and walking on or watching for the goal.
 - **Habits of each enemy.** Beside those that the adaptive bot counts, and like those from trails and from what it sees: the ways it takes, how fast it goes, how long it holds a place, whether it comes back to where it has been, and whether it throws grenades at somebody who stands.
 - **Human limits.** When something new comes into view, it loses a part of the slice. It puts its zone a little off and too large, but knows how far off that usually is, and does not pick one so small that it would miss the enemy, forgets a part of what it believes in every slice, weighs only some of its options, misjudges them a little, and takes more risks after a death. There are three levels of skill, novice, average, and expert. Bots in rooms are average; the others are for `just selfplay`.
@@ -298,6 +299,19 @@ The level is 70 x 60 m, inside a wall of 8 m, and looks the same when it is turn
 - **Outside** there are 18 m of forecourt on the long sides and 15 m on the short ones, with parked cars, planters, low walls, and containers. The low ones, up to 1.4 m, hide a body but not the eyes of who stands behind them. The containers hide everything. The longest free lines are over 50 m.
 - **Between the floors** there are lines from the gallery to the lobby, from the balconies to the forecourt, and from the upper windows to the ground around the building.
 - Four players spawn outside, in walled corners, two in rooms downstairs, and two upstairs.
+
+### 7.3 The headquarters
+
+`office02` is for two teams and one flag that has to be carried back to one's own end of the lot. Neither exists yet: until then it is played as a deathmatch like the others. What is there is the level, spawning by side, and the marks for the rest. The one half is the mirror image of the other. `sim/examples/mapgen/office02.rs` holds the level as code, and `just mapgen` writes the file.
+
+- **The lot** is 110 x 60 m inside a fence of 5 m. At each end is a car park with the four spawn points of a side, each in a bay behind a van, and its extraction area in the middle. Then comes a forecourt with the main entrance of that end. The garden with its hedges, the promenade, and the plaza are in front of the building, a yard with containers and trucks behind it.
+- **The building** is 44 x 28 m, with three floors 4 m apart. Each end has a lobby, small rooms, a server room, and a kitchen downstairs, desks in one open space on the first floor, and offices and a roof terrace on the second. In the middle is an atrium over all floors with galleries around it.
+- **The objective room** is on the second floor, in the middle, with a door to each side and one towards the atrium. From a spawn point it is 86 to 94 m on foot, eight to nine slices at `MOVE_SPEED`.
+- **Five stairs lead up from each floor**: on each side a walled stairwell and open stairs beside the atrium, and one in the middle of the atrium, in full view. Any one flight for each floor is enough to get to the objective room.
+- **Windows are openings.** The sills and parapets of the upper floors are 1.25 m high: a player's head shows over them, and nobody jumps over one from the floor. The rails inside are 1 m high, and one can jump over them into the atrium.
+- **Long lines** run up to 80 m through the lot, along the garden and the yard, and about 43 m through the upper floors from end to end and across the atrium. None goes from one car park to the other. Along each of them is cover, or a way out of the line, at least every 30 m.
+- **Marks.** A level can give each spawn point a side, 0 or 1, and have named zones: here `objective`, `extract_0`, and `extract_1`, after the sides. The client shows the zones. No rule reads them yet.
+- **Spawning by side.** The players are dealt to the sides in turn, by slot: 0 to the west, 1 to the east, 2 to the west, and so on. They begin and respawn on their own side.
 
 ## 8. Tunable constants
 
@@ -349,7 +363,7 @@ The first table is passed into the simulation at match start. The second belongs
 | `PLAYBACK_SPEED` | 0.5 | Speed of action-phase playback |
 | `MIN_PLAYERS`, `MAX_PLAYERS` | 2, 6 | Players that a match needs, and room capacity, bots included |
 | `EMPTY_ROOM_TTL_SECONDS` | 300 | How long a room stays open with no human connected |
-| `MAPS`, `MAP` | `office01` and `campus01`, `office01` | Levels that a room can choose from, and the one that it starts with (section 7) |
+| `MAPS`, `MAP` | `office02`, `office01`, and `campus01`; `office02` | Levels that a room can choose from, and the one that it starts with (section 7) |
 | `MOUSE_SENSITIVITY_CDEG_PER_PX` | 10 | Hundredths of a degree turned per pixel of mouse movement |
 | `ZONE_RESIZE_STEP_M` | 0.5 m | What one step of the mouse wheel adds to the radius of a zone |
 | `AIM_EASE_SECONDS` | 0.12 | Wall-clock time in which the camera turns onto what the player aims at during playback |
@@ -463,11 +477,12 @@ These were not asked in the interview. Each is a starting position and can be ch
 - A Wait key exists, so a player can delay movement inside a slice.
 - Zone radius is paid for by reserving budget, as the concrete form of "sacrifice movement for shooting".
 - The zone expires each slice and can be re-used with one key.
-- There is no hit-or-miss roll. The generator that is seeded per match stays in the state for rules that may need it. No rule draws from it today.
+- There is no hit-or-miss roll. The generator that is seeded per match is in the state. Only spawning on a level with sides draws from it.
 - Pitch and yaw share one turn-rate cap.
 - Every frame of a plan takes a tick, also one that only turns or throws. Nothing is free, so there is no way around the turn rate.
 - In the air without any input, a tick is idle: it is banked, and not a burst frame.
 - Respawn is at the start of the next slice, at the spawn point farthest from enemies.
+- On a level with sides, the slot of a player decides its side: even slots are side 0, odd ones side 1. At the start and at every respawn the generator of the match picks among the spawn points of that side that have no living player within 5 m. If there is none, it is the one farthest from the living. Players are placed in slot order, and each counts for the next.
 - A tie for first place is a shared win.
 - Disconnected players stay in the world standing still; they are not removed.
 - Demos are files on disk and there is no database.

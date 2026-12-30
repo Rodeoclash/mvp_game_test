@@ -23,7 +23,6 @@ import {
   RingGeometry,
   Scene,
   SRGBColorSpace,
-  type Texture,
   Vector3,
   WebGLRenderer,
 } from "three";
@@ -32,7 +31,13 @@ import { BodyModel, type BodyOptions } from "./bodies";
 import { type EffectOptions, Effects } from "./effects";
 import { type GrenadeOptions, Grenades } from "./grenades";
 import { HeldGun } from "./gun";
-import { buildLevel, disposeLevel, type LevelMap } from "./level";
+import {
+  buildLevel,
+  disposeLevel,
+  type LevelMap,
+  type LevelTextures,
+} from "./level";
+import { Marks } from "./marks";
 import { shotAge } from "./playback";
 import type { Session } from "./session";
 import { type TrailOptions, Trails } from "./trails";
@@ -57,6 +62,8 @@ export interface ViewOptions
   /** Horizontal field of view in degrees. */
   fov: number;
   ticksPerSlice: number;
+  /** Whether the places that matter to the sides are marked. */
+  showsMarks: boolean;
   /** The index of the user, who is never seen. */
   player: number;
   /** By player index, for everyone in the match. */
@@ -66,7 +73,7 @@ export interface ViewOptions
 /** Draws the session in first person. */
 export class View {
   readonly #renderer: WebGLRenderer;
-  readonly #grid: Texture;
+  readonly #textures: LevelTextures;
   readonly #scene = new Scene();
   readonly #canvas: HTMLCanvasElement;
   readonly #camera = new PerspectiveCamera(60, 1, 0.05, 1000);
@@ -79,6 +86,7 @@ export class View {
   readonly #zone = new ZoneCone();
   readonly #effects = new Effects();
   readonly #trails = new Trails();
+  readonly #marks = new Marks();
   readonly #grenades = new Grenades((point) => this.#groundBelow(point));
   readonly #down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
   // By player index, without the user.
@@ -92,7 +100,11 @@ export class View {
     this.#canvas = canvas;
     this.#renderer = new WebGLRenderer({ canvas, antialias: true });
     this.#renderer.autoClear = false;
-    this.#grid = gridTexture(this.#renderer.capabilities.getMaxAnisotropy());
+    const anisotropy = this.#renderer.capabilities.getMaxAnisotropy();
+    this.#textures = {
+      grid: metreTexture(anisotropy, paintGrid),
+      grain: metreTexture(anisotropy, paintGrain),
+    };
     this.#camera.rotation.order = "YXZ";
     this.#scene.background = new Color(SKY_COLOR);
     this.#handScene.add(...lights(), this.#gun.group);
@@ -105,6 +117,7 @@ export class View {
       this.#effects.group,
       this.#trails.group,
       this.#grenades.group,
+      this.#marks.group,
     );
     window.addEventListener("resize", () => this.#resize());
   }
@@ -116,8 +129,10 @@ export class View {
       disposeLevel(this.#level);
     }
     this.#options = options;
-    this.#level = buildLevel(map, options.arenaScale, this.#grid);
+    this.#level = buildLevel(map, options.arenaScale, this.#textures);
     this.#scene.add(this.#level);
+    const zones = options.showsMarks ? map.zones : undefined;
+    this.#marks.load(zones ?? [], options.arenaScale);
     this.#solids = this.#level.children.filter((part) => part instanceof Mesh);
     this.#effects.load(options);
     this.#trails.load(options);
@@ -157,6 +172,7 @@ export class View {
     this.#effects.update(this.#camera, user, tracers, events, planning);
     this.#grenades.update(this.#camera, session);
     this.#trails.update(session.trails);
+    this.#marks.update(this.#camera.position);
     this.#gun.group.visible = bodies[user]?.alive ?? false;
     this.#gun.update(planning ? null : shotAge(events, user));
     this.#path.visible = planning;
@@ -199,6 +215,7 @@ export class View {
         .join(", "),
       firing: String(this.#gun.isFlashing),
       aimMeter: this.#zone.meter?.toFixed(3) ?? "",
+      marks: this.#marks.names.join(" "),
     };
     for (const [key, value] of Object.entries(facts)) {
       if (this.#canvas.dataset[key] !== value) {
@@ -311,19 +328,40 @@ function startMarker(): Mesh {
   return marker;
 }
 
-/** One square metre: white, with a darker line along the edges. */
-function gridTexture(anisotropy: number): Texture {
-  const size = 128;
+const TEXTURE_SIZE = 128;
+
+/** A darker line along the edges. */
+function paintGrid(context: CanvasRenderingContext2D): void {
+  context.strokeStyle = "#9a9a9a";
+  context.lineWidth = 6;
+  context.strokeRect(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+}
+
+/** Darker specks. */
+function paintGrain(context: CanvasRenderingContext2D): void {
+  const size = 4;
+  for (let x = 0; x < TEXTURE_SIZE; x += size) {
+    for (let y = 0; y < TEXTURE_SIZE; y += size) {
+      const lightness = 72 + 28 * Math.random();
+      context.fillStyle = `hsl(0 0% ${lightness}%)`;
+      context.fillRect(x, y, size, size);
+    }
+  }
+}
+
+/** One square metre, which is white but for what `paint` adds. */
+function metreTexture(
+  anisotropy: number,
+  paint: (context: CanvasRenderingContext2D) => void,
+): CanvasTexture {
   const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = TEXTURE_SIZE;
+  canvas.height = TEXTURE_SIZE;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("no 2D canvas context");
   context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, size, size);
-  context.strokeStyle = "#9a9a9a";
-  context.lineWidth = 6;
-  context.strokeRect(0, 0, size, size);
+  context.fillRect(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+  paint(context);
 
   const texture = new CanvasTexture(canvas);
   texture.wrapS = RepeatWrapping;

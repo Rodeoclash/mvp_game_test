@@ -1,6 +1,7 @@
 import { byTestId } from "../game/dom";
 import {
   type Constants,
+  MARK_MODES,
   type Presentation,
   TRAIL_MODES,
 } from "../game/settings";
@@ -42,7 +43,7 @@ export class TuningError extends Error {
 
 /** The simulation checks its own constants. Nothing else checks these. */
 export function checkPresentation(presentation: Presentation): void {
-  const { trail_mode, ...numbers } = presentation;
+  const { trail_mode, mark_mode, ...numbers } = presentation;
   for (const [key, value] of Object.entries(numbers)) {
     if (!Number.isFinite(value) || value <= 0) {
       throw new TuningError(`bad_presentation: ${key}`);
@@ -50,6 +51,9 @@ export function checkPresentation(presentation: Presentation): void {
   }
   if (!TRAIL_MODES.includes(trail_mode)) {
     throw new TuningError("bad_presentation: trail_mode");
+  }
+  if (!MARK_MODES.includes(mark_mode)) {
+    throw new TuningError("bad_presentation: mark_mode");
   }
 }
 
