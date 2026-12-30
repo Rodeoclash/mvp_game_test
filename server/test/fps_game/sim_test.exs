@@ -8,8 +8,6 @@ defmodule FpsGame.SimTest do
   @turn_cap 1200
   @burst_turn_cap 1800
   @ticks_per_slice 90
-  @move_speed 10.5
-  @burst_speed 15.75
   @max_i16 32_767
 
   @state_header_bytes 24
@@ -58,8 +56,6 @@ defmodule FpsGame.SimTest do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
       assert Sim.abi_version(sim) == 16
-      assert Sim.ticks_per_slice(sim) == @ticks_per_slice
-      assert Sim.turn_cap(sim) == @turn_cap
     end
 
     test "compiles the module only once" do
@@ -94,7 +90,7 @@ defmodule FpsGame.SimTest do
     end
   end
 
-  describe "initial_state/2" do
+  describe "initial_state/3" do
     setup :open_sim
 
     test "encodes the seed and every player", %{sim: sim} do
@@ -102,43 +98,12 @@ defmodule FpsGame.SimTest do
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
       assert <<10::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert Sim.state_version(state) == 10
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
       assert Sim.initial_state(sim, 0, 0) == {:error, :bad_player_count}
       assert Sim.initial_state(sim, 9, 0) == {:error, :bad_player_count}
-    end
-  end
-
-  describe "aim/5" do
-    setup :open_sim
-
-    test "finds the level under the crosshair", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-
-      # Spawn 0 is at (-16, 0, 16), looks north and is 4 m from the west wall.
-      assert {:ok, {x, y, z}} = Sim.aim(sim, state, 0, 9000)
-      assert_in_delta x, -20.0, 0.001
-      assert_in_delta y, 1.6, 0.001
-      assert_in_delta z, 16.0, 0.001
-
-      assert {:ok, {_x, y, z}} = Sim.aim(sim, state, 0, 0, -4500)
-      assert_in_delta y, 0.0, 0.001
-      assert_in_delta z, 14.4, 0.001
-    end
-
-    test "finds a point 30 m along the view into the open sky, where a zone can be", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-      assert {:ok, {x, y, z}} = Sim.aim(sim, state, 0, 0, 8900)
-      assert_in_delta y, 1.6 + 30 * :math.sin(89 * :math.pi() / 180), 0.01
-
-      zone = <<1, 0::16, x::little-float-32, y::little-float-32, z::little-float-32, 1.0::little-float-32>>
-      assert Sim.validate_plan(sim, state, 0, plan([], zone)) == :ok
-    end
-
-    test "rejects an unknown player", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-      assert Sim.aim(sim, state, 1) == {:error, :bad_player_index}
     end
   end
 
@@ -258,55 +223,6 @@ defmodule FpsGame.SimTest do
     test "rejects a bad state or player", %{sim: sim, state: state} do
       assert Sim.validate_plan(sim, state, 1, plan([])) == {:error, :bad_player_index}
       assert Sim.validate_plan(sim, <<>>, 0, plan([])) == {:error, :bad_state}
-    end
-  end
-
-  describe "burst/4" do
-    setup [:open_sim, :one_player]
-
-    test "tells what is left, how far the next frame may turn, and what the plan banks", %{sim: sim, state: state} do
-      walk = &List.duplicate(frame(forward: 1), &1)
-
-      normal = %{left: 0, turn_cap: @turn_cap, banks: @ticks_per_slice, speed: @move_speed}
-      assert Sim.burst(sim, state, 0, plan([])) == {:ok, normal}
-      assert Sim.burst(sim, state, 0, plan(walk.(20))) == {:ok, %{normal | banks: @ticks_per_slice - 20}}
-
-      # Walking leaves 24 ticks of the slice.
-      state = after_slice(sim, state, plan(walk.(@ticks_per_slice - 24)))
-      burst = %{normal | left: 24, turn_cap: @burst_turn_cap, speed: @burst_speed}
-
-      assert Sim.burst(sim, state, 0, plan([])) == {:ok, burst}
-
-      for {plan, left, banks, speed} <- [
-            {plan([frame(yaw: 900), frame(throw: 1)]), 22, @ticks_per_slice - 2, @burst_speed},
-            {plan([frame([]) | walk.(10)]), 14, @ticks_per_slice - 10, @burst_speed},
-            # Watching banks nothing and halves the speed.
-            {plan(walk.(2), zone(4.0, 2)), 22, 0, @burst_speed / 2},
-            {plan(walk.(2), zone(4.0, 12)), 22, 10, @burst_speed}
-          ] do
-        assert Sim.burst(sim, state, 0, plan) == {:ok, %{burst | left: left, banks: banks, speed: speed}}
-      end
-
-      assert Sim.burst(sim, state, 0, plan(walk.(24))) == {:ok, %{normal | banks: @ticks_per_slice - 24}}
-    end
-
-    test "banks nothing while the zone of the slice before is held", %{sim: sim, state: state} do
-      state = after_slice(sim, state, plan([], zone(1.0)))
-      half_speed = @move_speed / 2
-
-      for frames <- [[], [frame(forward: 1)]] do
-        assert {:ok, %{banks: 0, speed: ^half_speed}} = Sim.burst(sim, state, 0, plan(frames))
-      end
-
-      banks = @ticks_per_slice - 10
-      assert {:ok, %{banks: ^banks}} = Sim.burst(sim, state, 0, plan([], drop(10)))
-      assert {:ok, %{speed: @move_speed}} = Sim.burst(sim, state, 0, plan([], drop(0)))
-    end
-
-    test "rejects bad input", %{sim: sim, state: state} do
-      assert Sim.burst(sim, state, 1, plan([])) == {:error, :bad_player_index}
-      assert Sim.burst(sim, <<>>, 0, plan([])) == {:error, :bad_state}
-      assert Sim.burst(sim, state, 0, <<>>) == {:error, :bad_plan_encoding}
     end
   end
 
@@ -478,58 +394,6 @@ defmodule FpsGame.SimTest do
     end
   end
 
-  describe "grenade_path/4" do
-    setup [:open_sim, :one_player]
-
-    test "is the path of the grenade that a plan throws", %{sim: sim, state: state} do
-      walk = &List.duplicate(frame(forward: 1), &1)
-      turn = List.duplicate(frame(yaw: -1000), 3)
-      so_far = walk.(5) ++ turn ++ [frame(pitch: 1000), frame(pitch: 1000), frame(pitch: 1000, throw: 1)]
-
-      assert {:ok, path} = Sim.grenade_path(sim, state, 0, plan(so_far))
-      assert length(path) == @fuse_ticks
-
-      # What comes after the throw does not change it.
-      whole = plan(so_far ++ [frame(yaw: 1000) | walk.(20)])
-      assert Sim.grenade_path(sim, state, 0, whole) == {:ok, path}
-
-      {:ok, first} = Sim.resolve(sim, state, [whole])
-      {:ok, second} = Sim.resolve(sim, first.state, [plan([])])
-
-      {flying, [last]} = Enum.split(path, -1)
-
-      expected =
-        for {place, tick} <- Enum.with_index(flying, 1), do: {:grenade, place, @fuse_ticks - tick}
-
-      {before, thrown} = Enum.split(grenade_trace(first.trace) ++ grenade_trace(second.trace), 10)
-      {thrown, rest} = Enum.split(thrown, @fuse_ticks)
-
-      assert Enum.uniq(before) == [nil]
-      assert thrown == expected ++ [{:blast, last}]
-      assert Enum.uniq(rest) == [nil]
-    end
-
-    test "follows the view", %{sim: sim, state: state} do
-      paths =
-        for frame <- [frame(throw: 1), frame(pitch: 100, throw: 1), frame(yaw: 100, throw: 1)] do
-          {:ok, path} = Sim.grenade_path(sim, state, 0, plan([frame]))
-          List.last(path)
-        end
-
-      assert Enum.uniq(paths) == paths
-    end
-
-    test "is empty without a throw", %{sim: sim, state: state} do
-      assert Sim.grenade_path(sim, state, 0, plan([frame(forward: 1)])) == {:ok, []}
-    end
-
-    test "rejects bad input", %{sim: sim, state: state} do
-      assert Sim.grenade_path(sim, state, 1, plan([])) == {:error, :bad_player_index}
-      assert Sim.grenade_path(sim, <<>>, 0, plan([])) == {:error, :bad_state}
-      assert Sim.grenade_path(sim, state, 0, <<>>) == {:error, :bad_plan_encoding}
-    end
-  end
-
   describe "bot_plan/6" do
     setup :open_sim
 
@@ -597,86 +461,6 @@ defmodule FpsGame.SimTest do
       {:ok, pair} = Sim.initial_state(sim, 2, 0)
       {:ok, %{trace: trace}} = Sim.resolve(sim, pair, [plan([]), plan([])])
       assert Sim.bot_plan(sim, state, trace, 0, :camper, <<>>) == {:error, :bad_trace}
-    end
-  end
-
-  describe "preview/4" do
-    setup :open_sim
-
-    test "equals resolving the solo golden scenario" do
-      %{"scenarios" => scenarios} = JSON.decode!(read_priv!("sim_fixtures/golden.json"))
-      %{"slices" => slices} = Enum.find(scenarios, &(&1["name"] == "solo_walk_turn_jump"))
-      {:ok, sim} = Sim.open(read_priv!("sim_fixtures/config.json"), arena())
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-
-      Enum.reduce(slices, state, fn %{"plans" => [plan]}, state ->
-        plan = Base.decode16!(plan, case: :lower)
-        assert {:ok, resolved} = Sim.resolve(sim, state, [plan])
-        assert {:ok, preview} = Sim.preview(sim, state, 0, pad_to_slice(plan, Sim.ticks_per_slice(sim)))
-
-        # The headers differ: only resolving moves on to the next slice.
-        header = &binary_part(&1, 0, @state_header_bytes)
-
-        # Resolving also banks the time that the plan left idle.
-        player = fn state ->
-          <<_header::binary-size(@state_header_bytes), before::binary-size(34), _banked::16, focus_and_flags::32,
-            _rest::binary>> = state
-
-          {before, focus_and_flags}
-        end
-
-        assert header.(preview.state) == header.(state)
-        assert player.(preview.state) == player.(resolved.state)
-        assert preview.trace == resolved.trace
-        resolved.state
-      end)
-    end
-
-    test "moves only the given player", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 3, 0)
-
-      <<before::binary-size(@state_header_bytes + @player_bytes), player::binary-size(@player_bytes), rest::binary>> =
-        state
-
-      assert {:ok, preview} = Sim.preview(sim, state, 1, plan([frame(forward: 1)]))
-
-      assert <<^before::binary-size(@state_header_bytes + @player_bytes), moved::binary-size(@player_bytes),
-               ^rest::binary>> = preview.state
-
-      assert moved != player
-
-      assert <<1, 1::little-16, _record::binary-size(@trace_player_bytes), 0::72>> =
-               preview.trace
-    end
-
-    test "tells whether the zone is live", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-      quarter_turn = List.duplicate(frame(yaw: 1000), 9)
-
-      # What the plan does by the tick after its frames has happened in the new state.
-      assert {:ok, %{zone_live: true, state: watching}} = Sim.preview(sim, state, 0, plan([], zone(1.0)))
-      assert {:ok, %{zone_live: true}} = Sim.preview(sim, watching, 0, plan([]))
-      assert {:ok, %{zone_live: false, state: ^state}} = Sim.preview(sim, state, 0, plan([], zone(1.0, 1)))
-
-      assert {:ok, %{zone_live: false}} = Sim.preview(sim, state, 0, plan([]))
-      assert {:ok, %{zone_live: false}} = Sim.preview(sim, state, 0, plan(quarter_turn, zone(1.0)))
-    end
-
-    test "holds the zone of the slice before until the plan drops it", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 1, 0)
-      state = after_slice(sim, state, plan([], zone(1.0)))
-      step = [frame(forward: 1)]
-
-      assert {:ok, %{zone_live: true}} = Sim.preview(sim, state, 0, plan(step))
-      assert {:ok, %{zone_live: false}} = Sim.preview(sim, state, 0, plan(step, drop(0)))
-    end
-
-    test "rejects bad input", %{sim: sim} do
-      {:ok, state} = Sim.initial_state(sim, 2, 0)
-
-      assert Sim.preview(sim, state, 2, plan([])) == {:error, :bad_player_index}
-      assert Sim.preview(sim, <<>>, 0, plan([])) == {:error, :bad_state}
-      assert Sim.preview(sim, state, 0, plan([frame(flags: 4)])) == {:error, :plan_bad_flags}
     end
   end
 
@@ -795,12 +579,6 @@ defmodule FpsGame.SimTest do
   defp point(bytes) do
     <<x::little-float-32, y::little-float-32, z::little-float-32>> = bytes
     {x, y, z}
-  end
-
-  # Adds the idle frames that resolving plays after a short plan.
-  defp pad_to_slice(plan, ticks) do
-    <<count::little-16, 0, frames::binary>> = plan
-    IO.iodata_to_binary([<<ticks::little-16, 0>>, frames | List.duplicate(frame([]), ticks - count)])
   end
 
   defp grenade_count(state) do

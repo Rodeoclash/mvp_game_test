@@ -171,8 +171,8 @@ export function grenadesAt(
 
 /**
  * The same ticks with everyone looking where they aim. A view takes `easeTicks` to
- * turn onto a target or back, which is less than a zone takes to aim. It ends on
- * the planned view, from which the next slice starts.
+ * turn onto a target or back. It ends on the planned view, from which the next slice
+ * starts.
  */
 export function easeAims(ticks: readonly Tick[], easeTicks: number): Tick[] {
   const span = Math.max(1, Math.round(easeTicks));

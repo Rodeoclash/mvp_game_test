@@ -240,7 +240,7 @@ test("a slice has no time to turn further than its ticks allow", () => {
 
 /** Where the armed throw goes off. */
 function armedEnd() {
-  const end = session.armedThrow?.path.at(-1);
+  const end = session.armedThrow?.at(-1);
   if (!end) throw new Error("no throw is armed");
   return end;
 }
@@ -253,7 +253,7 @@ test("an armed throw follows the view, up to a tick ahead", () => {
   // Nothing of it is in the plan yet.
   expect(changes).toBe(before);
   expect(session.slice.grenade).toBeNull();
-  expect(session.armedThrow?.path).toHaveLength(90);
+  expect(session.armedThrow).toHaveLength(90);
 
   const seen = [armedEnd()];
   for (const [yaw, pitch] of [
@@ -270,17 +270,15 @@ test("an armed throw follows the view, up to a tick ahead", () => {
   const up = { ...IDLE_FRAME, pitch: 600 };
   const last = { ...IDLE_FRAME, yaw: 300, pitch: 200, throws: true };
   const throwing = encodePlan([up, up, up, last]);
-  expect(session.armedThrow?.path).toEqual(
-    sim.grenadePath(start, USER, throwing),
-  );
+  expect(session.armedThrow).toEqual(sim.grenadePath(start, USER, throwing));
 });
 
 test("a throw is armed from where the ghost stands", () => {
   session.toggleThrow();
-  const first = session.armedThrow?.path[0];
+  const first = session.armedThrow?.[0];
   plan(20, FORWARD);
   const { z } = session.slice.path[20];
-  const moved = session.armedThrow?.path[0];
+  const moved = session.armedThrow?.[0];
   if (!first || !moved) throw new Error("no throw is armed");
   expect(moved.z - first.z).toBeCloseTo(z - session.slice.path[0].z, 3);
 });
@@ -313,7 +311,7 @@ test("a click makes the throw at this point of the plan", () => {
   const { trace, state } = resolve(start, committed[0]);
   const thrown = decodeTrace(trace).map(({ grenades }) => grenades[0]?.pos);
   expect(thrown.slice(0, 10)).toEqual(Array(10).fill(undefined));
-  expect(thrown.slice(10)).toEqual(armed?.path.slice(0, 50));
+  expect(thrown.slice(10)).toEqual(armed?.slice(0, 50));
   expect(decodeState(state).grenades[0]).toMatchObject({ fuse: 40, wait: 2 });
 });
 
@@ -321,7 +319,7 @@ test("a throw and a zone in one plan, and both taken back", () => {
   session.turn(0, -1000);
   session.toggleThrow();
   const armed = session.armedThrow;
-  expect(armed?.path).toHaveLength(90);
+  expect(armed).toHaveLength(90);
   session.resizeZone(1);
   expect(session.nextZone?.radius).toBe(0.75);
   expect(session.armedThrow).toEqual(armed);
@@ -379,7 +377,7 @@ test("the plan goes on under a zone, at half the speed", () => {
   session.play(trace, state);
   expect(session.slice.path.slice(0, path.length)).toEqual(path);
   const thrown = decodeTrace(trace).find(({ grenades }) => grenades.length > 0);
-  expect(thrown?.grenades[0].pos).toEqual(grenade?.path[0]);
+  expect(thrown?.grenades[0].pos).toEqual(grenade?.[0]);
 });
 
 test("a click later in the plan moves the zone there", () => {
@@ -623,7 +621,7 @@ test("a throw goes where the view was, on the run and in the air", () => {
     const { path } = session.slice;
     const { trace } = resolve(start, session.plan);
     const ticks = decodeTrace(trace);
-    expect(ticks[5].grenades[0].pos).toEqual(grenade?.path[0]);
+    expect(ticks[5].grenades[0].pos).toEqual(grenade?.[0]);
     expect(
       ticks.slice(0, path.length - 1).map(({ players }) => players[USER].pose),
     ).toEqual(path.slice(1));
@@ -654,7 +652,7 @@ test("a throw that is not made is not in the committed plan", () => {
 test("a grenade is back in the third slice after that of the throw", () => {
   expect(session.grenadeWait).toBe(0);
   throwNow();
-  const path = session.slice.grenade?.path ?? [];
+  const path = session.slice.grenade ?? [];
   let state = playOut(start);
   expect(session.grenades).toEqual([
     { owner: USER, pos: path[59], fuse: 30, wait: 2 },
@@ -672,7 +670,7 @@ test("a grenade is back in the third slice after that of the throw", () => {
 
 test("a blast shows up in the playback", () => {
   throwNow();
-  const path = session.slice.grenade?.path ?? [];
+  const path = session.slice.grenade ?? [];
   const state = playOut(start);
   session.commit();
   const next = resolve(state, committed[1]);

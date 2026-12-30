@@ -20,6 +20,17 @@ pub const CAMPUS: &str = "campus01";
 pub const HEADQUARTERS: &str = "office02";
 pub const MAPS: [&str; 4] = [OFFICE, ARENA, CAMPUS, HEADQUARTERS];
 
+/// Constants under which every zone fires as soon as it can, one tick after there is a
+/// target.
+pub const AT_ONCE: [(&str, f64); 6] = [
+    ("aim_base_ticks", 0.0),
+    ("aim_zone_radius_ticks", 0.0),
+    ("aim_off_centre_ticks", 0.0),
+    ("aim_distance_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
+    ("aim_commit_ticks", 0.0),
+];
+
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
 /// Largest view delta of a frame under the fixture config, in centidegrees.

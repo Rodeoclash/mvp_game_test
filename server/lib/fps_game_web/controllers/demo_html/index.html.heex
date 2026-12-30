@@ -1,4 +1,4 @@
-<Layouts.app flash={@flash}>
+<Layouts.app>
   <h1>Demos</h1>
   <p :if={@demos == []} data-testid="demos-none">No match has been recorded yet.</p>
   <table :if={@demos != []} class="demos">
@@ -8,6 +8,7 @@
         <th>Level</th>
         <th>Players and their frags</th>
         <th>Slices</th>
+        <th>Build</th>
         <th></th>
       </tr>
     </thead>
@@ -21,6 +22,10 @@
         <td data-testid="demo-map">{demo.map}</td>
         <td data-testid="demo-players">{Enum.map_join(demo.players, ", ", &player_text/1)}</td>
         <td data-testid="demo-slices">{demo.slice_count}</td>
+        <td>
+          <code title={demo.build} data-testid="demo-build">{build_text(demo.build)}</code>
+          <small :if={note = build_note(demo.build, @build)} data-testid="demo-build-note">{note}</small>
+        </td>
         <td><a href={~p"/demos/#{demo.id}"} data-testid="demo-download">Download</a></td>
       </tr>
     </tbody>

@@ -12,7 +12,8 @@ test("this browser computes the server's hashes", async ({ page, request }) => {
     problems.push(`${failed.url()}: ${failed.failure()?.errorText}`);
   });
   page.on("response", (response) => {
-    if (!response.ok()) problems.push(`${response.url()}: ${response.status()}`);
+    if (!response.ok())
+      problems.push(`${response.url()}: ${response.status()}`);
   });
 
   await page.goto("/selfcheck");

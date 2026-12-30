@@ -16,7 +16,6 @@ defmodule FpsGameWeb.SelfcheckController do
       abi_version: result.abi_version,
       config_b64: Base.encode64(result.config_json),
       wasm_path: ~p"/sim/sim.wasm",
-      map_path: ~p"/maps/arena01.json",
       map_paths: Map.new(result.scenarios, &{&1.map, ~p"/maps/#{&1.map <> ".json"}"}),
       scenarios: Enum.map(result.scenarios, &scenario_json/1)
     })

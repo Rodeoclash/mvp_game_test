@@ -96,7 +96,7 @@ test("G arms again after every way to take a throw back", () => {
     for (const isMade of [false, true]) {
       press("KeyG");
       expect(status()).toBe("armed");
-      expect(session.armedThrow?.path).toHaveLength(90);
+      expect(session.armedThrow).toHaveLength(90);
       if (isMade) {
         send(canvas, "mousedown", { button: LEFT });
         expect(status()).toBe("set");
@@ -171,7 +171,7 @@ test("the wheel sizes the zone, before and after, and never a throw", () => {
   send(document, "mousemove", { movementX: 0, movementY: 50 });
   press("KeyG");
   const armed = session.armedThrow;
-  expect(armed?.path).toHaveLength(90);
+  expect(armed).toHaveLength(90);
   wheel(-100);
   wheel(-100);
   expect(session.nextZone?.radius).toBe(1.5);

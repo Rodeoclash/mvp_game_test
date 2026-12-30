@@ -109,8 +109,6 @@ export interface Player {
   health: number;
   alive: boolean;
   frags: number;
-  /** Ticks until the player can fire again. */
-  cooldown: number;
   /**
    * Ticks left unused in the slice before, to be spent on burst frames. In a
    * previewed state, those that the plan has not spent.
@@ -242,7 +240,7 @@ export function decodeState(state: Uint8Array): State {
         health: view.getUint32(offset + 24, true),
         alive: (flags & ALIVE_FLAG) !== 0,
         frags: view.getInt32(offset + 28, true),
-        cooldown: view.getUint16(offset + 32, true),
+        // How long until the player can fire again sits in between.
         banked: view.getUint16(offset + 34, true),
         zone:
           (flags & ZONE_UP_FLAG) === 0

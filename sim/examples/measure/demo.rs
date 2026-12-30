@@ -5,14 +5,17 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use fps_sim::bot::Style;
-use fps_sim::state::State;
+use fps_sim::state::{self, State};
 use fps_sim::{Sim, abi};
 use serde::{Deserialize, Serialize};
 
 use super::{Constants, Who, name, style_named};
 use crate::common::{self, Plan, Tick};
 
-const VERSION: u32 = 1;
+/// Files of version 1 have no `build` and no `state_version`.
+const VERSION: u32 = 2;
+/// The build of demos that no room has recorded.
+const SELFPLAY: &str = "selfplay";
 /// Somebody who sends this many empty plans in a row has gone, or does not play.
 const AWAY_AFTER: usize = 3;
 
@@ -20,6 +23,11 @@ const AWAY_AFTER: usize = 3;
 pub struct Demo {
     pub version: u32,
     pub abi_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_version: Option<u16>,
+    /// The git commit of the image that recorded it, or a word where there was none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     /// `<room uuid>-<match number>`, and the name of its file.
     pub id: String,
     /// ISO 8601 in UTC.
@@ -127,6 +135,8 @@ impl Demo {
         Demo {
             version: VERSION,
             abi_version: abi::sim_abi_version(),
+            state_version: Some(state::VERSION),
+            build: Some(SELFPLAY.to_owned()),
             id,
             ended_at: now(),
             map: map.to_owned(),
@@ -140,10 +150,41 @@ impl Demo {
     pub fn read(path: &Path) -> Result<Demo, String> {
         let json = fs::read(path).map_err(|error| error.to_string())?;
         let demo: Demo = serde_json::from_slice(&json).map_err(|error| error.to_string())?;
-        if demo.version != VERSION {
-            return Err(format!("version {} instead of {VERSION}", demo.version));
+        if !(1..=VERSION).contains(&demo.version) {
+            let version = demo.version;
+            return Err(format!("version {version} instead of 1 to {VERSION}"));
         }
         Ok(demo)
+    }
+
+    /// The build that recorded it.
+    pub fn build(&self) -> &str {
+        self.build.as_deref().unwrap_or("unknown")
+    }
+
+    /// Why it cannot be played again here, with the versions that have changed since it was
+    /// recorded, and where it can.
+    pub fn left_out(&self, problem: &str) -> String {
+        let mut text = problem.to_owned();
+        let (abi, state) = (abi::sim_abi_version(), state::VERSION);
+        if self.abi_version != abi {
+            text += &format!("; recorded with ABI {}, this is {abi}", self.abi_version);
+        }
+        if let Some(then) = self.state_version.filter(|then| *then != state) {
+            text += &format!("; recorded with state version {then}, this is {state}");
+        }
+        let build = self.build();
+        let is_commit = build.len() == 40 && build.bytes().all(|byte| byte.is_ascii_hexdigit());
+        text + &if is_commit {
+            format!(
+                "; recorded by build {build}: it replays with that commit checked out \
+                 (`git checkout {build}`, then `just demostats ...`)"
+            )
+        } else if self.build.is_some() {
+            format!("; recorded by build {build}, which names no commit to replay it with")
+        } else {
+            "; the build that recorded it is unknown".to_owned()
+        }
     }
 
     /// Writes it to its file in `directory`.
@@ -182,10 +223,7 @@ impl Demo {
         let away = self.away(seats);
         let mut last_trace = Vec::new();
         for (number, slice) in self.slices.iter().enumerate() {
-            let failed = |problem: &str| {
-                let (then, now) = (self.abi_version, abi::sim_abi_version());
-                format!("slice {number}: {problem} (recorded by core {then}, this is {now})")
-            };
+            let failed = |problem: &str| format!("slice {number}: {problem}");
             let encoded: Option<Vec<Vec<u8>>> =
                 slice.plans.iter().map(|plan| from_hex(plan)).collect();
             let encoded = encoded.ok_or_else(|| failed("a plan is not in hex"))?;

@@ -3,6 +3,7 @@ defmodule FpsGame.RoomsTest do
   use ExUnitProperties
 
   import FpsGame.RoomPlayer
+  import FpsGame.TestRooms
 
   alias FpsGame.Demos
   alias FpsGame.Rooms
@@ -47,7 +48,7 @@ defmodule FpsGame.RoomsTest do
 
     test "uses the configuration unless told otherwise" do
       {:ok, room_id} = Rooms.create()
-      close_on_exit(room_id)
+      close_room_on_exit(room_id)
       config = Application.fetch_env!(:fps_game, Rooms)
 
       assert %{snapshot: [{:room, :lobby, lobby}]} = join!(room_id, "Ann")
@@ -447,7 +448,7 @@ defmodule FpsGame.RoomsTest do
           assert status |> Map.keys() |> Enum.sort() == [:connected, :ready]
         end
 
-        close(room_id)
+        close_room(room_id)
       end
     end
   end
@@ -774,7 +775,7 @@ defmodule FpsGame.RoomsTest do
     @describetag :tmp_dir
 
     test "gives its hashes when it is resolved again", %{tmp_dir: dir} do
-      room_id = create(map: "office01", match_seconds: 1, demo_dir: dir)
+      room_id = create(map: "office01", match_seconds: 1, demo_dir: dir, build: "a-commit")
       ann = join!(room_id, "Ann")
       bob = join!(room_id, "Bob")
       :ok = add_bot(ann, "adaptive")
@@ -785,6 +786,7 @@ defmodule FpsGame.RoomsTest do
       # It is there by the time that the players see the result.
       demo = read_demo(dir, room_id, 1)
       assert demo["map"] == "office01"
+      assert {demo["build"], demo["state_version"]} == {"a-commit", 10}
       assert demo["config"] == JSON.decode!(Sim.config_json())
 
       assert demo["players"] == [
@@ -876,23 +878,11 @@ defmodule FpsGame.RoomsTest do
 
   ## Rooms
 
-  defp create(opts \\ []) do
-    {:ok, room_id} = Rooms.create(Keyword.merge(@opts, opts))
-    close_on_exit(room_id)
-    room_id
-  end
-
-  defp close_on_exit(room_id), do: on_exit(fn -> close(room_id) end)
-
-  defp close(room_id) do
-    if pid = Room.whereis(room_id) do
-      DynamicSupervisor.terminate_child(FpsGame.Rooms.DynamicSupervisor, pid)
-    end
-  end
+  defp create(opts \\ []), do: create_room(Keyword.merge(@opts, opts))
 
   defp unknown_id do
     room_id = create()
-    close(room_id)
+    close_room(room_id)
     room_id
   end
 

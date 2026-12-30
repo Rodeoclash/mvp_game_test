@@ -270,12 +270,9 @@ fn a_zone_halves_the_walk_and_nothing_else() {
             3.5,
             3.5,
         ),
-        (0, forward(60).lower(), 7.0, 7.0),
+        // There is none to drop.
+        (0, forward(59).lower().hold(FORWARD, 1), 7.0, 7.0),
     ] {
-        let mut plan = plan;
-        if plan.event.is_some_and(|(tick, _)| tick == 60) {
-            plan.event = Some((59, None));
-        }
         let state = rested(banked);
         let (end, ticks) = play(&sim, &state, std::slice::from_ref(&plan));
         let actual = 16.0 - end.players[0].pos[2];

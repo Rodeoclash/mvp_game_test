@@ -5,9 +5,12 @@ defmodule FpsGame.Demos do
   A demo is the JSON file `<id>.json`. It has all that it takes to resolve the match again: the
   constants, the map, the seed, and the plans of every slice, with the hash of the state after it.
   A small file next to it, `<id>.summary`, is what `list/1` reads. To delete a demo, delete both.
+
+  Only the build that recorded a demo is sure to give its hashes again: the rules, the bots, and the
+  maps change without the versions of the interface or the state. So a demo names its build.
   """
 
-  @version 1
+  @version 2
   @id ~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}-[1-9][0-9]{0,8}\z/
 
   @typedoc "The UUID of the room, a dash, and which of the room's matches it was, from 1."
@@ -16,13 +19,18 @@ defmodule FpsGame.Demos do
   @typedoc "Lowercase hex digits."
   @type hex :: String.t()
 
+  @typedoc "The full git commit that the server was built from, or `dev` if it runs from the sources."
+  @type build :: String.t()
+
   @typedoc """
   A match that has ended. `players` are in the order of their slots, and so are the plans of a slice.
   `style` is `nil` for a human.
   """
   @type recording :: %{
           id: id(),
+          build: build(),
           abi_version: non_neg_integer(),
+          state_version: non_neg_integer(),
           map: String.t(),
           config_json: binary(),
           seed: non_neg_integer(),
@@ -30,8 +38,10 @@ defmodule FpsGame.Demos do
           slices: [%{plans: [hex()], hash: hex()}]
         }
 
+  @typedoc "`build` is `nil` for a demo from before they named it."
   @type summary :: %{
           id: id(),
+          build: build() | nil,
           ended_at: DateTime.t(),
           map: String.t(),
           players: [%{style: String.t() | nil, frags: integer()}],
@@ -45,7 +55,9 @@ defmodule FpsGame.Demos do
 
     demo = %{
       version: @version,
+      build: recording.build,
       abi_version: recording.abi_version,
+      state_version: recording.state_version,
       id: recording.id,
       ended_at: ended_at,
       map: recording.map,
@@ -57,6 +69,7 @@ defmodule FpsGame.Demos do
 
     summary = %{
       id: recording.id,
+      build: recording.build,
       ended_at: ended_at,
       map: recording.map,
       players: recording.players,
@@ -98,6 +111,7 @@ defmodule FpsGame.Demos do
 
     %{
       id: json["id"],
+      build: json["build"],
       ended_at: ended_at,
       map: json["map"],
       players: for(player <- json["players"], do: %{style: player["style"], frags: player["frags"]}),

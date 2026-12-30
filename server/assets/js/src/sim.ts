@@ -22,7 +22,7 @@ const ERROR_NAMES: Record<number, string> = {
   16: "bad_trace",
 };
 
-/** How a bot can play. The simulation knows them by these positions. */
+/** How a bot can play, by the names that the server knows. */
 export const BOT_STYLES = [
   "camper",
   "rusher",
@@ -37,7 +37,6 @@ export type BotStyle = (typeof BOT_STYLES)[number];
 
 const HASH_BYTES = 8;
 const STATE_LEN_BYTES = 4;
-const BOT_PLAN_LEN_BYTES = 4;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
 const TRAIL_COUNT_BYTES = 2;
@@ -85,16 +84,6 @@ interface SimExports {
     pitchDelta: number,
   ): number;
   sim_grenade_path: PlanCall;
-  sim_bot_plan(
-    statePtr: number,
-    stateLen: number,
-    tracePtr: number,
-    traceLen: number,
-    player: number,
-    style: number,
-    memoryPtr: number,
-    memoryLen: number,
-  ): number;
   sim_burst: PlanCall;
   sim_validate_plan: PlanCall;
   sim_resolve(
@@ -144,13 +133,6 @@ export interface Trail {
   died: boolean;
   /** The feet after each tick. */
   path: readonly Vec3[];
-}
-
-/** What a bot does, and what it wants to be told with the next state. */
-export interface BotPlan {
-  plan: Uint8Array;
-  /** Opaque. */
-  memory: Uint8Array;
 }
 
 /** The outcome of a preview. `trace` covers only the previewed player. */
@@ -328,43 +310,6 @@ export class Sim {
     return Array.from({ length: view.getUint32(0, true) }, (_, i) =>
       readVec3(view, PATH_HEADER_BYTES + PATH_POINT_BYTES * i),
     );
-  }
-
-  /**
-   * What a bot does that plays the player at index `player`. `trace` is that of the
-   * slice that ended with `state`, or empty in the first one of a match. `memory` is
-   * what its last answer said, or empty at first.
-   */
-  botPlan(
-    state: Uint8Array,
-    trace: Uint8Array,
-    player: number,
-    style: BotStyle,
-    memory = new Uint8Array(),
-  ): BotPlan {
-    const statePtr = this.#copyIn(state);
-    const tracePtr = this.#copyIn(trace);
-    const memoryPtr = this.#copyIn(memory);
-    const code = this.#exports.sim_bot_plan(
-      statePtr,
-      state.length,
-      tracePtr,
-      trace.length,
-      player,
-      BOT_STYLES.indexOf(style),
-      memoryPtr,
-      memory.length,
-    );
-    this.#exports.sim_free(statePtr, state.length);
-    this.#exports.sim_free(tracePtr, trace.length);
-    this.#exports.sim_free(memoryPtr, memory.length);
-    check(code);
-    const output = this.#outputView();
-    const planEnd = BOT_PLAN_LEN_BYTES + dataView(output).getUint32(0, true);
-    return {
-      plan: output.slice(BOT_PLAN_LEN_BYTES, planEnd),
-      memory: output.slice(planEnd),
-    };
   }
 
   /**

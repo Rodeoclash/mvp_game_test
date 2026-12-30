@@ -36,6 +36,9 @@ test.describe("after a match", () => {
     await expect(row.getByTestId("demo-players")).toHaveText(
       /^Human -?\d+, Bot Human -?\d+$/,
     );
+    // The build is that of docker-compose.e2e.yml, and is the one that runs.
+    await expect(row.getByTestId("demo-build")).toHaveText("e2e0000");
+    await expect(row.getByTestId("demo-build-note")).toHaveCount(0);
     const slices = Number(await row.getByTestId("demo-slices").textContent());
     expect(slices).toBeGreaterThan(0);
 
@@ -45,7 +48,8 @@ test.describe("after a match", () => {
     expect(download.suggestedFilename()).toBe(`${room}-1.json`);
     const demo = JSON.parse(await readFile(await download.path(), "utf8"));
     expect(demo).toMatchObject({
-      version: 1,
+      version: 2,
+      build: "e2e0000000000000000000000000000000000000",
       id: `${room}-1`,
       map: "office01",
       players: [

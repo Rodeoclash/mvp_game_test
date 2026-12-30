@@ -31,6 +31,10 @@ if demo_dir = System.get_env("DEMO_DIR") do
   config :fps_game, FpsGame.Rooms, demo_dir: demo_dir
 end
 
+if build = System.get_env("BUILD_SHA") do
+  config :fps_game, FpsGame.Rooms, build: build
+end
+
 demos_password = System.get_env("DEMOS_PASSWORD", "")
 
 if demos_password != "" do

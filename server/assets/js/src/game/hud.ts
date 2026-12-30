@@ -1,9 +1,15 @@
 import type { AimTicks } from "../sim";
-import type { Vec3, ZoneEvent } from "../wire";
+import type { ZoneEvent } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { NextZone, Refusal, Session, ShownZone } from "./session";
+import type {
+  NextZone,
+  Refusal,
+  Session,
+  ShownZone,
+  ThrowPath,
+} from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
 
@@ -269,7 +275,7 @@ function zoneSize({ radius, aimTicks }: ShownZone | NextZone): string {
   return aimTicks ? `${size}, ${aimTicks.distance.toFixed(0)} m away` : size;
 }
 
-export function zoneStatus(zone: ShownZone | null): string {
+function zoneStatus(zone: ShownZone | null): string {
   if (!zone) return "not placed";
   if (zone.aimed) return zone.aimed < 1 ? "aiming" : "locked";
   if (!zone.live) return "not live";
@@ -297,12 +303,12 @@ export function grenadeStatus({
   "slice" | "phase" | "isArmed" | "armedThrow" | "grenadeWait"
 >): GrenadeStatus {
   if (isArmed) {
-    const distance = distanceText(armedThrow?.path);
+    const distance = distanceText(armedThrow);
     return { state: "armed", text: "armed", distance };
   }
   if (slice.grenade) {
     const text = phase === "planning" ? "set" : "thrown";
-    return { state: "set", text, distance: distanceText(slice.grenade.path) };
+    return { state: "set", text, distance: distanceText(slice.grenade) };
   }
   if (grenadeWait === 0) return { state: "ready", text: "ready", distance: "" };
   const slices = grenadeWait === 1 ? "slice" : "slices";
@@ -311,9 +317,9 @@ export function grenadeStatus({
 }
 
 /** `path` is where the grenade goes, if there still is time to throw it. */
-function distanceText(path: readonly Vec3[] = []): string {
-  const [first] = path;
-  const last = path.at(-1);
+function distanceText(path: ThrowPath | null): string {
+  const first = path?.at(0);
+  const last = path?.at(-1);
   if (!first || !last) return "";
   const metres = Math.hypot(last.x - first.x, last.z - first.z);
   return `${metres.toFixed(1)} m`;

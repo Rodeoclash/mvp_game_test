@@ -88,10 +88,8 @@ export interface SessionListener {
   onCommit(plan: Uint8Array): void;
 }
 
-/** A throw with where it goes: a place for each tick, up to the blast. */
-export interface PlannedThrow {
-  path: readonly Vec3[];
-}
+/** Where a throw goes: a place for each tick, up to the blast. */
+export type ThrowPath = readonly Vec3[];
 
 /** A slice as planned or as played: `path[n]` is the pose at tick `n`. */
 interface Slice {
@@ -106,7 +104,7 @@ interface Slice {
   /** What the plan does about the zone. Without it, one from the slice before stays. */
   event: ZoneEvent | null;
   /** The throw that the plan makes. One that is only armed is not here. */
-  grenade: PlannedThrow | null;
+  grenade: ThrowPath | null;
 }
 
 /**
@@ -183,7 +181,7 @@ export class Session {
   // Whether a throw follows the view, until it is made.
   #isArmed = false;
   // The armed throw, or `undefined` until someone asks again.
-  #armedThrow: PlannedThrow | null | undefined;
+  #armedThrow: ThrowPath | null | undefined;
   // The zone that is up in the plan, or `undefined` until someone asks again.
   #plannedZone: ShownZone | null | undefined;
   // What a click would place, or `undefined` until someone asks again.
@@ -251,7 +249,8 @@ export class Session {
 
   /** The plan so far, encoded, as committing it now would leave it. */
   get plan(): Uint8Array {
-    const frames = [...this.#frames, ...this.#owedFrames];
+    const frames = [...this.#frames];
+    if (this.#owesTurn) frames.push(this.#nextFrame(IDLE)[0]);
     return encodePlan(frames, this.#planned.event);
   }
 
@@ -362,7 +361,7 @@ export class Session {
   }
 
   /** The throw that is armed, as it would go right now. */
-  get armedThrow(): PlannedThrow | null {
+  get armedThrow(): ThrowPath | null {
     if (!this.#isEditable) return null;
     if (this.#armedThrow === undefined) this.#armedThrow = this.#aimedThrow();
     return this.#armedThrow;
@@ -523,8 +522,7 @@ export class Session {
     this.#clock += Math.min(seconds, MAX_CATCH_UP_SECONDS) * tickRate;
     while (this.#clock >= 1) {
       this.#clock -= 1;
-      this.#previousGhost = this.#ghost;
-      this.#previousTurnCap = this.turnCap;
+      this.#keepGhost();
       this.#step(poll());
     }
   }
@@ -543,7 +541,7 @@ export class Session {
   commit(): void {
     if (!this.#isEditable) return;
     // Ends the plan with the view that the player sees.
-    if (this.#owedFrames.length > 0) this.#spendTick(IDLE);
+    if (this.#owesTurn) this.#spendTick(IDLE);
     this.#pendingTurn = { yaw: 0, pitch: 0 };
     this.#isArmed = false;
     this.isLocked = true;
@@ -586,6 +584,11 @@ export class Session {
   #enter(phase: Phase): void {
     this.#phase = phase;
     this.#clock = 0;
+    this.#keepGhost();
+  }
+
+  /** Draws the way of the ghost from where it is now. */
+  #keepGhost(): void {
     this.#previousGhost = this.#ghost;
     this.#previousTurnCap = this.turnCap;
   }
@@ -624,7 +627,7 @@ export class Session {
   }
 
   /** The armed throw, from where the ghost stands and by the view on screen. */
-  #aimedThrow(): PlannedThrow | null {
+  #aimedThrow(): ThrowPath | null {
     // The frame of the throw carries the turn that is on screen.
     if (!this.#isArmed || this.#isFull) return null;
     const frames = [...this.#frames, this.#nextFrame(IDLE, true)[0]];
@@ -632,10 +635,9 @@ export class Session {
   }
 
   /** Where the throw in `frames` goes, which are the plan from its start. */
-  #throwOf(frames: readonly Frame[]): PlannedThrow {
+  #throwOf(frames: readonly Frame[]): ThrowPath {
     const plan = encodePlan(frames, this.#planned.event);
-    const path = this.#sim.grenadePath(this.#start.bytes, this.player, plan);
-    return { path };
+    return this.#sim.grenadePath(this.#start.bytes, this.player, plan);
   }
 
   #makeThrow(): Refusal | null {
@@ -748,11 +750,6 @@ export class Session {
     return Math.hypot(yaw, pitch) >= this.turnCap && this.#owesTurn;
   }
 
-  /** The frame that brings the ghost to the view on screen, if it needs one. */
-  get #owedFrames(): Frame[] {
-    return this.#owesTurn ? [this.#nextFrame(IDLE)[0]] : [];
-  }
-
   /** The next frame, with as much of the pending turn as fits, and the rest. */
   #nextFrame(controls: Controls, throws = false): [Frame, Turn] {
     const { forward, strafe, jump } = controls;
@@ -796,8 +793,7 @@ export class Session {
     this.#planned.bursts = [];
     this.#append(frames);
     if (this.#planned.grenade) this.#planned.grenade = this.#throwOf(frames);
-    this.#previousGhost = this.#ghost;
-    this.#previousTurnCap = this.turnCap;
+    this.#keepGhost();
     this.#changed();
   }
 }

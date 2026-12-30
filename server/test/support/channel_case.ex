@@ -7,7 +7,7 @@ defmodule FpsGameWeb.ChannelCase do
 
   using do
     quote do
-      import FpsGameWeb.TestRooms
+      import FpsGame.TestRooms
       import Phoenix.ChannelTest
 
       @endpoint FpsGameWeb.Endpoint

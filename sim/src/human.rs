@@ -5,14 +5,15 @@
 //!    starts from where that one was in sight last, spreads with the time since, and goes on
 //!    to the middle of the slice. The bot watches where somebody is likely to show
 //!    first, not only whom it sees.
-//! 2. It has a goal for several slices: to hunt, to flank, to hold a place, to recover
-//!    out of sight, or to deny a place with a grenade. It picks one by playing each
-//!    through for a few slices against enemies where they may be, and drops it when it
-//!    is reached, takes too long, or no longer fits what it believes. The tactics of a
-//!    single slice carry it out.
-//! 3. It learns the habits of each enemy, from trails and from what it sees: beside what the
-//!    adaptive bot learns, the ways that they take, how fast they go, how long they hold a place, whether they come back to a corner, and
-//!    whether they throw grenades at somebody who stands.
+//! 2. It has a goal for several slices: to hunt, to flank, to hold a place, to watch a long
+//!    line from afar, to recover out of sight, or to deny a place with a grenade. It picks
+//!    one by playing each through for a few slices against enemies where they may be, and
+//!    drops it when it is reached, takes too long, or no longer fits what it believes. The
+//!    tactics of a single slice carry it out.
+//! 3. It learns the habits of each enemy, from trails and from what it sees: beside what
+//!    the adaptive bot learns, the ways that they take, how fast they go, how long they
+//!    hold a place, whether they come back to a corner, and whether they throw grenades at
+//!    somebody who stands.
 //! 4. It has the limits of a [`Skill`]: it is slow when something new shows up, puts its
 //!    zone a little off, forgets, and weighs only so much.
 //!
@@ -55,12 +56,12 @@ use crate::config::Aiming;
 use crate::grenade::Blast;
 use crate::memory::Memory;
 use crate::nav::Ways;
-use crate::plan::{Frame, Plan, Zone, ZoneEvent};
+use crate::plan::{Frame, Plan, Zone};
 use crate::resolve;
 use crate::rng::Rng;
 use crate::skill::Skill;
 use crate::spawning::spawns_of;
-use crate::state::{Bullet, Player, State, put_vector, state_hash};
+use crate::state::{Bullet, Grenade, Player, State, put_vector, state_hash};
 use crate::trail::Trail;
 use crate::zone::{Cone, eye};
 
@@ -389,73 +390,21 @@ impl Mind {
         if let Some(goal) = &mut self.goal {
             goal.age = goal.age.saturating_add(1);
         }
-        let is_in_view = |index: usize| index != bot.index && seen[index].is_alive();
-        let sees_anyone = (0..seen.len()).any(is_in_view);
-
-        let was_in_view = |index: usize| before.in_view(index).is_some();
+        let sees_anyone = (0..seen.len()).any(|index| bot.has_in_view(index));
         let deaths = self.deaths(bot, before, has_died);
-
-        let eye_height = Vector::Y * config.eye_height;
         let patches = nav.patches();
         let empty: Vec<bool> = patches
             .iter()
             .map(|patch| is_body_in_view(sim, &own, &someone_at(patch.feet, &own)))
             .collect();
         let reborn = [0, 1].map(|player| self.reborn(bot, player));
-        let others = || (0..seen.len()).filter(|index| *index != bot.index);
         // Those of whom neither a trail nor the view tells where they are now.
-        let is_at_large = |index: &usize| !is_in_view(*index) && !bot.is_settled(*index);
-        let at_large = others().filter(is_at_large).count();
-
-        // Who can have hurt it: who sees where it is, or where it was. Most fights are
-        // late in a slice, when somebody has got somewhere.
-        let [middle, end] = self.went;
-        let sees_it = |feet: Vector| {
-            let other = someone_at(feet, &own);
-            let places = [(was.pos, 0.2), (middle, 0.4), (end, 0.4)].into_iter();
-            let seen = places.filter(|(place, _)| bot.is_seen_at((*place).into(), &other));
-            seen.map(|(_, weight)| weight).sum::<f32>()
-        };
-        let hurt_from: Option<Vec<f32>> = (is_hurt && !sees_anyone)
-            .then(|| patches.iter().map(|patch| sees_it(patch.feet)).collect());
-        // Of the others, whoever came by such a place.
-        let places_of = |index: usize| {
-            let trails = bot.trails_of(index);
-            trails.flat_map(|trail| trail.path.iter().step_by(TRAIL_STEP))
-        };
-        let suspects = if hurt_from.is_some() {
-            let came_by = |index: &usize| places_of(*index).any(|feet| sees_it(*feet) > 0.0);
-            let settled = others().filter(|index| bot.is_settled(*index));
-            settled.filter(came_by).count()
-        } else {
-            0
-        };
-
-        // Where each bullet in view can have come from. Nobody can see whose it is, so it
-        // tells nothing if somebody whose place is known can have fired it.
-        let origins = |bullet: &Bullet| {
-            let (pos, back) = (Vector::from(bullet.pos), -Vector::from(bullet.vel));
-            let back = back.normalize_or(Vector::Y);
-            let wall = sim.level.cast_ray(pos, back, FAR * 4.0);
-            let wall = wall.unwrap_or(FAR * 4.0);
-            let is_on_line = |feet: Vector| {
-                let eye = feet + eye_height;
-                let along = (eye - pos).dot(back).clamp(0.0, wall);
-                let aside = pos + back * along - eye;
-                // Not on the other side of a wall beside it.
-                aside.length() < nav.patch_size() && sim.level.cast_ray(eye, aside, 1.0).is_none()
-            };
-            let is_known = others().any(|index| {
-                places_of(index).any(|feet| is_on_line(*feet))
-                    || is_in_view(index) && is_on_line(seen[index].pos.into())
-            });
-            let weigh = |feet: Vector| if is_on_line(feet) { 1.0 } else { 0.0 };
-            (!is_known)
-                .then(|| -> Vec<f32> { patches.iter().map(|patch| weigh(patch.feet)).collect() })
-        };
+        let is_at_large = |index: &usize| !bot.has_in_view(*index) && !bot.is_settled(*index);
+        let at_large = bot.others().filter(is_at_large).count();
+        let hurt = (is_hurt && !sees_anyone).then(|| self.hurt_from(bot, was.pos));
         let bullets = bot.state.bullets.iter();
         let bullets = bullets.filter(|bullet| usize::from(bullet.owner) != bot.index);
-        let bullets: Vec<Vec<f32>> = bullets.filter_map(origins).collect();
+        let bullets: Vec<Vec<f32>> = bullets.filter_map(|bullet| bot.shot_from(bullet)).collect();
 
         let to_own = bot.patches_to_own();
         let elapsed = bot.state.slice_index.wrapping_sub(before.slice_index);
@@ -463,7 +412,7 @@ impl Mind {
         let is_standing = flat(Vector::from(own.pos) - Vector::from(was.pos)).length()
             < config.stride(false) * 10.0;
 
-        let mut has_news = is_hurt && !sees_anyone;
+        let mut has_news = hurt.is_some();
         for (index, opponent) in self.opponents.iter_mut().enumerate() {
             let player = &seen[index];
             opponent.frags = player.frags;
@@ -480,7 +429,8 @@ impl Mind {
                     && grenade.wait == config.grenade_cooldown_slices
             });
             has_news |= thrown.is_some_and(|grenade| grenade.is_live());
-            if is_standing && (thrown.is_some() || is_in_view(index)) {
+            let is_in_view = bot.has_in_view(index);
+            if is_standing && (thrown.is_some() || is_in_view) {
                 tend(&mut opponent.throws, thrown.is_some());
             }
 
@@ -488,8 +438,8 @@ impl Mind {
             if trail.is_some() {
                 opponent.follow(bot, index);
             }
-            if is_in_view(index) {
-                has_news |= !was_in_view(index);
+            if is_in_view {
+                has_news |= before.in_view(index).is_none();
                 if let Some(patch) = nav.patch_at(player.pos.into()) {
                     opponent.belief = Belief::at(patch, patches.len());
                     if trail.is_none() {
@@ -524,24 +474,13 @@ impl Mind {
                 belief.clear(&empty);
             }
             if let Some(grenade) = thrown {
-                let ticks = i32::from(config.grenade_fuse_ticks) - grenade.fuse;
-                let pos = Vector::from(grenade.pos);
-                let flown = config.grenade_speed * config.dt * ticks.max(1) as f32;
-                let weigh = |feet: Vector| {
-                    let eye = feet + eye_height;
-                    let above = pos + eye_height;
-                    let is_near = eye.distance(pos) < flown;
-                    let is_open = || sim.level.cast_ray(eye, above - eye, 1.0).is_none();
-                    if is_near && is_open() { 1.0 } else { 0.0 }
-                };
-                let evidence: Vec<f32> = patches.iter().map(|patch| weigh(patch.feet)).collect();
-                belief.heed(&evidence, TRUST_GRENADE);
+                belief.heed(&bot.thrown_from(&grenade), TRUST_GRENADE);
                 belief.clear(&empty);
             }
-            if let Some(evidence) = &hurt_from {
+            if let Some((evidence, suspects)) = &hurt {
                 // If that is where it thought, the enemy is one who stays.
                 let expected: f32 = belief.weigh(evidence);
-                if at_large == 1 && suspects == 0 {
+                if at_large == 1 && *suspects == 0 {
                     tend(&mut opponent.returns, expected > EXPECTED);
                     for (haunt, weight) in opponent.haunts.iter_mut().zip(evidence) {
                         *haunt = haunt.saturating_add((HURT_HAUNT * weight) as u8);
@@ -555,10 +494,28 @@ impl Mind {
             let anywhere = Belief::over(empty.iter().map(anywhere).collect());
             belief.mix(&anywhere, skill.blur);
         }
-        if hurt_from.is_some() {
+        if hurt.is_some() {
             self.goal = None;
         }
         has_news
+    }
+
+    /// Who can have hurt it since it was at `was`: by patch how much somebody there sees of
+    /// where it is or has been, and how many of those whose place it knows came by such a
+    /// patch. Most fights are late in a slice, when somebody has got somewhere.
+    fn hurt_from(&self, bot: &Bot, was: [f32; 3]) -> (Vec<f32>, usize) {
+        let [middle, end] = self.went;
+        let sees_it = |feet: Vector| {
+            let other = someone_at(feet, &bot.own);
+            let places = [(was, 0.2), (middle, 0.4), (end, 0.4)].into_iter();
+            let seen = places.filter(|(place, _)| bot.is_seen_at((*place).into(), &other));
+            seen.map(|(_, weight)| weight).sum::<f32>()
+        };
+        let patches = bot.sim.nav.patches().iter();
+        let evidence = patches.map(|patch| sees_it(patch.feet)).collect();
+        let came_by = |index: &usize| bot.places_of(*index).any(|feet| sees_it(*feet) > 0.0);
+        let settled = bot.others().filter(|index| bot.is_settled(*index));
+        (evidence, settled.filter(came_by).count())
     }
 
     /// How likely each player is to have died in the slice before, by what it saw of that and
@@ -659,6 +616,67 @@ impl Bot<'_> {
         let nav = &self.sim.nav;
         let own_patch = nav.patch_at(self.own.pos.into());
         nav.patch_distances(own_patch.into_iter(), f32::INFINITY)
+    }
+
+    fn others(&self) -> impl Iterator<Item = usize> {
+        (0..self.state.players.len()).filter(|index| *index != self.index)
+    }
+
+    /// Whether the player at `index` is another one that it sees as the slice begins.
+    fn has_in_view(&self, index: usize) -> bool {
+        index != self.index && self.state.players[index].is_alive()
+    }
+
+    /// Where the player at `index` was in sight in the slice before, every few ticks.
+    fn places_of(&self, index: usize) -> impl Iterator<Item = &Vector> {
+        let trails = self.trails_of(index);
+        trails.flat_map(|trail| trail.path.iter().step_by(TRAIL_STEP))
+    }
+
+    /// The patches that `bullet` can have come from. Nobody can see whose it is, so it
+    /// tells nothing if somebody whose place is known can have fired it.
+    fn shot_from(&self, bullet: &Bullet) -> Option<Vec<f32>> {
+        let Sim {
+            config, level, nav, ..
+        } = self.sim;
+        let (pos, back) = (Vector::from(bullet.pos), -Vector::from(bullet.vel));
+        let back = back.normalize_or(Vector::Y);
+        let wall = level.cast_ray(pos, back, FAR * 4.0);
+        let wall = wall.unwrap_or(FAR * 4.0);
+        let is_on_line = |feet: Vector| {
+            let eye = feet + Vector::Y * config.eye_height;
+            let along = (eye - pos).dot(back).clamp(0.0, wall);
+            let aside = pos + back * along - eye;
+            // Not on the other side of a wall beside it.
+            aside.length() < nav.patch_size() && level.cast_ray(eye, aside, 1.0).is_none()
+        };
+        let is_known = self.others().any(|index| {
+            self.places_of(index).any(|feet| is_on_line(*feet))
+                || self.has_in_view(index) && is_on_line(self.state.players[index].pos.into())
+        });
+        let weigh = |feet: Vector| if is_on_line(feet) { 1.0 } else { 0.0 };
+        let patches = nav.patches().iter();
+        (!is_known).then(|| patches.map(|patch| weigh(patch.feet)).collect())
+    }
+
+    /// The patches that `grenade` can have been thrown from.
+    fn thrown_from(&self, grenade: &Grenade) -> Vec<f32> {
+        let Sim {
+            config, level, nav, ..
+        } = self.sim;
+        let ticks = i32::from(config.grenade_fuse_ticks) - grenade.fuse;
+        let pos = Vector::from(grenade.pos);
+        let flown = config.grenade_speed * config.dt * ticks.max(1) as f32;
+        let eye_height = Vector::Y * config.eye_height;
+        let weigh = |feet: Vector| {
+            let eye = feet + eye_height;
+            let above = pos + eye_height;
+            let is_near = eye.distance(pos) < flown;
+            let is_open = || level.cast_ray(eye, above - eye, 1.0).is_none();
+            if is_near && is_open() { 1.0 } else { 0.0 }
+        };
+        let patches = nav.patches().iter();
+        patches.map(|patch| weigh(patch.feet)).collect()
     }
 
     /// Whether the trail of the player at `index` tells what has become of it: it was in
@@ -1466,10 +1484,7 @@ impl<'a> Thinker<'a> {
     /// The best thing to do with the `rest` of the slice.
     fn choose(&mut self, rest: &Bot, first: &[Frame], target: &Target) -> Plan {
         let goal = self.mind.goal.filter(|_| target.is_hidden);
-        let route = goal.map_or_else(Vec::new, |goal| {
-            let here = Goal { ..goal };
-            self.route_from(rest, &here)
-        });
+        let route = goal.map_or_else(Vec::new, |goal| self.route_from(rest, &goal));
         let mut all = self.options(rest, target, goal.as_ref(), &route);
         let failed = self.lessons.failed(target.index);
         if all.iter().any(|(tactic, _)| Some(*tactic) != failed) {
@@ -1545,6 +1560,7 @@ impl<'a> Thinker<'a> {
         plan
     }
 
+    /// The way to a goal for the `rest` of the slice, which may begin somewhere else.
     fn route_from(&self, rest: &Bot, goal: &Goal) -> Vec<Vector> {
         let is_moved = Vector::from(rest.own.pos).distance(self.bot.own.pos.into()) > 1.0;
         if is_moved {
@@ -1572,14 +1588,19 @@ impl<'a> Thinker<'a> {
             };
             let is_there = Vector::from(rest.own.pos).distance(goal.place.into()) < 1.0;
             if !is_there {
-                if goal.kind != Kind::Recover
-                    && let Some(on) = self.march_on(rest, route)
-                {
+                match self.march_on(rest, route) {
+                    // Twice, like the ways of walking that it stands for: chance picks among
+                    // the options by their number.
+                    Some(on) if goal.kind == Kind::Recover => {
+                        all.extend([(tactic, on.clone()), (tactic, on)]);
+                    }
                     // With nobody to expect there is nothing to stop for.
-                    return vec![(tactic, on)];
+                    Some(on) => return vec![(tactic, on)],
+                    None => {
+                        all.push((tactic, self.march(rest, route, 1.0, false)));
+                        all.push((tactic, self.march(rest, route, 1.0, true)));
+                    }
                 }
-                all.push((tactic, self.march(rest, route, 1.0, false)));
-                all.push((tactic, self.march(rest, route, 1.0, true)));
                 all.push((Tactic::Peek, self.march(rest, route, 0.5, false)));
             }
         }
@@ -1597,8 +1618,7 @@ impl<'a> Thinker<'a> {
 
     /// Follows the `route` for a `part` of the time that it walks at most, and then watches
     /// where somebody would show. With its eyes `fixed` it also looks at where somebody
-    /// would show now while it walks. If it expects nobody on the way, it goes on for the
-    /// whole slice.
+    /// would show now while it walks.
     fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
         let most = (rest.walk_ticks() as f32 * part) as usize;
         let look_at = (fixed && most > 0).then(|| self.aim(rest, &rest.own, route).0);
@@ -1609,11 +1629,7 @@ impl<'a> Thinker<'a> {
                 bot.travel(route, ticks, look_at).0
             }
         };
-        let goes_on = part == 1.0;
-        if goes_on && let Some(plan) = self.march_on(rest, route) {
-            return plan;
-        }
-        rest.walks_then(most, goes_on, walk, |there| {
+        rest.walks_then(most, part == 1.0, walk, |there| {
             let (anchor, radius) = self.aim(rest, &there.own, route);
             there.guard(anchor, radius)
         })
@@ -1630,8 +1646,7 @@ impl<'a> Thinker<'a> {
         if frames.len() < most || self.expects(rest, &end) {
             return None;
         }
-        let event = None;
-        Some(rest.unburdened(Plan { event, frames }))
+        Some(rest.unburdened(Plan::of(frames)))
     }
 
     /// Whether enough of the places where somebody may be are in sight of `viewer`, or on
@@ -1812,23 +1827,19 @@ impl<'a> Thinker<'a> {
     /// The plan with a zone that is no smaller than it is good at placing one. It knows
     /// that much about itself, and somebody beside a small zone is not shot at at all.
     fn within_its_limits(&self, rest: &Bot, plan: Plan) -> Plan {
-        let Some((tick, zone)) = placed(&plan) else {
+        let Some((tick, zone)) = plan.placement() else {
             return plan;
         };
         let there = eye(&rest.at(&plan, tick.into()), &rest.sim.config);
         let distance = there.distance(zone.anchor.into());
         let radius = zone.radius.max(MARGIN * self.skill.aim_error * distance);
         let radius = radius.min(rest.sim.config.zone_max_radius);
-        let zone = Some(Zone { radius, ..zone });
-        Plan {
-            event: Some(ZoneEvent { tick, zone }),
-            ..plan
-        }
+        plan.placing(tick, Zone { radius, ..zone })
     }
 
     /// Puts the zone of a plan a little off, and makes it larger than it should be.
     fn blunder(&self, rest: &Bot, plan: Plan) -> Plan {
-        let Some((tick, zone)) = placed(&plan) else {
+        let Some((tick, zone)) = plan.placement() else {
             return plan;
         };
         let Sim { config, level, .. } = rest.sim;
@@ -1860,25 +1871,16 @@ impl<'a> Thinker<'a> {
             anchor: anchor.into(),
             radius: radius.min(config.zone_max_radius),
         };
-        let zone = Some(zone);
-        Plan {
-            event: Some(ZoneEvent { tick, zone }),
-            ..plan
-        }
+        plan.placing(tick, zone)
     }
-}
-
-/// The zone that a plan places, and when.
-fn placed(plan: &Plan) -> Option<(u16, Zone)> {
-    let event = plan.event?;
-    Some((event.tick, event.zone?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{CAMPUS, CONFIG, OFFICE};
-    use crate::state::{Bullet, Watch};
+    use crate::plan::ZoneEvent;
+    use crate::state::Watch;
 
     const EAST: i32 = 27000;
     const WEST: i32 = 9000;
@@ -2260,8 +2262,8 @@ mod tests {
                 let (memory, mut lessons) = (Memory::new(&state, 0), Lessons::decode(&[], 2));
                 let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &skill);
                 let plan = bot.fight(&bot.target_at(1), Style::Peeker);
-                let meant = plan.zone().unwrap();
-                let zone = thinker.blunder(&bot, plan).zone().unwrap();
+                let (_, meant) = plan.placement().unwrap();
+                let (_, zone) = thinker.blunder(&bot, plan).placement().unwrap();
                 off += Vector::from(zone.anchor).distance(meant.anchor.into()) / 40.0;
                 radius += zone.radius / 40.0;
             }
@@ -2306,34 +2308,31 @@ mod tests {
             let mut state = duel(&sim, WEST, enemy);
             state.players[0].watch = watch;
             thinking(&sim, &state, |thinker, bot| {
-                let route = bot.way_to(IN_THE_EAST);
-                thinker.march(bot, &route, 1.0, false)
+                thinker.march_on(bot, &bot.way_to(IN_THE_EAST))
             })
         };
-        let plan = march(None, far);
+        let plan = march(None, far).unwrap();
         assert_eq!((plan.event, plan.frames.len()), (None, 60));
-        let plan = march(Some(watch), far);
+        let plan = march(Some(watch), far).unwrap();
         let dropped = ZoneEvent {
             tick: 0,
             zone: None,
         };
         assert_eq!((plan.event, plan.frames.len()), (Some(dropped), 60));
         assert!(plan.frames.iter().all(|frame| !frame.is_idle()));
-        // Towards somebody in the corridor it stops for a zone.
-        assert!(march(None, IN_THE_EAST).zone().is_some());
+        // Not towards somebody in the corridor.
+        assert!(march(None, IN_THE_EAST).is_none());
     }
 
     #[test]
     fn it_finds_places_to_watch_from_afar() {
         let sim = Sim::new(CONFIG, crate::fixtures::HEADQUARTERS).unwrap();
         let mut found = 0;
+        let mut state = State::decode(&sim.initial_state(2, 0).unwrap()).unwrap();
+        let enemy = state.players[1].pos;
         // From places all over the map.
         for patch in sim.nav.patches().iter().step_by(40) {
-            let other = &sim.spawns[0];
-            let enemy = Vector::from(other.pos);
-            let mut state = State::decode(&sim.initial_state(2, 0).unwrap()).unwrap();
             state.players[0].pos = patch.feet.into();
-            state.players[1].pos = other.pos;
             found += u32::from(thinking(&sim, &state, |thinker, bot| {
                 let Some((feet, value)) = thinker.lookout(bot) else {
                     return false;
@@ -2341,13 +2340,12 @@ mod tests {
                 assert!(value > 0.0 && value <= 1.0, "{value}");
                 // Something on their way shows there from far away.
                 let viewer = someone_at(feet, &bot.own);
-                let way = bot.way_to(other.pos);
                 let is_far_and_seen = |point: &Vector| {
                     let distance = point.distance(feet);
                     (LINE[0]..=LINE[1]).contains(&distance) && bot.is_seen_at(*point, &viewer)
                 };
-                let reach = thinker.ways.from(enemy).map(|(_, feet)| feet);
-                assert!(reach.chain(way).any(|point| is_far_and_seen(&point)));
+                let mut way = thinker.ways.from(enemy.into()).map(|(_, feet)| feet);
+                assert!(way.any(|point| is_far_and_seen(&point)));
                 true
             }));
         }

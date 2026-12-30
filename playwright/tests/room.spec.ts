@@ -16,6 +16,7 @@ import {
   position,
   SLICE_TICKS,
   seeFrame,
+  shoot,
   tapFor,
   waitForFrames,
 } from "./helpers";
@@ -80,11 +81,7 @@ async function trackHealth(shown: Locator): Promise<() => Promise<number>> {
 
 test("two players meet in the lobby, walk, and agree on the outcome", async ({
   lobbyOf,
-}, testInfo) => {
-  const shoot = (page: Page, name: string) =>
-    page.screenshot({
-      path: `test-results/room-${name}-${testInfo.project.name}.png`,
-    });
+}) => {
   const pages = await lobbyOf("Ann", "Bob");
   const [ann, bob] = pages;
   await ann.getByTestId("lobby-ready").click();
@@ -94,7 +91,7 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
       "true",
     );
   }
-  await shoot(bob, "lobby");
+  await shoot(bob, "room-lobby");
   await bob.getByTestId("lobby-ready").click();
   await expectPlanning(pages, 0);
   await expect(ann.getByTestId("own-name")).toHaveText("Ann");
@@ -106,7 +103,7 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
   await expect(ann.getByTestId("ticks-used")).toHaveText("7");
   const annPlanned = await walk(ann, 30);
   const bobPlanned = await walk(bob, 20);
-  await shoot(ann, "planning");
+  await shoot(ann, "room-planning");
 
   await pressReady(ann);
   await expect(bob.getByTestId("player")).toContainText("ready");
@@ -119,7 +116,7 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
 
   await ann.keyboard.down("Tab");
   await expect(ann.getByTestId("scoreboard-row")).toHaveCount(2);
-  await shoot(ann, "scoreboard");
+  await shoot(ann, "room-scoreboard");
   await ann.keyboard.up("Tab");
   await expect(ann.getByTestId("scoreboard")).toBeHidden();
 });
@@ -178,7 +175,7 @@ test("players who walk into each other stop", async ({ matchOf, request }) => {
   expect(distance).toBeLessThan(width + 0.35);
 });
 
-test("others see who moves in a burst", async ({ matchOf }, testInfo) => {
+test("others see who moves in a burst", async ({ matchOf }) => {
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [, bob, cid] = pages;
   await faceEachOther(bob, cid);
@@ -197,9 +194,7 @@ test("others see who moves in a burst", async ({ matchOf }, testInfo) => {
   const burst = seeFrame(cid, { [bobsRow]: "burst" });
   await cid.keyboard.press("Enter");
   await burst;
-  await cid.screenshot({
-    path: `test-results/room-burst-${testInfo.project.name}.png`,
-  });
+  await shoot(cid, "room-burst");
   await expectPlanning(pages, 3);
   await expect(row).not.toContainText("burst");
   expect(await distanceTo(bob, planned)).toBeLessThan(0.02);
@@ -229,9 +224,7 @@ test("a player in a zone is shot, and both see it", async ({ matchOf }) => {
   await expect(bob.getByTestId("events")).toContainText("Cid hit you");
 });
 
-test("everyone in the lobby can add and remove bots", async ({
-  lobbyOf,
-}, testInfo) => {
+test("everyone in the lobby can add and remove bots", async ({ lobbyOf }) => {
   const pages = await lobbyOf("Ann", "Bob");
   const [ann, bob] = pages;
   await addBot(ann, "rusher");
@@ -249,9 +242,7 @@ test("everyone in the lobby can add and remove bots", async ({
     // Only bots can be removed.
     await expect(page.getByTestId("lobby-remove-bot")).toHaveCount(3);
   }
-  await ann.screenshot({
-    path: `test-results/room-bots-${testInfo.project.name}.png`,
-  });
+  await shoot(ann, "room-bots");
 
   await addBot(ann, "sieger");
   await expect(ann.getByTestId("lobby-player")).toHaveCount(6);
@@ -288,9 +279,7 @@ test.describe("in a new room", () => {
   });
 });
 
-test("a match against an adaptive bot on the campus", async ({
-  lobbyOf,
-}, testInfo) => {
+test("a match against an adaptive bot on the campus", async ({ lobbyOf }) => {
   const pages = await lobbyOf("Ann");
   const [ann] = pages;
   await chooseLevel(ann, "campus01");
@@ -299,9 +288,7 @@ test("a match against an adaptive bot on the campus", async ({
   await expect(ann.getByTestId("player")).toContainText("Bot Adaptive");
   // In a walled corner outside, where no place of the office is.
   expect(await distanceTo(ann, [-31.5, 0, 27.5])).toBeLessThan(0.05);
-  await ann.screenshot({
-    path: `test-results/room-campus-outside-${testInfo.project.name}.png`,
-  });
+  await shoot(ann, "room-campus-outside");
 
   await tapFor(ann, "KeyW", 20);
   await waitForFrames(ann, 5);
@@ -317,7 +304,7 @@ test("a match against an adaptive bot on the campus", async ({
   await playSlice(pages, 2);
 });
 
-test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
+test("the campus from its gallery", async ({ lobbyOf, newPage }) => {
   test.setTimeout(240_000);
   const [ann] = await lobbyOf("Ann");
   await chooseLevel(ann, "campus01");
@@ -349,9 +336,7 @@ test("the campus from its gallery", async ({ lobbyOf, newPage }, testInfo) => {
   // Across the lobby, down to its floor.
   await look(bob, 90, 20);
   await waitForFrames(bob, 5);
-  await bob.screenshot({
-    path: `test-results/room-campus-gallery-${testInfo.project.name}.png`,
-  });
+  await shoot(bob, "room-campus-gallery");
 });
 
 test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
@@ -369,9 +354,7 @@ test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
   await expect(ann.getByTestId("ticks-used")).toHaveText("1");
 });
 
-test("nothing overlaps in the HUD of a full room", async ({
-  lobbyOf,
-}, testInfo) => {
+test("nothing overlaps in the HUD of a full room", async ({ lobbyOf }) => {
   const pages = await lobbyOf("Ann");
   const [ann] = pages;
   for (let bots = 0; bots < 5; bots++) await addBot(ann, "camper");
@@ -389,9 +372,7 @@ test("nothing overlaps in the HUD of a full room", async ({
     await expectNoOverlaps(ann);
     await ann.keyboard.press("h");
     await waitForFrames(ann, 3);
-    await ann.screenshot({
-      path: `test-results/room-hud-${width}-${testInfo.project.name}.png`,
-    });
+    await shoot(ann, `room-hud-${width}`);
   }
 });
 
@@ -410,7 +391,7 @@ test("one player and a bot play a match", async ({ lobbyOf }) => {
 
 test("a trail shows where a player in sight went in the last slice", async ({
   matchOf,
-}, testInfo) => {
+}) => {
   const pages = await matchOf("Ann", "Bob", "Cid");
   const [ann, bob, cid] = pages;
   expect(await drawnTrails(cid)).toEqual([]);
@@ -437,9 +418,7 @@ test("a trail shows where a player in sight went in the last slice", async ({
   // It begins where the first tick led, at most a burst's 0.27 m on.
   expect(between(walk.start, start)).toBeLessThan(0.3);
   expect(between(walk.end, planned)).toBeLessThan(0.05);
-  await cid.screenshot({
-    path: `test-results/room-trail-${testInfo.project.name}.png`,
-  });
+  await shoot(cid, "room-trail");
   // Bob is not told of Cid, who did not move, nor Ann of anybody behind walls.
   expect(await drawnTrails(bob)).toEqual([]);
   expect(await drawnTrails(ann)).toEqual([]);

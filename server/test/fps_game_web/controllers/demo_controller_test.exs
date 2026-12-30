@@ -10,14 +10,17 @@ defmodule FpsGameWeb.DemoControllerTest do
   @moduletag :tmp_dir
 
   @id "00000000-0000-4000-8000-000000000001-2"
+  @build "0123456789abcdef0123456789abcdef01234567"
 
   setup %{tmp_dir: dir} do
-    put_config(Rooms, demo_dir: dir)
+    put_config(Rooms, demo_dir: dir, build: @build)
 
     :ok =
       Demos.record(dir, %{
         id: @id,
+        build: @build,
         abi_version: 16,
+        state_version: 10,
         map: "office01",
         config_json: "{}",
         seed: 7,
@@ -38,6 +41,27 @@ defmodule FpsGameWeb.DemoControllerTest do
 
       assert html |> LazyHTML.query("[data-testid=demo-download]") |> LazyHTML.attribute("href") ==
                [~p"/demos/#{@id}"]
+    end
+
+    test "tells which build recorded a demo, and whether it is another one", %{conn: conn, tmp_dir: dir} do
+      page = fn -> conn |> get(~p"/demos") |> html_response(200) |> LazyHTML.from_document() end
+
+      html = page.()
+      assert text(html, "demo-build") == "0123456"
+      assert text(html, "demo-build-note") == ""
+
+      put_config(Rooms, build: "another")
+      html = page.()
+      assert text(html, "demo-build") == "0123456"
+      assert text(html, "demo-build-note") == "older build, replay with that commit"
+
+      # As recorded before demos named their build.
+      path = Path.join(dir, @id <> ".summary")
+      old = path |> File.read!() |> JSON.decode!() |> Map.delete("build")
+      File.write!(path, JSON.encode!(old))
+      html = page.()
+      assert text(html, "demo-build") == "unknown"
+      assert text(html, "demo-build-note") == "older build, which it does not name"
     end
 
     test "says so when there are none", %{conn: conn, tmp_dir: dir} do

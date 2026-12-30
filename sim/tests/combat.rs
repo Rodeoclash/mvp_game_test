@@ -6,24 +6,14 @@
 mod common;
 
 use common::{
-    EAST, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet, forward, idle,
-    length, match_of, play, player, scenarios, sim, sim_with,
+    AT_ONCE, EAST, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet,
+    forward, idle, length, match_of, play, player, scenarios, sim, sim_with,
 };
 use fps_sim::plan::{Frame, Zone};
 use fps_sim::state::{Bullet, Focus, Player, State, Watch};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
 
-/// Constants under which every zone fires as soon as it can, one tick after there is a
-/// target.
-const AT_ONCE: [(&str, f64); 6] = [
-    ("aim_base_ticks", 0.0),
-    ("aim_zone_radius_ticks", 0.0),
-    ("aim_off_centre_ticks", 0.0),
-    ("aim_distance_ticks", 0.0),
-    ("aim_self_speed_ticks", 0.0),
-    ("aim_commit_ticks", 0.0),
-];
 /// Ticks that every zone of [`slow_sim`] takes to aim.
 const AIMING: usize = 15;
 
@@ -403,6 +393,7 @@ fn no_shot_misses_a_target_that_stands_in_the_open() {
                 let plans = [plan.clone().watch([x, y + 0.9, z], radius), idle()];
                 let (end, ticks) = play(&sim, &state, &plans);
                 let (shots, hits) = (shots(&ticks).len(), hits(&ticks).len());
+                // The largest zone far away leaves the least time to shoot.
                 assert!(shots > 3, "{radius} {target:?} {yaw}");
                 assert_eq!(hits + end.bullets.len(), shots, "{radius} {target:?} {yaw}");
                 assert_eq!(impacts(&ticks), []);
@@ -987,20 +978,14 @@ fn the_aim_leads_a_target_that_moves_and_shots_go_there() {
     assert_eq!(shots, 3);
 }
 
-/// Constants under which all zones take the same time to aim, at players who survive the
-/// shots.
-const SLOW: [(&str, f64); 7] = [
-    ("aim_base_ticks", AIMING as f64),
-    ("aim_zone_radius_ticks", 0.0),
-    ("aim_off_centre_ticks", 0.0),
-    ("aim_distance_ticks", 0.0),
-    ("aim_self_speed_ticks", 0.0),
-    ("aim_commit_ticks", 0.0),
-    ("player_health", 1000.0),
-];
-
+/// Zones that all take [`AIMING`] ticks to aim, at players who survive the shots.
 fn slow_sim() -> Sim {
-    sim_with(&SLOW)
+    slow_sim_with(&[])
+}
+
+fn slow_sim_with(constants: &[(&str, f64)]) -> Sim {
+    let slow = [("aim_base_ticks", AIMING as f64), ("player_health", 1000.0)];
+    sim_with(&[&AT_ONCE[..], &slow, constants].concat())
 }
 
 /// A [`duel`] whose target survives everything.
@@ -1029,8 +1014,8 @@ fn a_zone_waits_before_it_fires_but_aims_at_once() {
         [end.players[0].focus, end.players[1].focus],
         [Some(focus), None]
     );
-    for (reaction, first) in [(0, 1), (1, 1), (40, 40)] {
-        let sim = sim_with(&[&SLOW[1..], &[("aim_base_ticks", f64::from(reaction))]].concat());
+    for (aiming, first) in [(0, 1), (1, 1), (40, 40)] {
+        let sim = slow_sim_with(&[("aim_base_ticks", f64::from(aiming))]);
         let (_, ticks) = play(&sim, &tough_duel(), &plans);
         assert_eq!(shot_ticks(&ticks)[0], first);
     }
@@ -1076,7 +1061,7 @@ fn the_wait_goes_on_over_a_slice_boundary() {
     let sim = slow_sim();
     let watching = [idle().watch(AT_TARGET, 1.0), idle()];
     let (_, expected) = play(&sim, &tough_duel(), &watching);
-    let one_tick = sim_with(&[&SLOW[..], &[("action_seconds", 1.0 / 60.0)]].concat());
+    let one_tick = slow_sim_with(&[("action_seconds", 1.0 / 60.0)]);
     let mut state = tough_duel();
     for (tick, expected) in expected.iter().enumerate() {
         // It is held after the first.

@@ -380,7 +380,9 @@ defmodule FpsGame.Rooms.Room do
 
     recording = %{
       id: "#{room.id}-#{room.match_count}",
+      build: room.config.build,
       abi_version: Sim.abi_version(match.sim),
+      state_version: Sim.state_version(match.resolved.state),
       map: room.map,
       config_json: room.config_json,
       seed: match.seed,

@@ -62,7 +62,18 @@ The server records every match when it ends, and lists the recordings under `/de
 
 With `just start` the files are in the directory `demos/`, and the list is open. On the live server it asks for a password, see "Deploy".
 
-To see how people play and which bots come close to that, put recordings into `demos/` and run `just demostats demos`. For each level it prints how far the people and each style of bot walk, how they place zones, how long their fights last, and more, and the distance between people and each style, from 0 for the same to 1. `just demostats demos predict=all` also has every style plan the slices of the people, and scores how alike the plans are. To try it before anybody has played, `just selfplay matches=2 demos=demos/try` writes recordings of bots, and `just demostats demos/try people=human` takes one style for the people. A recording from before a change to the rules or to a level cannot be played again, and is left out.
+To see how people play and which bots come close to that, put recordings into `demos/` and run `just demostats demos`. For each level it prints how far the people and each style of bot walk, how they place zones, how long their fights last, and more, and the distance between people and each style, from 0 for the same to 1. `just demostats demos predict=all` also has every style plan the slices of the people, and scores how alike the plans are. To try it before anybody has played, `just selfplay matches=2 demos=demos/try` writes recordings of bots, and `just demostats demos/try people=human` takes one style for the people. A recording from before a change to the rules or to a level cannot be played again on the newer code, and is left out.
+
+A recording names the build that made it: the git commit of the server, as `build` in the file. The list shows it in short, and marks the recordings of other builds than the running one. To play an old one again, put it into `demos/`, check out its commit, and rebuild:
+
+```sh
+git checkout <build>
+just build
+just demostats demos/<file>.json
+git checkout main
+```
+
+Recordings of `just start` have `dev` as their build, so note the commit yourself if you want to keep one. Recordings from before builds were noted do not say theirs; the commit that was live at the time in `ended_at` is the one to try.
 
 ### On the local network
 

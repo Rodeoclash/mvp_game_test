@@ -273,6 +273,61 @@ fn a_demo_of_selfplay_replays_to_its_hashes() {
 }
 
 #[test]
+fn demos_of_both_versions_are_read() {
+    let demo = demo_of(&[vec![idle(), idle()]]);
+    let directory = Directory::new("versions");
+    let read = |json: &serde_json::Value| {
+        let path = directory.0.join("demo.json");
+        fs::write(&path, json.to_string()).unwrap();
+        Demo::read(&path)
+    };
+    let mut json = serde_json::to_value(&demo).unwrap();
+    assert_eq!(
+        (&json["version"], &json["build"]),
+        (&2.into(), &"selfplay".into())
+    );
+    assert_eq!(read(&json).unwrap(), demo);
+    // As rooms wrote them at first.
+    json["version"] = 1.into();
+    for key in ["build", "state_version"] {
+        json.as_object_mut().unwrap().remove(key).unwrap();
+    }
+    let first = read(&json).unwrap();
+    assert_eq!((first.build(), first.state_version), ("unknown", None));
+    assert_eq!(first.slices, demo.slices);
+    json["version"] = 3.into();
+    assert!(read(&json).is_err());
+}
+
+#[test]
+fn a_demo_that_is_left_out_names_the_build_that_replays_it() {
+    let mut demo = demo_of(&[vec![idle(), idle()]]);
+    let text = demo.left_out("slice 3: another hash than recorded");
+    assert!(text.starts_with("slice 3: another hash than recorded;"));
+    assert!(
+        text.contains("selfplay") && !text.contains("checkout"),
+        "{text}"
+    );
+    // The versions are only worth a word if they have changed.
+    assert!(!text.contains("ABI") && !text.contains("state version"));
+
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    demo.build = Some(commit.to_owned());
+    demo.abi_version = 15;
+    demo.state_version = Some(9);
+    let text = demo.left_out("BadConfig");
+    for part in [
+        "ABI 15",
+        "state version 9",
+        &format!("git checkout {commit}"),
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    demo.build = None;
+    assert!(demo.left_out("BadConfig").contains("unknown"));
+}
+
+#[test]
 fn a_demo_that_goes_differently_is_refused() {
     let demo = demo_of(&vec![vec![forward(60), idle()]; 3]);
     let replay = |demo: &Demo| {

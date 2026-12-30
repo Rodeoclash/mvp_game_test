@@ -84,7 +84,7 @@ Architectural rules that must hold:
 - **One wire contract.** The ABI, with the layout of every output, lives in `sim/src/abi.rs`, and the binary formats in `sim/src/plan.rs`, `sim/src/state.rs`, and `sim/src/trace.rs`; error codes are in `sim/src/error.rs`. Change them together with `server/lib/fps_game/sim.ex`, `server/assets/js/src/sim.ts`, and `server/assets/js/src/wire.ts`. "Changing the wire contract" below lists every place, and the version numbers.
 - **One channel protocol.** The events of a room are documented in `server/lib/fps_game_web/channels/room_channel.ex` and `room_json.ex`, and their payloads in the types of `server/lib/fps_game/rooms.ex`. Change them together with `server/assets/js/src/room/channel.ts`.
 - **The server's clock counts.** A room's phases end on its own timers. The client follows them by the durations in each `slice` message, and keeps doing so without animation frames, as in a hidden tab. A player who does not press Ready delays the others until the planning timer fires, never longer.
-- **No database.** Rooms live in memory. Demos are files on disk, written and read by `FpsGame.Demos` only. Their format is that of `recording` and `record/2` there, and `just demostats` reads it too, so change them together.
+- **No database.** Rooms live in memory. Demos are files on disk, written and read by `FpsGame.Demos` only. Their format is that of `recording` and `record/2` there, and `just demostats` reads it too, so change them together, and raise `@version` there when you do. The `build` in a demo is the git commit of the image, which `cd.yml` passes to the `Dockerfile` as `BUILD_SHA`.
 
 ## Key Directories
 
@@ -95,7 +95,7 @@ sim/                    Rust crate: the simulation core (builds to wasm32-unknow
   examples/             selfplay.rs, which plays bots against each other, demostats.rs, which reads demos, measure/, what both measure, and mapgen/, which writes office02.json
   tests/                Movement, burst, blocking, combat, trail, grenade, bot, preview, property, golden demo, and WASM import tests; helpers in common/
 server/                 Mix project (Phoenix)
-  lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, selfcheck
+  lib/fps_game/         Domain contexts: sim (Wasmex wrapper), rooms, demos, selfcheck
   lib/fps_game_web/     Endpoint, router, controllers, channels, components
   assets/js/            TypeScript client, npm project: src/ and test/
     src/game/           What every mode shares: session, planning, playback, input, view, HUD
@@ -159,8 +159,6 @@ npm run check           # biome check, tsc --noEmit
 
 It does not cover `playwright/`. Those files are type-checked by `npx tsc` at the start of `just e2e`, and nothing lints or formats them: keep to the style of `server/assets/js/biome.json` by hand.
 
-`mix setup` and `mix precommit` in `server/mix.exs` come from the Phoenix generator. Do not use them; the gates are `just check` and `just test-all`.
-
 Both the server and the client read the built WASM file. `just start` and the test suites rebuild it first; `just test` does not, so run `just sim-build` before it after a change under `sim/`. The server compiles the file once, when it starts: restart a running one after `just sim-build`.
 
 Image builds that fail with `UnknownIssuer` or another certificate error mean TLS inspection (Cloudflare Gateway/WARP) is active: OrbStack does not pass its CA into builds. Turn the inspection off for the build; do not disable certificate checks in a Dockerfile.
@@ -222,7 +220,7 @@ The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/e
 - Players block each other in `sim/src/blocking.rs`. Other players are obstacles of the full configured size, like the level.
 - `sim/src/resolve.rs` fixes the order of steps within a tick. A rule must not depend on the player index where `SPEC.md` calls things simultaneous; where an index has to break a tie, say so in the code and in `SPEC.md` section 13.
 - Every random draw of a rule goes through `sim/src/rng.rs`, whose state is part of the world state. Only spawning on a map with sides draws (`sim/src/spawning.rs`): shooting has no luck in it, on purpose. Bots draw from generators of their own.
-- A change that alters the results of the golden scenarios requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos: resolved again, they give other hashes. They name the `ABI_VERSION` they were recorded with, but nothing that changes with the rules alone.
+- A change that alters the results of the golden scenarios requires `just sim-bless`; call it out in the commit. It also invalidates recorded demos: resolved again, they give other hashes. That is why each names the git commit of its build. `README.md` tells how to play an old one again.
 
 ### Rust: physically simulated things
 
@@ -257,14 +255,14 @@ The layouts are repeated in these places:
 | Place | What it repeats |
 | --- | --- |
 | `sim/src/plan.rs`, `state.rs`, `trace.rs`, `abi.rs`, `error.rs` | The originals |
-| `sim/tests/common/mod.rs` | A second plan encoder and a trace decoder |
-| `server/lib/fps_game/sim.ex` | Outputs of the ABI, the empty plan, error codes |
-| `server/assets/js/src/sim.ts` | Exported functions, their outputs, error codes |
+| `sim/tests/common/mod.rs` | A second encoder and decoder of plans, and a trace decoder |
+| `server/lib/fps_game/sim.ex` | Outputs of the functions that the server calls, the empty plan, error codes |
+| `server/assets/js/src/sim.ts` | Outputs of the functions that the client calls, error codes |
 | `server/assets/js/src/wire.ts` | Plan, state, and trace |
 | `server/test/fps_game/sim_test.exs` | Exported functions, sizes, plans, traces |
 | `server/test/fps_game/rooms_test.exs`, `server/test/fps_game_web/channels/room_channel_test.exs` | Small plans, and the seed in the state |
 
-The numbers of the bot styles are in `sim/src/bot.rs` (`Style` and `Style::ALL`), the comment on `sim_bot_plan` in `sim/src/abi.rs`, `server/lib/fps_game/sim.ex` (`@bot_styles` and the type), and `server/assets/js/src/sim.ts` (`BOT_STYLES`). `sim.ex` and `sim.ts` go by position in the list. The names are also in `room_channel.ex`, `rooms_test.exs`, `SPEC.md` section 7.1, and `README.md`.
+The numbers of the bot styles are in `sim/src/bot.rs` (`Style` and `Style::ALL`), the comment on `sim_bot_plan` in `sim/src/abi.rs`, and `server/lib/fps_game/sim.ex` (`@bot_styles` and the type), which goes by position in the list. The names are also in `server/assets/js/src/sim.ts` (`BOT_STYLES`, in the order of the lobby), `room_channel.ex`, `rooms_test.exs`, `SPEC.md` section 7.1, and `README.md`.
 
 ### Checklists
 
@@ -326,7 +324,7 @@ just demostats demos/try people=human      # takes the bots of a style for peopl
 
 - **Distance.** For each habit the largest gap between the two cumulative distributions (Kolmogorov-Smirnov): 0 for the same, 1 for nothing in common, and for a share of yes and no the difference of the shares. For places it is the largest of the three axes. The overall number is the plain mean of the measures for which every style shown has 20 samples. The column "among people" compares one half of the people with the other. A bot that is no farther from people than that cannot be told apart by these numbers.
 - **Prediction.** With `predict=`, a bot of the style plans every slice of every person from what the person saw, with a memory of its own that is carried along. The score is the mean of up to four parts, from 0 to 1: where the plan ends (0 at a slice's walk apart), whether it stands or walks, the direction of the zone's anchor (0 at 45 degrees apart), and the throw, which counts only if one of the two plans has one. `(empty plan)` is what doing nothing scores.
-- **Left out.** Slices of a person in a run of three or more empty plans, as rooms play those for somebody who has gone. Demos that do not give their hashes any more: a change of the rules or of a map outdates them, so compare before such a change, or check out the commit they were recorded with.
+- **Left out.** Slices of a person in a run of three or more empty plans, as rooms play those for somebody who has gone. Demos that do not give their hashes any more: a change of the rules or of a map outdates them, so compare before such a change, or check out the commit they were recorded with. `demostats` names it, from the `build` of the demo. Demos of version 1 do not say it.
 
 Demos do not record the skill of a bot. With `demos=`, matches begin like those of rooms, with player `i` at spawn `i`, because a demo cannot say otherwise, so the numbers differ from those without it. Both tools measure through `sim/examples/measure/`, and `sim/tests/measure.rs` tests it. A new habit goes into `Habit` in `habits.rs` there.
 
@@ -357,9 +355,9 @@ Demos do not record the skill of a bot. With `demos=`, matches begin like those 
 | `scripts/deploy.sh` | Makes Coolify run the image of one commit and waits until it is live |
 | `README.md` | Quick start, how to play, deploy setup, server upkeep, and rollback |
 | `server/config/config.exs` | Defaults for all config keys, including the game constants |
-| `server/config/runtime.exs` | Environment-derived values (port, host, secret key base, room timers) |
+| `server/config/runtime.exs` | Environment-derived values (port, host, secret key base, room timers, demo directory and password, build) |
 | `server/lib/fps_game/application.ex` | Supervision tree |
-| `server/lib/fps_game/sim.ex` | Elixir wrapper around the WASM module |
+| `server/lib/fps_game/sim.ex` | Elixir wrapper around the WASM module, with what the server needs of it |
 | `server/lib/fps_game/rooms.ex` | API of the rooms, and the types of their messages |
 | `server/lib/fps_game/rooms/room.ex` | The process of one room: phases, timers, resolve |
 | `server/lib/fps_game/demos.ex` | Recordings of matches: their format, and writing, listing, and finding them |

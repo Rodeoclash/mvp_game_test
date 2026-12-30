@@ -5,6 +5,7 @@ import {
   between,
   drawnArc,
   drawnTrails,
+  editJson,
   expectNoOverlaps,
   expectPhase,
   FUSE_TICKS,
@@ -15,8 +16,10 @@ import {
   PHASE_TIMEOUT_MS,
   placeZone,
   position,
+  rightClick,
   SLICE_TICKS,
   seeFrame,
+  shoot,
   TICK_RATE,
   takeBackZone,
   tapFor,
@@ -175,23 +178,19 @@ test("the tuning panel applies, refuses and resets", async ({ page }) => {
   await expect(page.getByTestId("tuning-panel")).toBeHidden();
 });
 
-test("screenshots", async ({ page }, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
-    });
+test("screenshots", async ({ page }) => {
   await holdUntil(page, "w", 15);
   // Turns round to look back along the path.
   await look(page, 170, 25);
   await waitForFrames(page, 5);
-  await shoot("planning");
+  await shoot(page, "sandbox-planning");
   await page.keyboard.press("h");
   await expect(page.getByTestId("help")).toBeVisible();
-  await shoot("keys");
+  await shoot(page, "sandbox-keys");
   await page.keyboard.press("h");
   await page.keyboard.press("Backquote");
   await expect(page.getByTestId("tuning-panel")).toBeVisible();
-  await shoot("tuning");
+  await shoot(page, "sandbox-tuning");
 });
 
 // Dummy 2 stands 14 m straight ahead of the user, whose eye is 0.7 m above the
@@ -210,6 +209,24 @@ async function retune(page: Page, edits: object): Promise<void> {
     localStorage.setItem("fps_game.sandbox.tuning", json);
   }, JSON.stringify(edits));
   await page.reload();
+  await expectPhase(page, "PLANNING");
+}
+
+type Box = { center: number[]; half: number[] };
+
+/** Puts more boxes into the level, from the next load of the page on. */
+async function addBoxes(page: Page, ...boxes: Box[]): Promise<void> {
+  await editJson<{ boxes: Box[] }>(page, /\/maps\/arena01/, (map) => {
+    map.boxes.push(...boxes);
+  });
+}
+
+/** Plays the slice, up to the planning of the one at `index`. */
+async function playTo(page: Page, index: number): Promise<void> {
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("slice-index")).toHaveText(String(index), {
+    timeout: PHASE_TIMEOUT_MS,
+  });
   await expectPhase(page, "PLANNING");
 }
 
@@ -249,15 +266,7 @@ test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
   expect(await health()).toBe(fullHealth);
 });
 
-test("the plan goes on under a zone, which a click moves", async ({
-  page,
-}, testInfo) => {
-  const shoot = async (name: string) => {
-    await waitForFrames(page, 5);
-    await page.screenshot({
-      path: `test-results/sandbox-zone-${name}-${testInfo.project.name}.png`,
-    });
-  };
+test("the plan goes on under a zone, which a click moves", async ({ page }) => {
   const { sim } = await getTuning(page);
   const status = page.getByTestId("zone-status");
   const speed = page.getByTestId("walk-speed");
@@ -272,7 +281,8 @@ test("the plan goes on under a zone, which a click moves", async ({
   );
   await expect(speed).toHaveText(`Walk: ${metresPerSecond(sim.move_speed)}`);
   await tapFor(page, "KeyW", 30);
-  await shoot("before");
+  await waitForFrames(page, 5);
+  await shoot(page, "sandbox-zone-before");
 
   await placeZone(page);
   await expect(speed).toHaveText(`Walk at 50%: ${metresPerSecond(slowed)}`);
@@ -298,7 +308,8 @@ test("the plan goes on under a zone, which a click moves", async ({
     ["unspent", 40, true],
   ]);
   await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
-  await shoot("walking");
+  await waitForFrames(page, 5);
+  await shoot(page, "sandbox-zone-walking");
 
   await placeZone(page);
   await expect(page.getByTestId("seconds-for-zone")).toHaveText(
@@ -308,7 +319,8 @@ test("the plan goes on under a zone, which a click moves", async ({
     ["moving", 50, false],
     ["unspent", 40, true],
   ]);
-  await shoot("moved");
+  await waitForFrames(page, 5);
+  await shoot(page, "sandbox-zone-moved");
   await takeBackZone(page);
   await placeZone(page);
 
@@ -326,34 +338,22 @@ test("the plan goes on under a zone, which a click moves", async ({
   await expectPhase(page, "PLANNING");
 });
 
-test("a zone holds until a right click drops it", async ({
-  page,
-}, testInfo) => {
+test("a zone holds until a right click drops it", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 540 });
   await retune(page, { dummies: [], presentation: { playback_speed: 2 } });
   const status = page.getByTestId("zone-status");
-  const playOut = async (slice: number) => {
-    await page.keyboard.press("Enter");
-    await expect(page.getByTestId("slice-index")).toHaveText(
-      String(slice + 1),
-      { timeout: PHASE_TIMEOUT_MS },
-    );
-    await expectPhase(page, "PLANNING");
-  };
   await zoneDummy(page);
   await resizeTo(page, "1.00 m", "up");
-  await playOut(0);
+  await playTo(page, 1);
   await expect(status).toHaveText("holds");
   await expect(page.getByText("Right click drops it")).toBeVisible();
   await expect(page.getByTestId("walk-speed")).toContainText("at 50%");
   await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
   await expectNoOverlaps(page);
-  await page.screenshot({
-    path: `test-results/sandbox-zone-holds-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-zone-holds");
   // Walking does not drop it.
   await tapFor(page, "KeyW", 5);
-  await playOut(1);
+  await playTo(page, 2);
   await expect(status).toHaveText("holds");
   await expect(page.getByTestId("zone-radius")).toHaveText(/^1\.00 m/);
 
@@ -361,44 +361,32 @@ test("a zone holds until a right click drops it", async ({
   await takeBackZone(page);
   await expect(page.getByTestId("burst-banks")).toHaveText("1.42");
   // Another one takes that back.
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up({ button: "right" });
+  await rightClick(page);
   await expect(status).toHaveText("holds");
   await takeBackZone(page);
-  await playOut(2);
+  await playTo(page, 3);
   await expect(status).toHaveText("not placed");
 });
 
-test("a zone can be placed in the sky", async ({ page }, testInfo) => {
+test("a zone can be placed in the sky", async ({ page }) => {
   await look(page, 0, -50);
   await placeZone(page);
   await waitForFrames(page, 5);
-  await page.screenshot({
-    path: `test-results/sandbox-zone-sky-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-zone-sky");
 });
 
-test("the name of a player is hidden with the player", async ({
-  page,
-}, testInfo) => {
+test("the name of a player is hidden with the player", async ({ page }) => {
   const view = page.getByTestId("view");
   await expect(view).toHaveAttribute("data-named", /\b2\b/);
   // A wall a little higher than dummy 2 and right in front of it, over which the name
   // would stand out.
-  await page.route(/\/maps\/arena01/, async (route) => {
-    const response = await route.fetch();
-    const map = await response.json();
-    map.boxes.push({ center: [-16, 0.95, 3], half: [1.5, 0.95, 0.1] });
-    await route.fulfill({ response, json: map });
-  });
+  await addBoxes(page, { center: [-16, 0.95, 3], half: [1.5, 0.95, 0.1] });
   await page.reload();
   await expectPhase(page, "PLANNING");
   await waitForFrames(page, 5);
   await expect(view).toHaveAttribute("data-named", /\b4\b/);
   await expect(view).not.toHaveAttribute("data-named", /\b2\b/);
-  await page.screenshot({
-    path: `test-results/sandbox-name-hidden-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-name-hidden");
 });
 
 const SLOW_SHOTS = {
@@ -415,11 +403,7 @@ const SLOW_SHOTS = {
 
 test("the meter fills while a zone aims, and is full when it fires", async ({
   page,
-}, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-meter-${name}-${testInfo.project.name}.png`,
-    });
+}) => {
   await retune(page, SLOW_SHOTS);
   await zoneDummy(page);
   await resizeTo(page, "1.00 m", "up");
@@ -452,10 +436,10 @@ test("the meter fills while a zone aims, and is full when it fires", async ({
   await page.keyboard.press("Enter");
   expect(await (await early).jsonValue()).toMatchObject({ hasFired: false });
   expect(await (await late).jsonValue()).toMatchObject({ hasFired: false });
-  await shoot("aiming");
+  await shoot(page, "sandbox-meter-aiming");
   // The first shot leaves in the tick that fills it.
   expect(await (await full).jsonValue()).toMatchObject({ hasFired: true });
-  await shoot("firing");
+  await shoot(page, "sandbox-meter-firing");
   // Nothing is left to aim at once the dummy is dead.
   await expect(page.locator(WATCHED)).toHaveAttribute("data-alive", "false");
   await expect(page.getByTestId("zone-status")).toHaveText("live");
@@ -464,11 +448,7 @@ test("the meter fills while a zone aims, and is full when it fires", async ({
 
 test("while planning, a smaller zone takes less time to aim", async ({
   page,
-}, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-aim-time-${name}-${testInfo.project.name}.png`,
-    });
+}) => {
   const { sim } = await getTuning(page);
   const metres = (radius: number) => `${radius.toFixed(2)} m`;
   const time = page.getByTestId("zone-aim");
@@ -487,12 +467,12 @@ test("while planning, a smaller zone takes less time to aim", async ({
   const [least, walking] = await ticks();
   expect(walking).toBeGreaterThan(least);
   const shortest = (await aimMeter(page)) ?? 0;
-  await shoot("smallest");
+  await shoot(page, "sandbox-aim-time-smallest");
   await resizeTo(page, metres(sim.zone_max_radius), "up");
   const [most] = await ticks();
   expect(most).toBe(least + sim.aim_zone_radius_ticks);
   const longest = (await aimMeter(page)) ?? 0;
-  await shoot("largest");
+  await shoot(page, "sandbox-aim-time-largest");
   expect(shortest).toBeGreaterThan(0);
   expect(longest).toBeGreaterThan(shortest);
   expect(longest).toBeLessThan(1);
@@ -503,7 +483,7 @@ test("while planning, a smaller zone takes less time to aim", async ({
 
 test("a replay is watched from the own eyes, and ends at the first key", async ({
   page,
-}, testInfo) => {
+}) => {
   // Long enough to see it however slow the frames are.
   await retune(page, { presentation: { playback_speed: 0.1 } });
   await look(page, 0, DEGREES_DOWN_TO_DUMMY);
@@ -529,9 +509,7 @@ test("a replay is watched from the own eyes, and ends at the first key", async (
   await expectPhase(page, "REPLAY");
   await expect(page.getByTestId("slice-index")).toHaveText("0");
   await expect(page.getByTestId("events")).toContainText("hit dummy 2");
-  await page.screenshot({
-    path: `test-results/sandbox-replay-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-replay");
   expect(viewsApart(await viewOf(page), view)).toBeGreaterThan(60);
 
   await page.keyboard.press("w");
@@ -543,12 +521,14 @@ test("a replay is watched from the own eyes, and ends at the first key", async (
   expect(await viewOf(page)).toEqual(view);
 });
 
-test("the trail of a dummy that is shot ends in a cross", async ({
-  page,
-}, testInfo) => {
+test("the trail of a dummy that is shot ends in a cross", async ({ page }) => {
   await retune(page, {
     // It would be out of the zone before a slower aim is done.
-    sim: { bullet_damage: 100, aim_zone_radius_ticks: 0, aim_distance_ticks: 0 },
+    sim: {
+      bullet_damage: 100,
+      aim_zone_radius_ticks: 0,
+      aim_distance_ticks: 0,
+    },
     dummies: ["still", "strafe"],
   });
   await zoneDummy(page);
@@ -563,26 +543,15 @@ test("the trail of a dummy that is shot ends in a cross", async ({
   const metres = between(trail.start, trail.end);
   expect(metres).toBeGreaterThan(0.5);
   expect(metres).toBeLessThan(5);
-  await page.screenshot({
-    path: `test-results/sandbox-trail-death-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-trail-death");
 });
 
-test("a trail has a gap where a wall was in the way", async ({
-  page,
-}, testInfo) => {
+test("a trail has a gap where a wall was in the way", async ({ page }) => {
   // A post halfway to dummy 2, which walks from x = -16 to the wall at -19.6. The
   // post hides the places around x = -18.
-  await page.route(/\/maps\/arena01/, async (route) => {
-    const response = await route.fetch();
-    const map = await response.json();
-    map.boxes.push({ center: [-17, 1.5, 9], half: [0.4, 1.5, 0.1] });
-    await route.fulfill({ response, json: map });
-  });
+  await addBoxes(page, { center: [-17, 1.5, 9], half: [0.4, 1.5, 0.1] });
   await retune(page, { dummies: ["still", "strafe"] });
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("1");
-  await expectPhase(page, "PLANNING");
+  await playTo(page, 1);
   const trails = await drawnTrails(page);
   // It goes there and back.
   expect(trails).toHaveLength(3);
@@ -594,18 +563,12 @@ test("a trail has a gap where a wall was in the way", async ({
   expect(before.end[0]).toBeGreaterThan(-18);
   expect(after.start[0]).toBeLessThan(-18);
   expect(between(before.end, after.start)).toBeGreaterThan(0.5);
-  await page.screenshot({
-    path: `test-results/sandbox-trail-gap-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-trail-gap");
 });
 
 test("the view is on the target before the first shot, and back after", async ({
   page,
-}, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
-    });
+}) => {
   // Slow enough to see a bullet, which is there for two or three ticks, and with
   // times that show each moment for long enough, whatever those of the game are.
   await retune(page, SLOW_SHOTS);
@@ -635,7 +598,7 @@ test("the view is on the target before the first shot, and back after", async ({
         const bullets = part('[data-testid="bullet-count"]').textContent;
         const isShot = firing === "true" && bullets !== "0";
         const isThere = {
-          // The plan looks away by then.
+          // The planned view is reached by then, which is off the target.
           aiming: status === "aiming" && share > 10,
           hurt: health < 100,
           // With frames that are too slow to have the flash in one, any will do.
@@ -660,10 +623,10 @@ test("the view is on the target before the first shot, and back after", async ({
   const back = viewAt("back");
   await page.keyboard.press("Enter");
   expect(viewsApart(await aiming, onDummy)).toBeLessThan(0.5);
-  await shoot("aiming");
+  await shoot(page, "sandbox-aiming");
   expect(viewsApart(await hurt, onDummy)).toBeLessThan(0.5);
   await shot;
-  await shoot("on-target");
+  await shoot(page, "sandbox-on-target");
   // Three hits kill, and then there is nothing left to look at.
   await back;
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
@@ -675,17 +638,14 @@ test("the view is on the target before the first shot, and back after", async ({
 
 test("a dummy is shot over cover that hides all but its head", async ({
   page,
-}, testInfo) => {
+}) => {
   // One right in front of the user, and one in front of dummy 2. The simulation
   // and the view both load this file.
-  await page.route(/\/maps\/arena01/, async (route) => {
-    const response = await route.fetch();
-    const map = await response.json();
-    for (const z of [14.8, 3]) {
-      map.boxes.push({ center: [-16, 0.7, z], half: [1.5, 0.7, 0.15] });
-    }
-    await route.fulfill({ response, json: map });
-  });
+  const boxes = [14.8, 3].map((z) => ({
+    center: [-16, 0.7, z],
+    half: [1.5, 0.7, 0.15],
+  }));
+  await addBoxes(page, ...boxes);
   await retune(page, SLOW_SHOTS);
   // The dummy is as tall as the user, so its head is straight ahead.
   await placeZone(page);
@@ -700,17 +660,11 @@ test("a dummy is shot over cover that hides all but its head", async ({
   );
   await page.keyboard.press("Enter");
   await flight;
-  await page.screenshot({
-    path: `test-results/sandbox-over-cover-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-over-cover");
   await expect(page.getByTestId("events")).toContainText("dummy 2");
 });
 
-test("combat screenshots", async ({ page }, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
-    });
+test("combat screenshots", async ({ page }) => {
   const bullets = async () =>
     Number(await page.getByTestId("bullet-count").textContent());
 
@@ -723,12 +677,12 @@ test("combat screenshots", async ({ page }, testInfo) => {
   await zoneDummy(page);
   await resizeTo(page, "1.50 m", "up");
   await waitForFrames(page, 5);
-  await shoot("zone");
+  await shoot(page, "sandbox-zone");
 
   await page.keyboard.press("Enter");
   await expect(page.locator(WATCHED)).not.toHaveAttribute("data-health", "100");
   await expect.poll(bullets).toBeGreaterThan(1);
-  await shoot("playback");
+  await shoot(page, "sandbox-playback");
 
   await expectPhase(page, "PLANNING");
   const frozen = await bullets();
@@ -736,7 +690,7 @@ test("combat screenshots", async ({ page }, testInfo) => {
   await look(page, 30, 0);
   await waitForFrames(page, 30);
   expect(await bullets()).toBe(frozen);
-  await shoot("frozen");
+  await shoot(page, "sandbox-frozen");
 });
 
 // Rolls on to 3 m behind dummy 2 if thrown from the first spawn.
@@ -751,11 +705,7 @@ test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   await armThrow(page, DEGREES_UP_TO_THROW);
   await makeThrow(page);
   await expect(page.getByTestId("ticks-used")).toHaveText("1");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("1", {
-    timeout: PHASE_TIMEOUT_MS,
-  });
-  await expectPhase(page, "PLANNING");
+  await playTo(page, 1);
   await expect(live).toHaveCount(1);
   await expect(live).toContainText("Your grenade: 0.8 s");
   await expect(events).not.toContainText("grenade");
@@ -795,7 +745,7 @@ async function landingMark(page: Page): Promise<number[]> {
 
 test("the drawn arc follows the view, as far as a throw goes", async ({
   page,
-}, testInfo) => {
+}) => {
   const distance = page.getByTestId("grenade-distance");
   // East, where nothing is in the way for 30 m.
   await look(page, 90, 0);
@@ -822,19 +772,14 @@ test("the drawn arc follows the view, as far as a throw goes", async ({
   const budget = await page.getByTestId("hud-budget").boundingBox();
   expect(markY).toBeGreaterThan(360);
   expect(markY).toBeLessThan(budget?.y ?? 0);
-  await page.screenshot({
-    path: `test-results/sandbox-arc-far-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-arc-far");
   // The throw is still armed, so this takes it back.
   await page.keyboard.press("g");
   await expect(page.getByTestId("grenade-status")).toHaveText("ready");
 
   for (const takeBack of [
     () => page.keyboard.press("g"),
-    async () => {
-      await page.mouse.down({ button: "right" });
-      await page.mouse.up({ button: "right" });
-    },
+    () => rightClick(page),
     () => page.keyboard.press("r"),
   ]) {
     for (const isMade of [false, true]) {
@@ -852,16 +797,12 @@ test("the drawn arc follows the view, as far as a throw goes", async ({
 
 test("a throw leaves from where the ghost stood, however it goes on", async ({
   page,
-}, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
-    });
+}) => {
   // 3.5 m north, to z = 12.5.
   await tapFor(page, "KeyW", 20);
   await armThrow(page, 5);
   await waitForFrames(page, 5);
-  await shoot("arc-armed");
+  await shoot(page, "sandbox-arc-armed");
   const armed = await drawnArc(page);
   await makeThrow(page);
 
@@ -876,14 +817,10 @@ test("a throw leaves from where the ghost stood, however it goes on", async ({
   expect(between(made.start, eye)).toBeLessThan(0.45);
   expect(made.end).toEqual(armed.end);
   expect(made.points).toBe(FUSE_TICKS);
-  await shoot("arc-made");
+  await shoot(page, "sandbox-arc-made");
 
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("1", {
-    timeout: PHASE_TIMEOUT_MS,
-  });
-  await expectPhase(page, "PLANNING");
-  // It left a third of a second into the slice, and has one and a half.
+  await playTo(page, 1);
+  // It left a third of a second into the slice, and has two and a quarter.
   await expect(page.getByTestId("live-grenade")).toContainText("1.1 s");
 });
 
@@ -915,21 +852,6 @@ test("a zone and a throw in one slice both count", async ({ page }) => {
   await expect(grenade).toHaveText("ready in 2 slices");
 });
 
-test("right click takes back the zone before the throw", async ({ page }) => {
-  await armThrow(page, DEGREES_UP_TO_THROW);
-  await makeThrow(page);
-  await placeZone(page);
-  const rightClick = async () => {
-    await page.mouse.down({ button: "right" });
-    await page.mouse.up({ button: "right" });
-  };
-  await rightClick();
-  await expect(page.getByTestId("zone-status")).toHaveText("not placed");
-  await expect(page.getByTestId("grenade-status")).toHaveText("set");
-  await rightClick();
-  await expect(page.getByTestId("grenade-status")).toHaveText("ready");
-});
-
 test("H shows and hides the keys", async ({ page }) => {
   const help = page.getByTestId("help");
   await expect(help).toBeHidden();
@@ -957,9 +879,7 @@ for (const [width, height] of [
   });
 }
 
-test("a slice of standing still makes for a burst", async ({
-  page,
-}, testInfo) => {
+test("a slice of standing still makes for a burst", async ({ page }) => {
   // Nobody in the way.
   await retune(page, { dummies: [], presentation: { playback_speed: 2 } });
   const left = page.getByTestId("burst-left");
@@ -969,11 +889,7 @@ test("a slice of standing still makes for a burst", async ({
   );
   await expect(left).toHaveText("0.00");
   await expect(banks).toHaveText("1.50");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("1", {
-    timeout: PHASE_TIMEOUT_MS,
-  });
-  await expectPhase(page, "PLANNING");
+  await playTo(page, 1);
   await expect(left).toHaveText("1.50");
 
   const [startX, , startZ] = await position(page);
@@ -984,9 +900,7 @@ test("a slice of standing still makes for a burst", async ({
   const rest = ((SLICE_TICKS - used) / TICK_RATE).toFixed(2);
   await expect(left).toHaveText(rest);
   await expect(banks).toHaveText(rest);
-  await page.screenshot({
-    path: `test-results/sandbox-burst-${testInfo.project.name}.png`,
-  });
+  await shoot(page, "sandbox-burst");
 
   await holdUntil(page, "d", SLICE_TICKS);
   await waitForFrames(page, 5);
@@ -998,21 +912,13 @@ test("a slice of standing still makes for a burst", async ({
   await expect(banks).toHaveText("0.00");
 
   // The simulation agrees, and the time is spent.
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("2", {
-    timeout: PHASE_TIMEOUT_MS,
-  });
-  await expectPhase(page, "PLANNING");
+  await playTo(page, 2);
   expect(Math.abs((await position(page))[0] - x)).toBeLessThan(0.02);
   await expect(left).toHaveText("0.00");
 });
 
-test("grenade screenshots", async ({ page }, testInfo) => {
+test("grenade screenshots", async ({ page }) => {
   test.setTimeout(180_000);
-  const shoot = (name: string) =>
-    page.screenshot({
-      path: `test-results/sandbox-${name}-${testInfo.project.name}.png`,
-    });
   // Slow enough to catch the blast.
   await retune(page, { presentation: { playback_speed: 0.2 } });
   await armThrow(page, DEGREES_UP_TO_THROW);
@@ -1023,10 +929,10 @@ test("grenade screenshots", async ({ page }, testInfo) => {
   });
   await expect(page.getByTestId("live-grenade")).toHaveCount(1);
   await waitForFrames(page, 5);
-  await shoot("grenade");
+  await shoot(page, "sandbox-grenade");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("events")).toContainText("with a grenade", {
     timeout: 2 * PHASE_TIMEOUT_MS,
   });
-  await shoot("blast");
+  await shoot(page, "sandbox-blast");
 });

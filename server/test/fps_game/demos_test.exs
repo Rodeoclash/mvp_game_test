@@ -17,8 +17,10 @@ defmodule FpsGame.DemosTest do
       assert DateTime.diff(DateTime.utc_now(), ended_at) in 0..60
 
       assert demo == %{
-               "version" => 1,
+               "version" => 2,
+               "build" => recording.build,
                "abi_version" => 16,
+               "state_version" => 10,
                "id" => recording.id,
                "map" => "office01",
                "config" => %{"move_speed" => 10.5, "tick_rate" => 60},
@@ -53,8 +55,20 @@ defmodule FpsGame.DemosTest do
 
       assert Enum.map(demos, & &1.id) == recordings |> Enum.map(& &1.id) |> Enum.reverse()
 
-      assert [%{map: "office01", slice_count: 1, players: players} | _] = demos
+      assert [%{map: "office01", build: "0123456789abcdef0123456789abcdef01234567", slice_count: 1, players: players} | _] =
+               demos
+
       assert players == [%{style: nil, frags: 2}, %{style: "adaptive", frags: -1}]
+    end
+
+    test "has demos from before they named their build", %{tmp_dir: dir} do
+      recording = recording()
+      :ok = Demos.record(dir, recording)
+      path = Path.join(dir, recording.id <> ".summary")
+      old = path |> File.read!() |> JSON.decode!() |> Map.delete("build")
+      File.write!(path, JSON.encode!(old))
+
+      assert [%{build: nil, map: "office01"}] = Demos.list(dir)
     end
 
     test "is empty without a directory", %{tmp_dir: dir} do
@@ -89,7 +103,9 @@ defmodule FpsGame.DemosTest do
   defp recording do
     %{
       id: unique_id(),
+      build: "0123456789abcdef0123456789abcdef01234567",
       abi_version: 16,
+      state_version: 10,
       map: "office01",
       config_json: ~s({"move_speed": 10.5, "tick_rate": 60}),
       seed: 0xFFFF_FFFF_FFFF_FFFF,

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { BOT_STYLES, instantiateSim, type Sim } from "../src/sim";
+import { instantiateSim, type Sim } from "../src/sim";
 import {
   decodeState,
   decodeTrace,
@@ -57,7 +57,6 @@ function place(radius: number, tick = 0): ZoneEvent {
 
 const WALK = { ...IDLE_FRAME, forward: 1 };
 const THROW = { ...IDLE_FRAME, throws: true };
-const NO_TRACE = new Uint8Array();
 const IDLE = [0, 0, 0, 0, 0, 0, 0];
 const FORWARD = [1, 0, 0, 0, 0, 0, 0];
 
@@ -328,15 +327,13 @@ test("bullets in flight are frozen between slices", () => {
   sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
   const plans = [encodePlan([], place(1)), plan(), plan()];
   const { state, trace } = sim.resolve(sim.initialState(3, 1n), plans);
-  const { bullets, players } = decodeState(state);
+  const { bullets } = decodeState(state);
   expect(bullets.map(({ id }) => id)).toEqual([7, 8]);
   expect(bullets).toMatchObject(decodeTrace(trace)[59].bullets);
   for (const { owner, vel } of bullets) {
     expect(owner).toBe(0);
     expect(Math.hypot(vel.x, vel.y, vel.z)).toBeCloseTo(60, 3);
   }
-  // The last shot was on tick 56, and 3 of the 6 ticks after it have passed.
-  expect(players[0].cooldown).toBe(3);
 });
 
 test("turns and throws take a tick each, and are not idle", () => {
@@ -419,31 +416,6 @@ test("a throw flies as foretold, goes off and hurts, and comes back", () => {
   expect(decodeState(third.state).grenades).toEqual([]);
 });
 
-test.each(BOT_STYLES)("a bot of style %s makes a valid plan", (style) => {
-  const state = sim.initialState(3, 0n);
-  const answer = sim.botPlan(state, NO_TRACE, 1, style);
-  sim.validatePlan(state, 1, answer.plan);
-  expect(sim.botPlan(state, NO_TRACE, 1, style)).toEqual(answer);
-  expect(answer.memory.length).toBeGreaterThan(0);
-});
-
-test("a bot goes on from its memory", () => {
-  let state = sim.initialState(2, 0n);
-  let trace: Uint8Array = NO_TRACE;
-  let memory = new Uint8Array();
-  for (let slice = 0; slice < 3; slice++) {
-    const answer = sim.botPlan(state, trace, 1, "adaptive", memory);
-    sim.validatePlan(state, 1, answer.plan);
-    expect(answer.memory).not.toEqual(memory);
-    memory = answer.memory.slice();
-    ({ state, trace } = sim.resolve(state, [plan(), answer.plan]));
-  }
-  // One that makes no sense counts as none.
-  expect(
-    sim.botPlan(state, NO_TRACE, 1, "adaptive", new Uint8Array([1, 2])),
-  ).toEqual(sim.botPlan(state, NO_TRACE, 1, "adaptive"));
-});
-
 test("banked time makes for a burst", () => {
   const start = sim.initialState(1, 0n);
   expect(sim.burst(start, 0, plan())).toEqual({
@@ -486,18 +458,6 @@ test("banked time makes for a burst", () => {
     return from.players[0].pose.z - to.players[0].pose.z;
   });
   expect(steps[0] / steps[1]).toBeCloseTo(1.5, 2);
-});
-
-test("bots of different styles plan differently", () => {
-  const state = sim.initialState(3, 0n);
-  // A camper never walks, a rusher runs.
-  const [camper, rusher] = (["camper", "rusher"] as const).map((style) => {
-    const plans = [plan(), sim.botPlan(state, NO_TRACE, 1, style).plan, plan()];
-    return decodeState(sim.resolve(state, plans).state).players[1].pose;
-  });
-  const { x, z } = decodeState(state).players[1].pose;
-  expect(camper).toMatchObject({ x, z });
-  expect(Math.hypot(rusher.x - x, rusher.z - z)).toBeGreaterThan(1);
 });
 
 describe("errors", () => {

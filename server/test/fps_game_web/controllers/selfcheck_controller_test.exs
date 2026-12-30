@@ -14,7 +14,7 @@ defmodule FpsGameWeb.SelfcheckControllerTest do
       assert get_resp_header(conn, "x-robots-tag") == ["noindex"]
 
       assert body |> Map.keys() |> Enum.sort() ==
-               ~w(abi_version config_b64 map_path map_paths scenarios wasm_path)
+               ~w(abi_version config_b64 map_paths scenarios wasm_path)
 
       assert body["abi_version"] == 16
       assert Base.decode64!(body["config_b64"]) == read_priv!("sim_fixtures/config.json")
@@ -25,8 +25,6 @@ defmodule FpsGameWeb.SelfcheckControllerTest do
       body = conn |> get(~p"/api/selfcheck") |> json_response(200)
 
       assert conn |> get(body["wasm_path"]) |> response(200) == File.read!(FpsGame.Sim.wasm_path())
-      assert conn |> get(body["map_path"]) |> response(200) == read_priv!("static/maps/arena01.json")
-
       assert body["map_paths"] |> Map.keys() |> Enum.sort() == ~w(arena01 campus01 office01)
 
       for {map, path} <- body["map_paths"] do

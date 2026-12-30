@@ -139,10 +139,7 @@ impl Sim {
         for frame in &plan.frames {
             frame.spend(&mut left);
         }
-        let is_watching = match plan.event {
-            Some(event) if usize::from(event.tick) <= plan.frames.len() => event.zone.is_some(),
-            _ => player.watch.is_some(),
-        };
+        let is_watching = plan.is_zone_up(plan.frames.len(), player.watch.is_some());
         Ok(Burst {
             speed: self.config.speed(left > 0, is_watching),
             left: left.into(),

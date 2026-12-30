@@ -6,14 +6,14 @@
 //! It plays through with the rules of the game, but it does not know what anyone has
 //! planned. How long a zone takes to aim comes with the rules.
 //!
-//! Of everyone out of its view it knows only where they were in sight last. It plays through as if the enemy it goes for were there, and nobody else
-//! around.
+//! Of everyone out of its view it knows only where they were in sight last. It plays
+//! through as if the enemy it goes for were there, and nobody else around.
 //!
 //! What it has learned stands at the end of the memory that every bot has, see
-//! [`crate::memory`], also in that of a human one, see [`crate::human`]. Little-endian: `u8 tactic` that it picked in the slice before, or
-//! 255, `u8 target`, the index of the enemy it dealt with, `u8 contact` (0 or 1),
-//! whether it saw that enemy, `u8 quiet`, the slices since anything happened to it,
-//! then per player:
+//! [`crate::memory`], also in that of a human one, see [`crate::human`]. Little-endian:
+//! `u8 tactic` that it picked in the slice before, or 255, `u8 target`, the index of the
+//! enemy it dealt with, `u8 contact` (0 or 1), whether it saw that enemy, `u8 quiet`, the
+//! slices since anything happened to it, then per player:
 //!
 //! - `still: u8`, `rushes: u8`, `retreats: u8`, `dodges: u8`: how much it tends to
 //!   that, up to 255,
@@ -500,10 +500,7 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
             Tactic::Flank,
             detour.map(|detour| bot.approach(&detour, Style::Peeker)),
         );
-        let gather = bot.unburdened(Plan {
-            event: None,
-            ..bot.hold(ahead, least)
-        });
+        let gather = bot.unburdened(Plan::of(bot.hold(ahead, least).frames));
         add(Tactic::Gather, Some(gather));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
@@ -1118,7 +1115,7 @@ mod tests {
             memory = new_memory;
             let throws = plan.frames.iter().filter(|frame| frame.throw).count();
             assert_eq!(throws, slice as usize);
-            assert!(plan.zone().is_some());
+            assert!(plan.placement().is_some());
         }
     }
 

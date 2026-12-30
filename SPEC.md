@@ -10,7 +10,7 @@ Goals:
 
 - Positioning and prediction decide fights, not reaction speed. Playable at any age.
 - Latency has no effect on outcomes, because all plans are locked before anything resolves.
-- Fully deterministic, so any match can be recorded and replayed exactly (Quake demos are the reference). Recording is not built yet (section 9.6).
+- Fully deterministic, so any match can be recorded and replayed exactly (Quake demos are the reference). Matches are recorded; the viewer is not built yet (section 9.6).
 
 ## 2. Core loop
 
@@ -427,9 +427,10 @@ The first table is passed into the simulation at match start. The second belongs
 Recording and the list are built, the viewer is not. Apart from these, there are the golden demos, which test the simulation (`server/priv/sim_fixtures/golden.json`).
 
 - A demo is the config, map id, seed, and every player's plan for every slice, plus the server's state hash per slice. It names the kind of each player and the style of each bot, but no names.
+- A demo is sure to give its hashes again only on the build that recorded it: rules, bots, and maps change without any version number changing. So it names that build by its full git commit (`build`, or `dev` for a server that runs from the sources), next to the version of its own format (`version`, now 2) and those of the interface and the state of the core (`abi_version`, `state_version`). Demos of format 1 name neither their build nor the version of the state.
 - Every match is recorded and saved when it ends, or when its room closes because everyone has left. A match without a resolved slice leaves no demo, and neither does one that a restart of the server cuts short.
 - A player who has left has empty plans in the demo, as in the match.
-- A demo page, `/demos`, lists all finished matches, with a link to download each as JSON. It sits behind a shared secret set in the server environment, since it exposes every room's games.
+- A demo page, `/demos`, lists all finished matches, with a link to download each as JSON. It shows the short commit of the build that recorded each, and marks those that the running build has not recorded. It sits behind a shared secret set in the server environment, since it exposes every room's games.
 - The viewer is to re-simulate the match in the browser with the WASM module and check each slice against the stored hash. It is to offer slice-by-slice scrubbing, variable speed, a free camera, and following any player's first-person view.
 
 ## 10. Out of scope
@@ -471,7 +472,7 @@ A playtest needs steps 1 to 5. Step 6 follows the first playtest.
 
 ## 12. Risks and open questions
 
-Numbers here come from matches between bots. They compare rules and levels, and do not say how people play. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
+Numbers here come from matches between bots, under older rules: before aim times, trails, and walking with a zone up. None has been measured again since. They compare rules and levels, and do not say how people play. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
 
 - **Very little game time per match.** With 20 s of planning and 3 s of playback, a 10-minute match is 26 slices if everyone uses all the time, and 86 if they are ready after 4 s. That is 39 to 129 seconds of game time. Between bots, two make about 5 kills in 80 slices of 1 s in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 26 slices of 1.5 s may end with 2 or 3 frags in the office, and with one on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
 - **Turtling.** A zone holds without any input, one that is held aims soonest, and whoever stands still leaves no trail. What speaks against it is that it banks nothing, that a small zone covers one way only, and grenades. Whether that is enough is open. The numbers that follow are from before aim times and trails, when shots scattered, and have not been measured again. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are the `AIM_` constants, `WATCH_MOVE_FACTOR`, `TRAIL_MIN_DISTANCE`, a slice limit on re-use, or an objective.

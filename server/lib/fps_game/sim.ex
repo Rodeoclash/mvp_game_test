@@ -62,21 +62,11 @@ defmodule FpsGame.Sim do
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}
 
-  @typedoc """
-  The outcome of a preview. `trace` covers only the previewed player. `zone_live` tells whether the
-  zone that would be up in the tick after the plan's frames, if any, could fire from where the
-  player ends up.
-  """
-  @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
-
   @typedoc "One player's line of the scoreboard."
   @type score :: %{frags: integer(), health: non_neg_integer(), alive: boolean()}
 
   @typedoc "All randomness of a match follows from its seed."
   @type seed :: 0..0xFFFF_FFFF_FFFF_FFFF
-
-  @typedoc "A place in the world, as x, y and z in metres. Y is up."
-  @type point :: {float(), float(), float()}
 
   @typedoc "How a bot plays."
   @type bot_style :: :camper | :rusher | :strafer | :peeker | :sieger | :adaptive | :human
@@ -85,21 +75,6 @@ defmodule FpsGame.Sim do
   What a bot remembers of a match, as an opaque binary. A new bot has an empty one.
   """
   @type bot_memory :: binary()
-
-  @typedoc """
-  What a plan so far makes of the time that its player has banked, and of its walk.
-
-    * `left`, the banked ticks that it has not spent
-    * `turn_cap`, how far the next frame may turn
-    * `banks`, the ticks it would bank for the next slice if nothing were added
-    * `speed`, how fast the next frame would walk, in metres per second
-  """
-  @type burst :: %{
-          left: non_neg_integer(),
-          turn_cap: non_neg_integer(),
-          banks: non_neg_integer(),
-          speed: float()
-        }
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
   @spec wasm_path() :: Path.t()
@@ -145,18 +120,6 @@ defmodule FpsGame.Sim do
   @spec abi_version(t()) :: non_neg_integer()
   def abi_version(%__MODULE__{} = sim), do: call_returning!(sim, "sim_abi_version", [])
 
-  @doc "Ticks in one slice, and so the most frames a plan can have."
-  @spec ticks_per_slice(t()) :: pos_integer()
-  def ticks_per_slice(%__MODULE__{} = sim), do: call_returning!(sim, "sim_ticks_per_slice", [])
-
-  @doc """
-  Largest view delta of a frame outside a burst, in hundredths of a degree.
-
-  `burst/4` tells the one of a certain frame.
-  """
-  @spec turn_cap(t()) :: non_neg_integer()
-  def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
-
   @doc "The state at match start, with each player standing at the spawn of the same index."
   @spec initial_state(t(), player_count :: pos_integer(), seed()) ::
           {:ok, binary()} | {:error, error()}
@@ -168,6 +131,13 @@ defmodule FpsGame.Sim do
     with :ok <- to_result(call_returning!(sim, "sim_initial_state", [player_count, signed_seed])) do
       {:ok, read_output(sim)}
     end
+  end
+
+  @doc "Version of the encoding of `state`."
+  @spec state_version(state :: binary()) :: non_neg_integer()
+  def state_version(state) when is_binary(state) do
+    <<version::little-16, _rest::binary>> = state
+    version
   end
 
   @doc "The encoded plan of a player who does nothing for the whole slice."
@@ -186,20 +156,6 @@ defmodule FpsGame.Sim do
     call_with_inputs(sim, "sim_validate_plan", [state, player, plan])
   end
 
-  @doc """
-  What an encoded plan so far makes of the time that a player has banked.
-
-  `player` is the player's index. An empty plan asks about `state` itself.
-  """
-  @spec burst(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
-          {:ok, burst()} | {:error, error()}
-  def burst(%__MODULE__{} = sim, state, player, plan) when is_binary(state) and is_integer(player) and is_binary(plan) do
-    with :ok <- call_with_inputs(sim, "sim_burst", [state, player, plan]) do
-      <<left::little-32, turn_cap::little-32, banks::little-32, speed::little-float-32>> = read_output(sim)
-      {:ok, %{left: left, turn_cap: turn_cap, banks: banks, speed: speed}}
-    end
-  end
-
   @doc "Plays one slice from `state`. `plans` holds one encoded plan per player, in player order."
   @spec resolve(t(), state :: binary(), plans :: [binary()]) ::
           {:ok, resolved()} | {:error, error()}
@@ -209,49 +165,6 @@ defmodule FpsGame.Sim do
         read_output(sim)
 
       {:ok, %{state: state, trace: trace, hash: Base.encode16(<<hash::64>>, case: :lower)}}
-    end
-  end
-
-  @doc """
-  The point of the level under a player's crosshair, or one along the view where it hits nothing.
-
-  `player` is the player's index. The view is first turned by the given hundredths of a degree, as
-  a frame of a plan would turn it.
-  """
-  @spec aim(
-          t(),
-          state :: binary(),
-          player :: non_neg_integer(),
-          yaw_delta :: integer(),
-          pitch_delta :: integer()
-        ) :: {:ok, point()} | {:error, error()}
-  def aim(%__MODULE__{} = sim, state, player, yaw_delta \\ 0, pitch_delta \\ 0)
-      when is_binary(state) and is_integer(player) and is_integer(yaw_delta) and is_integer(pitch_delta) do
-    with :ok <- call_with_inputs(sim, "sim_aim", [state, player, yaw_delta, pitch_delta]) do
-      <<x::little-float-32, y::little-float-32, z::little-float-32>> = read_output(sim)
-      {:ok, {x, y, z}}
-    end
-  end
-
-  @doc """
-  Where the grenade that an encoded plan throws would be after each tick.
-
-  `player` is the player's index. The plan can be one in progress: only what it does up to the
-  throw counts. The first place is one tick after the throw, the last is that of the blast. There
-  are none if the plan has no throw. It does not matter whether the player has a grenade.
-  """
-  @spec grenade_path(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
-          {:ok, [point()]} | {:error, error()}
-  def grenade_path(%__MODULE__{} = sim, state, player, plan)
-      when is_binary(state) and is_integer(player) and is_binary(plan) do
-    with :ok <- call_with_inputs(sim, "sim_grenade_path", [state, player, plan]) do
-      <<_count::little-32, positions::binary>> = read_output(sim)
-
-      path =
-        for <<x::little-float-32, y::little-float-32, z::little-float-32 <- positions>>,
-          do: {x, y, z}
-
-      {:ok, path}
     end
   end
 
@@ -284,25 +197,6 @@ defmodule FpsGame.Sim do
     with :ok <- call_with_inputs(sim, "sim_bot_plan", [state, last_trace, player, number, memory]) do
       <<plan_len::little-32, plan::binary-size(plan_len), memory::binary>> = read_output(sim)
       {:ok, %{plan: plan, memory: memory}}
-    end
-  end
-
-  @doc """
-  Advances one player by exactly the frames in its encoded plan, without ending the slice.
-
-  `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
-  fires. The new state has the zone that is up after the frames, so a plan that goes on from there
-  does not place it again. Only the length of each plan is limited, not the total.
-  """
-  @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
-          {:ok, previewed()} | {:error, error()}
-  def preview(%__MODULE__{} = sim, state, player, plan)
-      when is_binary(state) and is_integer(player) and is_binary(plan) do
-    with :ok <- call_with_inputs(sim, "sim_preview", [state, player, plan]) do
-      <<state_len::little-32, state::binary-size(state_len), zone_live, trace::binary>> =
-        read_output(sim)
-
-      {:ok, %{state: state, trace: trace, zone_live: zone_live == 1}}
     end
   end
 

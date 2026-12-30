@@ -17,14 +17,13 @@ defmodule FpsGameWeb do
   those modules here.
   """
 
-  def static_paths, do: ~w(assets fonts images maps sim favicon.ico robots.txt)
+  def static_paths, do: ~w(assets maps sim favicon.ico robots.txt)
 
   def router do
     quote do
       use Phoenix.Router, helpers: false
 
       import Phoenix.Controller
-      import Phoenix.LiveView.Router
 
       # Import common connection and controller functions to use in pipelines
       import Plug.Conn
@@ -47,46 +46,11 @@ defmodule FpsGameWeb do
     end
   end
 
-  def live_view do
-    quote do
-      use Phoenix.LiveView
-
-      unquote(html_helpers())
-    end
-  end
-
-  def live_component do
-    quote do
-      use Phoenix.LiveComponent
-
-      unquote(html_helpers())
-    end
-  end
-
   def html do
     quote do
       use Phoenix.Component
 
-      # Import convenience functions from controllers
-      import Phoenix.Controller,
-        only: [get_csrf_token: 0, view_module: 1, view_template: 1]
-
-      # Include general helpers for rendering HTML
-      unquote(html_helpers())
-    end
-  end
-
-  defp html_helpers do
-    quote do
-      # Core UI components
-      import FpsGameWeb.CoreComponents
-      # HTML escaping functionality
-      import Phoenix.HTML
-
       alias FpsGameWeb.Layouts
-
-      # Common modules used in templates
-      alias Phoenix.LiveView.JS
 
       # Routes generation with the ~p sigil
       unquote(verified_routes())
@@ -103,7 +67,7 @@ defmodule FpsGameWeb do
   end
 
   @doc """
-  When used, dispatch to the appropriate controller/live_view/etc.
+  When used, dispatch to the appropriate controller/html/etc.
   """
   defmacro __using__(which) when is_atom(which) do
     apply(__MODULE__, which, [])

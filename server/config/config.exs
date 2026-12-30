@@ -11,10 +11,9 @@ import Config
 config :esbuild,
   version: "0.25.4",
   fps_game: [
-    args:
-      ~w(js/src/app.ts --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+    args: ~w(js/src/app.ts --bundle --target=es2022 --outdir=../priv/static/assets/js),
     cd: Path.expand("../assets", __DIR__),
-    env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
+    env: %{"NODE_PATH" => Path.expand("../deps", __DIR__)}
   ]
 
 # Rooms, see SPEC.md section 8. None of these reach the simulation core. Seconds are
@@ -35,7 +34,10 @@ config :fps_game, FpsGame.Rooms,
   # The one that a new room starts with
   map: "office02",
   # Where the demos of matches are written. DEMO_DIR in the environment overrides it.
-  demo_dir: Path.expand("../../demos", __DIR__)
+  demo_dir: Path.expand("../../demos", __DIR__),
+  # The git commit that this server was built from, which demos name. The production image
+  # has it as BUILD_SHA in its environment.
+  build: "dev"
 
 # Game constants, see SPEC.md section 8. Passed to the simulation core at match start.
 # Tests of the core have values of their own in priv/sim_fixtures/config.json, which needs
@@ -122,8 +124,7 @@ config :fps_game, FpsGameWeb.Endpoint,
     formats: [html: FpsGameWeb.ErrorHTML, json: FpsGameWeb.ErrorJSON],
     layout: false
   ],
-  pubsub_server: FpsGame.PubSub,
-  live_view: [signing_salt: "HHF99TZZ"]
+  pubsub_server: FpsGame.PubSub
 
 # How the client shows the game. None of these reach the simulation core.
 config :fps_game, FpsGameWeb.Presentation,
@@ -157,11 +158,6 @@ config :phoenix, :filter_parameters, ["password", "token"]
 
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
-
-# Configure LiveView
-config :phoenix_live_view,
-  # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.
-  root_tag_attribute: "phx-r"
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

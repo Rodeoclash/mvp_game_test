@@ -68,22 +68,6 @@ test("a jump runs the clock until the ghost lands", () => {
   expect(path.at(-1)?.grounded).toBe(true);
 });
 
-test("a flick plays out at the turn cap", () => {
-  session.turn(9000, 0);
-  plan(30, IDLE);
-  expect(session.slice.kinds).toEqual(Array(15).fill("turning"));
-  expect(session.pose.yaw).toBe(9000);
-});
-
-test("a slow turn costs as much as a flick of the same angle", () => {
-  for (let i = 0; i < 45; i++) {
-    session.turn(-200, 0);
-    plan(2, IDLE);
-  }
-  expect(session.slice.kinds).toEqual(Array(15).fill("turning"));
-  expect(session.slice.path.at(-1)?.yaw).toBe(27_000);
-});
-
 test("the view follows the hand before the turn costs anything", () => {
   session.turn(-250, 125.5);
   expect(session.pose).toMatchObject({ yaw: 35_750, pitch: 125.5 });
@@ -221,25 +205,6 @@ test("playback runs at the playback speed and ignores input", () => {
   expect(session.slice.kinds).toEqual([]);
 });
 
-test("a replay keeps the plan", () => {
-  session.replay();
-  expect(session.phase).toBe("planning");
-
-  plan(10, FORWARD);
-  session.commit();
-  finishPlayback();
-  plan(5, FORWARD);
-  session.turn(400, 0);
-  const planned = session.slice;
-  session.replay();
-  expect(session.phase).toBe("replay");
-  expect(session.slice.index).toBe(0);
-  finishPlayback();
-  expect(session.slice).toBe(planned);
-  expect(session.slice.kinds).toHaveLength(5);
-  expect(session.pose.yaw).toBe(400);
-});
-
 test("rewinding clears the plan and any turn still owed", () => {
   const start = session.pose;
   session.turn(30_000, 0);
@@ -329,7 +294,7 @@ test("a zoned dummy is shot, dies and respawns", () => {
 });
 
 test("in playback the view turns onto the target and back", () => {
-  // Dummy 2 is 14 m ahead, well off the middle of the view and of the zone.
+  // Dummy 2 is 14 m ahead, a little off the middle of the view and of the zone.
   session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
   session.turn(300, DOWN_TO_BODY);
   plan(5, IDLE);

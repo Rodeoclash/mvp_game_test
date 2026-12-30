@@ -95,7 +95,7 @@ export class Grenades {
       marker.group.visible = false;
     }
     const thrown = session.armedThrow ?? session.slice.grenade;
-    this.#updateThrow(camera, isPlanning && thrown ? thrown.path : null);
+    this.#updateThrow(camera, isPlanning ? thrown : null);
     this.#updateBlasts(isPlanning ? [] : session.events);
   }
 

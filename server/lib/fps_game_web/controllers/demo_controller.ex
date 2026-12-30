@@ -17,21 +17,21 @@ defmodule FpsGameWeb.DemoController do
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, _params) do
-    render(conn, :index, page_title: "Demos", demos: Demos.list(demo_dir()))
+    render(conn, :index, page_title: "Demos", demos: Demos.list(rooms_config(:demo_dir)), build: rooms_config(:build))
   end
 
   @spec show(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def show(conn, params) do
     %{"id" => id} = params
 
-    case Demos.fetch_path(demo_dir(), id) do
+    case Demos.fetch_path(rooms_config(:demo_dir), id) do
       {:ok, path} -> send_download(conn, {:file, path}, content_type: "application/json")
       {:error, :not_found} -> not_found(conn)
     end
   end
 
-  defp demo_dir do
-    :fps_game |> Application.fetch_env!(Rooms) |> Keyword.fetch!(:demo_dir)
+  defp rooms_config(key) do
+    :fps_game |> Application.fetch_env!(Rooms) |> Keyword.fetch!(key)
   end
 
   defp authorize(conn, _opts) do

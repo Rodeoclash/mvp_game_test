@@ -54,7 +54,7 @@ const GRIPS: Part[] = [
 ];
 
 /** Where bullets come out of the model below. */
-export const MUZZLE_Z = -0.47;
+const MUZZLE_Z = -0.47;
 
 /** A submachine gun that points along negative z, held at the origin. */
 export function gunModel(): Group {

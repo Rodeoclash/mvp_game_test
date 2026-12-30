@@ -130,9 +130,36 @@ fn floats<const N: usize>(bytes: &[u8]) -> [f32; N] {
 }
 
 impl Plan {
-    /// The zone that it places.
-    pub fn zone(&self) -> Option<Zone> {
-        self.event.and_then(|event| event.zone)
+    /// A plan that leaves the zone as it is.
+    pub fn of(frames: Vec<Frame>) -> Plan {
+        Plan {
+            event: None,
+            frames,
+        }
+    }
+
+    /// The zone that it places, and in which tick.
+    pub fn placement(&self) -> Option<(u16, Zone)> {
+        let event = self.event?;
+        Some((event.tick, event.zone?))
+    }
+
+    /// The same frames with this zone placed in that tick.
+    pub fn placing(self, tick: u16, zone: Zone) -> Plan {
+        let zone = Some(zone);
+        Plan {
+            event: Some(ZoneEvent { tick, zone }),
+            ..self
+        }
+    }
+
+    /// Whether a zone is up in a tick, the event of that one included. `is_watching` says
+    /// whether one is up as the slice begins.
+    pub fn is_zone_up(&self, tick: usize, is_watching: bool) -> bool {
+        match self.event {
+            Some(event) if usize::from(event.tick) <= tick => event.zone.is_some(),
+            _ => is_watching,
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -238,16 +265,11 @@ impl Plan {
     /// neither does anything nor has a zone up. `is_watching` says whether one is up as
     /// the slice begins.
     pub fn banks(&self, is_watching: bool, config: &Config) -> u16 {
-        let is_up = |tick: u16| match self.event {
-            Some(event) if event.tick <= tick => event.zone.is_some(),
-            _ => is_watching,
-        };
-        let is_idle = |tick: u16| {
-            let frame = self.frames.get(usize::from(tick));
-            frame.is_none_or(Frame::is_idle)
-        };
-        let ticks = 0..config.ticks_per_slice;
-        ticks.filter(|tick| is_idle(*tick) && !is_up(*tick)).count() as u16
+        let is_idle = |tick: usize| self.frames.get(tick).is_none_or(Frame::is_idle);
+        let ticks = 0..usize::from(config.ticks_per_slice);
+        ticks
+            .filter(|tick| is_idle(*tick) && !self.is_zone_up(*tick, is_watching))
+            .count() as u16
     }
 }
 
@@ -309,9 +331,7 @@ mod tests {
     }
 
     fn plan(frames: &[Frame]) -> Vec<u8> {
-        let frames = frames.to_vec();
-        let event = None;
-        Plan { event, frames }.encode()
+        Plan::of(frames.to_vec()).encode()
     }
 
     fn placed_at(tick: u16, anchor: [f32; 3], radius: f32) -> Option<ZoneEvent> {
@@ -409,10 +429,8 @@ mod tests {
         let bytes = plans.clone().map(|plan| plan.encode()).concat();
         let decode = |count| decode_all(&bytes, vec![0; count].into_iter(), &config);
         assert_eq!(decode(3).unwrap(), plans);
-        assert_eq!(
-            plans.map(|plan| plan.zone().is_some()),
-            [true, false, false]
-        );
+        let placed = plans.map(|plan| plan.placement().map(|(tick, _)| tick));
+        assert_eq!(placed, [Some(2), None, None]);
         for count in [2, 4] {
             assert_eq!(decode(count), Err(SimError::BadPlanEncoding));
         }

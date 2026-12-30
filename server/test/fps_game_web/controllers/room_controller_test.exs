@@ -1,7 +1,7 @@
 defmodule FpsGameWeb.RoomControllerTest do
   use FpsGameWeb.ConnCase, async: true
 
-  import FpsGameWeb.TestRooms
+  import FpsGame.TestRooms
 
   alias FpsGame.Rooms
 

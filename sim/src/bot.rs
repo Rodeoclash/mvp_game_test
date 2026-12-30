@@ -32,11 +32,11 @@ use crate::zone::{eye, facing, view_direction};
 pub enum Style {
     /// Never walks, and watches a large zone.
     Camper = 0,
-    /// Runs at the enemy and sidesteps when it is there, with a small zone.
+    /// Runs at the enemy, and stops close to it with the smallest zone.
     Rusher = 1,
-    /// Walks sideways all the time while it faces the enemy.
+    /// Walks sideways all the time with a small zone up while it faces the enemy.
     Strafer = 2,
-    /// Walks for the first half, then stands and shoots.
+    /// Walks for a quarter of the slice, then stands and shoots.
     Peeker = 3,
     /// A peeker that also throws a grenade at an enemy who does not see it whenever it
     /// can.
@@ -557,7 +557,7 @@ impl<'a> Bot<'a> {
         if !blasts.iter().any(is_caught) {
             return plan;
         }
-        plan.zone().map_or_else(Plan::default, |zone| {
+        plan.placement().map_or_else(Plan::default, |(_, zone)| {
             self.guard(zone.anchor.into(), zone.radius)
         })
     }
@@ -574,7 +574,7 @@ impl<'a> Bot<'a> {
         burst as f32 * config.stride(true) + (ticks - burst) as f32 * config.stride(false)
     }
 
-    /// The zone that it places, or `None` if it has about the same one up.
+    /// The zone to place there, or `None` if it has about the same one up, or no tick left.
     fn zone(&self, anchor: Vector, radius: f32) -> Option<Zone> {
         let config = &self.sim.config;
         let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
@@ -584,17 +584,17 @@ impl<'a> Bot<'a> {
                 && radius <= KEPT_SIZE * zone.radius
         });
         let anchor = anchor.into();
-        (!is_alike).then_some(Zone { anchor, radius })
+        (!is_alike && self.ticks > 0).then_some(Zone { anchor, radius })
     }
 
     /// Stands, places a zone at `anchor` for the rest of the slice, and turns there. If it
     /// has about the same one up, it holds that.
     pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
-        let zone = self.zone(anchor, radius).filter(|_| self.ticks > 0);
-        let zone = zone.map(Some);
-        Plan {
-            event: zone.map(|zone| ZoneEvent { tick: 0, zone }),
-            frames: self.turns(self.own, self.towards(&self.own, anchor), self.ticks),
+        let turns = self.turns(self.own, self.towards(&self.own, anchor), self.ticks);
+        let plan = Plan::of(turns);
+        match self.zone(anchor, radius) {
+            Some(zone) => plan.placing(0, zone),
+            None => plan,
         }
     }
 
@@ -610,9 +610,7 @@ impl<'a> Bot<'a> {
     ) -> Plan {
         let frames = walk(self, most);
         if goes_on && self.own.watch.is_some() && frames.len() == most {
-            let frames = walk(&self.lowered(), self.ticks);
-            let event = None;
-            return self.unburdened(Plan { event, frames });
+            return self.unburdened(Plan::of(walk(&self.lowered(), self.ticks)));
         }
         prefixed(&frames, then(&self.after(&frames)))
     }
@@ -1021,19 +1019,6 @@ impl<'a> Bot<'a> {
                 there.guard(there.mark_or_middle(&there.own, feet), radius),
             )
         };
-        let mut walker = *self;
-        let mut placed = None;
-        if style == Style::Strafer
-            && self.ticks > 0
-            && let Some(zone) = self.zone(target, radius)
-        {
-            placed = Some(ZoneEvent {
-                tick: 0,
-                zone: Some(zone),
-            });
-            let dedicated = self.ticks as u16;
-            walker.own.watch = Some(Watch { zone, dedicated });
-        }
         let ticks = match style {
             Style::Camper => 0,
             Style::Rusher => self.walk_ticks(),
@@ -1049,7 +1034,13 @@ impl<'a> Bot<'a> {
         }
 
         let comes_closer = i8::from(enemy.distance > PEEK_WITHIN);
-        let mut ghost = walker.ghost();
+        let mut ghost = self.ghost();
+        let is_strafer = style == Style::Strafer;
+        let zone = self.zone(target, radius).filter(|_| is_strafer);
+        if let Some(zone) = zone {
+            let dedicated = self.ticks as u16;
+            ghost.player.watch = Some(Watch { zone, dedicated });
+        }
         let mut frames = Vec::with_capacity(ticks);
         for tick in 0..ticks {
             let own = ghost.player;
@@ -1069,11 +1060,11 @@ impl<'a> Bot<'a> {
             ghost.step(frame);
             frames.push(frame);
         }
-        if style == Style::Strafer {
-            let event = placed;
-            return Plan { event, frames };
+        match zone {
+            Some(zone) => Plan::of(frames).placing(0, zone),
+            None if is_strafer => Plan::of(frames),
+            None => watches_after(&frames),
         }
-        watches_after(&frames)
     }
 }
 
@@ -1108,8 +1099,7 @@ mod tests {
                 // Then it falls.
                 let mut ghost = bot.ghost();
                 let ticks = frames.len() + 60;
-                let event = None;
-                ghost.play(&Plan { event, frames }, ticks);
+                ghost.play(&Plan::of(frames), ticks);
                 let landed = Vector::from(ghost.player.pos);
                 let is_off = flat(landed).distance(flat(end.pos.into())) > 0.3;
                 if is_off || (landed.y - to.y).abs() > sim.config.step_height {

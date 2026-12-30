@@ -10,13 +10,9 @@ defmodule FpsGame.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
-      compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
       dialyzer: [plt_local_path: "_build/plts", plt_core_path: "_build/plts"],
-      test_coverage: [
-        summary: [threshold: 85],
-        ignore_modules: [FpsGameWeb.Telemetry, FpsGameWeb.CoreComponents, FpsGameWeb.Layouts]
-      ]
+      test_coverage: [summary: [threshold: 85]]
     ]
   end
 
@@ -27,12 +23,6 @@ defmodule FpsGame.MixProject do
     [
       mod: {FpsGame.Application, []},
       extra_applications: [:logger, :runtime_tools]
-    ]
-  end
-
-  def cli do
-    [
-      preferred_envs: [precommit: :test]
     ]
   end
 
@@ -51,8 +41,6 @@ defmodule FpsGame.MixProject do
       {:phoenix_live_view, "~> 1.2.0"},
       {:lazy_html, ">= 0.1.0", only: :test},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
-      {:telemetry_metrics, "~> 1.0"},
-      {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
@@ -64,23 +52,11 @@ defmodule FpsGame.MixProject do
     ]
   end
 
-  # Aliases are shortcuts or tasks specific to the current project.
-  # For example, to install project dependencies and perform other setup tasks, run:
-  #
-  #     $ mix setup
-  #
-  # See the documentation for `Mix` for more info on aliases.
   defp aliases do
     [
-      setup: ["deps.get", "assets.setup", "assets.build"],
       "assets.setup": ["esbuild.install --if-missing"],
-      "assets.build": ["compile", "esbuild fps_game"],
-      "assets.deploy": [
-        "compile",
-        "esbuild fps_game --minify",
-        "phx.digest"
-      ],
-      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
+      "assets.build": ["esbuild fps_game"],
+      "assets.deploy": ["esbuild fps_game --minify", "phx.digest"]
     ]
   end
 end

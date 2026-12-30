@@ -2,7 +2,10 @@
 name: fps-game-e2e
 
 x-app: &app
-  build: .
+  build:
+    context: .
+    args:
+      BUILD_SHA: e2e0000000000000000000000000000000000000
   image: fps-game-e2e-app
 
 services:

@@ -40,7 +40,8 @@
 //! without one, 255 in the tick of the first shot and for as long as the target stays
 //! after that, and in between the ticks that it has aimed for, this one included, as a
 //! share of those that it needs and the one of the shot. As what it needs changes with
-//! its own speed and the angle to the target, that can also go down.
+//! its own speed, the distance to the anchor and the angle to the target, that can also go
+//! down.
 
 use rapier3d::prelude::Vector;
 

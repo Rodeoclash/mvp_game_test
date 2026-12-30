@@ -1,4 +1,4 @@
-defmodule FpsGameWeb.TestRooms do
+defmodule FpsGame.TestRooms do
   @moduledoc """
   Rooms that close when the test ends.
   """

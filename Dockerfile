@@ -82,6 +82,10 @@ WORKDIR /app
 RUN mkdir demos && chown nobody /app demos
 COPY --from=build --chown=nobody:root /app/_build/prod/rel/fps_game ./
 
+# The full git commit, which the recorded matches name. Late, so that it leaves the layers above cached.
+ARG BUILD_SHA=dev
+ENV BUILD_SHA=${BUILD_SHA}
+
 USER nobody
 
 EXPOSE 4000

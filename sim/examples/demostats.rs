@@ -10,7 +10,8 @@
 //! - `people=<style>`: takes the bots of this style for people, to try the comparison
 //!   before there are demos of people.
 //!
-//! A demo that does not give the hashes it was recorded with is named and left out.
+//! A demo that does not give the hashes it was recorded with is named and left out, with
+//! the build that recorded it, as far as that is known.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -92,6 +93,7 @@ fn files(path: &Path) -> Result<Vec<PathBuf>> {
 
 /// What there is to tell of one demo.
 struct Told {
+    build: String,
     map: String,
     scale: f32,
     slices: usize,
@@ -108,6 +110,11 @@ fn tell(path: &Path, options: &Options) -> std::result::Result<Option<Told>, Str
     if options.map.as_ref().is_some_and(|map| *map != demo.map) {
         return Ok(None);
     }
+    let told = play_again(&demo, options);
+    told.map(Some).map_err(|problem| demo.left_out(&problem))
+}
+
+fn play_again(demo: &Demo, options: &Options) -> std::result::Result<Told, String> {
     let mut seats = demo.seats()?;
     for who in &mut seats {
         if options.people.is_some_and(|style| *who == Who::Bot(style)) {
@@ -124,14 +131,15 @@ fn tell(path: &Path, options: &Options) -> std::result::Result<Option<Told>, Str
         predictor.slice(&slice);
         away += slice.away.iter().filter(|away| **away).count();
     })?;
-    Ok(Some(Told {
-        map: demo.map,
+    Ok(Told {
+        build: demo.build().to_owned(),
+        map: demo.map.clone(),
         scale: rules.arena_scale,
         slices: demo.slices.len(),
         away,
         measured: observer.finish(),
         scores: predictor.scores,
-    }))
+    })
 }
 
 /// Bots in the place of the people of one match.
@@ -272,6 +280,14 @@ fn main() -> Result<()> {
     );
     if told.is_empty() {
         return Err("no demo to tell about".into());
+    }
+    let mut builds: BTreeMap<&str, usize> = BTreeMap::new();
+    for one in &told {
+        *builds.entry(&one.build).or_default() += 1;
+    }
+    println!("Recorded by build:");
+    for (build, demos) in builds {
+        println!("  {build}: {demos} demos");
     }
 
     let mut overall = Vec::new();

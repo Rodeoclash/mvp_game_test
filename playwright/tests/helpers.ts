@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 // Software rendering is slow, and time in the sandbox slows down with it.
 export const PHASE_TIMEOUT_MS = 30_000;
@@ -21,6 +21,14 @@ export function watchProblems(page: Page, problems: string[] = []): string[] {
   });
   page.on("pageerror", (error) => problems.push(error.message));
   return problems;
+}
+
+/** Saves what `page` shows, for people to look at. */
+export async function shoot(page: Page, name: string): Promise<void> {
+  const { project } = test.info();
+  await page.screenshot({
+    path: `test-results/${name}-${project.name}.png`,
+  });
 }
 
 export async function expectPhase(page: Page, phase: string): Promise<void> {
@@ -54,7 +62,7 @@ export const PHASE = '[data-testid="phase"]';
  * Makes the page believe that the canvas, which the mouse is moved to, has the
  * pointer lock. The real mouse must not move after this, or the view turns.
  */
-export async function fakeLock(page: Page): Promise<void> {
+async function fakeLock(page: Page): Promise<void> {
   if (await page.evaluate(() => document.pointerLockElement !== null)) return;
   await page.mouse.move(640, 360);
   // The event for that can come late, and would count as a turn.
@@ -70,7 +78,7 @@ export async function fakeLock(page: Page): Promise<void> {
 }
 
 /** Moves the mouse as if the canvas had the pointer lock. */
-export async function moveMouse(page: Page, movementX: number, movementY = 0) {
+async function moveMouse(page: Page, movementX: number, movementY = 0) {
   await fakeLock(page);
   await page.evaluate(
     ([x, y]) => {
@@ -137,20 +145,19 @@ export async function tapFor(
 }
 
 /**
- * Turns the wheel until the element `readout` says `text`: up is away from the
- * user, for a larger zone.
+ * Turns the wheel until the text of the element `readout` matches: up is away from
+ * the user, for a larger zone.
  */
 export async function wheelTo(
   page: Page,
   readout: string,
-  text: string | RegExp,
+  text: RegExp,
   direction: "up" | "down",
 ): Promise<void> {
   const element = page.getByTestId(readout);
   await expect(async () => {
     const shown = (await element.textContent()) ?? "";
-    const isDone = typeof text === "string" ? shown === text : text.test(shown);
-    if (!isDone) {
+    if (!text.test(shown)) {
       await page.mouse.wheel(0, direction === "up" ? -100 : 100);
       await waitForFrames(page, 2);
     }
@@ -196,19 +203,26 @@ export async function look(
     .toBeLessThan(0.05);
 }
 
-/** Puts the smallest zone under the crosshair. */
-export async function placeZone(page: Page): Promise<void> {
+async function click(page: Page, button: "left" | "right"): Promise<void> {
   await fakeLock(page);
-  await page.mouse.down();
-  await page.mouse.up();
+  await page.mouse.down({ button });
+  await page.mouse.up({ button });
+}
+
+/** Presses the right button in the view, which takes something back. */
+export async function rightClick(page: Page): Promise<void> {
+  await click(page, "right");
+}
+
+/** Puts a zone up under the crosshair. */
+export async function placeZone(page: Page): Promise<void> {
+  await click(page, "left");
   await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
 /** Takes back the zone of the plan, or drops the one from the last slice. */
 export async function takeBackZone(page: Page): Promise<void> {
-  await fakeLock(page);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up({ button: "right" });
+  await rightClick(page);
   await expect(page.getByTestId("zone-status")).toHaveText("not placed");
 }
 
@@ -221,13 +235,11 @@ export async function armThrow(page: Page, degrees: number): Promise<void> {
 
 /** Makes the throw that is armed at this point of the plan. */
 export async function makeThrow(page: Page): Promise<void> {
-  await fakeLock(page);
-  await page.mouse.down();
-  await page.mouse.up();
+  await click(page, "left");
   await expect(page.getByTestId("grenade-status")).toHaveText("set");
 }
 
-export interface Arc {
+interface Arc {
   start: number[];
   end: number[];
   points: number;
@@ -255,7 +267,7 @@ export async function aimMeter(page: Page): Promise<number | null> {
   return text ? Number(text) : null;
 }
 
-export interface Trail {
+interface Trail {
   player: number;
   start: number[];
   end: number[];
@@ -277,6 +289,22 @@ export async function drawnTrails(page: Page): Promise<Trail[]> {
       died: places[6] === 1,
       firstTick: places[7],
     };
+  });
+}
+
+/** Lets `change` edit the JSON that `page` gets from `url`. */
+export async function editJson<T>(
+  page: Page,
+  url: string | RegExp,
+  change: (json: T) => void,
+): Promise<void> {
+  await page.route(url, async (route) => {
+    // Firefox accepts zstd, which Playwright cannot decode.
+    const headers = { ...route.request().headers(), "accept-encoding": "gzip" };
+    const response = await route.fetch({ headers });
+    const json: T = await response.json();
+    change(json);
+    await route.fulfill({ response, json });
   });
 }
 
