@@ -184,14 +184,16 @@ export class View {
       arcEnd: arc ? text(arc.end) : "",
       arcMark: arc ? this.#onScreen(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),
-      // The player, the start, the end, and whether it died there, of each.
+      // The player, the start, the end, whether it died there, and the tick that it
+      // begins at, of each.
       trails: this.#trails.drawn
-        .map(({ player, path, died }) =>
+        .map(({ player, firstTick, path, died }) =>
           [
             player,
             text(path[0]),
             text(path[path.length - 1]),
             Number(died),
+            firstTick,
           ].join(" "),
         )
         .join(", "),

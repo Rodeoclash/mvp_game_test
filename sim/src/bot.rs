@@ -1,5 +1,5 @@
 //! Bots: plans that follow from what a bot sees as its slice begins, from where the
-//! others went in the slice before, as [`crate::trail`] shows it to everyone, and from
+//! others went in the slice before, as far as [`crate::trail`] shows it to it, and from
 //! what it remembers, so that the same arguments always give the same plan.
 //!
 //! [`view`] cuts a state down to what a bot sees, and nothing here, in
@@ -222,8 +222,8 @@ pub struct Bot<'a> {
     pub ticks: usize,
     /// Which way it sidesteps first: 1 for right, -1 for left.
     pub side: i8,
-    /// Where the others went in the slice before, if it knows that.
-    pub trails: Option<&'a [Trail]>,
+    /// Where the others went in the slice before, as far as it had them in sight.
+    pub trails: &'a [Trail],
 }
 
 /// The enemy that a bot deals with.
@@ -260,7 +260,7 @@ pub fn side_of(state: &State, index: usize) -> i8 {
 pub fn plan(
     sim: &Sim,
     state: &State,
-    trails: Option<&[Trail]>,
+    trails: &[Trail],
     index: usize,
     style: Style,
     skill: &Skill,
@@ -301,42 +301,43 @@ impl<'a> Bot<'a> {
             own: state.players[index],
             ticks: sim.config.ticks_per_slice.into(),
             side,
-            trails: None,
+            trails: &[],
         }
     }
 
     /// Takes in what it gets to know as the slice begins.
     pub fn update(&self, memory: &mut Memory, walks: bool) {
-        let someone = |feet: Vector| Player::standing_at(feet.into());
         let news = News {
             seen: self.state,
             trails: self.trails,
-            is_in_view: &|feet| is_body_in_view(self.sim, &self.own, &someone(feet)),
             is_in_sight: &|feet| self.is_seen_at(feet, &self.own),
             full_health: self.sim.config.player_health,
         };
         memory.update(&news, &self.sim.spawns, walks);
     }
 
-    /// Where the player at `index` went in the slice before, if it did and is alive.
+    /// The pieces of the way that the player at `index` went in the slice before.
+    pub fn trails_of(&self, index: usize) -> impl DoubleEndedIterator<Item = &'a Trail> {
+        let trails = self.trails.iter();
+        trails.filter(move |trail| trail.player == index)
+    }
+
+    /// The last of them, unless it saw that player die.
     pub fn trail_of(&self, index: usize) -> Option<&'a Trail> {
-        let mut trails = self.trails?.iter();
-        trails.find(|trail| trail.player == index && !trail.died)
+        self.trails_of(index)
+            .next_back()
+            .filter(|trail| !trail.died)
     }
 
-    /// Whether the player at `index` is known to have stood still in the slice before.
-    /// It may also have died there.
-    pub fn has_stood(&self, index: usize) -> bool {
-        let has_none = |trails: &[Trail]| trails.iter().all(|trail| trail.player != index);
-        self.trails.is_some_and(has_none)
-    }
-
-    /// Where the player at `index`, who is at `feet`, would be after half of the slice if
-    /// it went on the way that its trail ends, but not through walls.
+    /// Where the player at `index`, who is at `feet` or was seen there last, would be after
+    /// half of the slice if it went on the way that its trail ends, but not through walls.
     pub fn soon(&self, index: usize, feet: Vector) -> Vector {
         let Sim { config, level, .. } = self.sim;
-        let velocity = self.trail_of(index).map_or(Vector::ZERO, Trail::velocity);
-        let way = flat(velocity) * (f32::from(config.ticks_per_slice) / 2.0);
+        let Some(trail) = self.trail_of(index) else {
+            return feet;
+        };
+        let ticks = f32::from(config.ticks_per_slice) / 2.0 + trail.ticks_ago(config) as f32;
+        let way = flat(trail.velocity()) * ticks;
         let length = way.length();
         if length < ARRIVED {
             return feet;
@@ -450,7 +451,7 @@ impl<'a> Bot<'a> {
             // Nor at someone out of view who is on the way to somewhere else.
             let is_there = || !target.is_hidden || target.soon == target.player.pos;
             matches!(style, Style::Sieger | Style::Adaptive)
-                && (memory.is_fresh(target.index) || self.has_stood(target.index))
+                && memory.is_fresh(target.index)
                 && is_unnoticed()
                 && is_there()
         }) && let Some((frames, blast)) = self.throw(&target.player)

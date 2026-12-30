@@ -1,9 +1,9 @@
 //! The bot that plays like a person. Four things set it apart from the adaptive one,
 //! whose tactics and forecast it uses, see [`crate::adaptive`]:
 //!
-//! 1. For every enemy out of view it has a [`Belief`] of where that one may be. A trail
-//!    tells that for sure, and without one the enemy has not left the place. From there it
-//!    thinks on to the middle of the slice, and watches where somebody is likely to show
+//! 1. For every enemy out of view it has a [`Belief`] of where that one may be. It
+//!    starts from where that one was in sight last, spreads with the time since, and goes on
+//!    to the middle of the slice. The bot watches where somebody is likely to show
 //!    first, not only whom it sees.
 //! 2. It has a goal for several slices: to hunt, to flank, to hold a place, to recover
 //!    out of sight, or to deny a place with a grenade. It picks one by playing each
@@ -91,11 +91,8 @@ const STAYS: f32 = 0.15;
 const STILL_STAYS: f32 = 0.3;
 const HOLDS_STAYS: f32 = 0.15;
 const RETURNS_STAYS: f32 = 0.35;
-/// What is added for one who has just stood still for a whole slice, perhaps to stay
-/// hidden, what is left for one who is on the move, and the most that it can be.
-const STOOD_STAYS: f32 = 0.2;
+/// What is left of that for one who is on the move.
 const MOVING_STAYS: f32 = 0.5;
-const MOST_STAYS: f32 = 0.9;
 /// How much somebody's haunts, a tendency to rush, and the way that a trail ends draw them
 /// along.
 const HAUNT_PULL: f32 = 3.0;
@@ -378,13 +375,9 @@ impl Mind {
             .map(|patch| is_body_in_view(sim, &own, &someone_at(patch.feet, &own)))
             .collect();
         let reborn = self.reborn(bot);
-        let trail_of = |index: usize| {
-            let mut trails = bot.trails.unwrap_or_default().iter();
-            trails.find(|trail| trail.player == index)
-        };
         let others = || (0..seen.len()).filter(|index| *index != bot.index);
-        // Those of whom neither a trail nor the view tells where they are.
-        let is_at_large = |index: &usize| !is_in_view(*index) && trail_of(*index).is_none();
+        // Those of whom neither a trail nor the view tells where they are now.
+        let is_at_large = |index: &usize| !is_in_view(*index) && !bot.is_settled(*index);
         let at_large = others().filter(is_at_large).count();
 
         // Who can have hurt it: who sees where it is, or where it was. Most fights are
@@ -398,17 +391,15 @@ impl Mind {
         };
         let hurt_from: Option<Vec<f32>> = (is_hurt && !sees_anyone)
             .then(|| patches.iter().map(|patch| sees_it(patch.feet)).collect());
-        // Of those with a trail, whoever came by such a place.
+        // Of the others, whoever came by such a place.
+        let places_of = |index: usize| {
+            let trails = bot.trails_of(index);
+            trails.flat_map(|trail| trail.path.iter().step_by(TRAIL_STEP))
+        };
         let suspects = if hurt_from.is_some() {
-            let came_by = |trail: &&Trail| {
-                let mut places = trail.path.iter().step_by(TRAIL_STEP);
-                places.any(|feet| sees_it(*feet) > 0.0)
-            };
-            bot.trails
-                .unwrap_or_default()
-                .iter()
-                .filter(came_by)
-                .count()
+            let came_by = |index: &usize| places_of(*index).any(|feet| sees_it(*feet) > 0.0);
+            let settled = others().filter(|index| bot.is_settled(*index));
+            settled.filter(came_by).count()
         } else {
             0
         };
@@ -427,12 +418,9 @@ impl Mind {
                 // Not on the other side of a wall beside it.
                 aside.length() < nav.patch_size() && sim.level.cast_ray(eye, aside, 1.0).is_none()
             };
-            let is_known = others().any(|index| match trail_of(index) {
-                Some(trail) => {
-                    let mut places = trail.path.iter().step_by(TRAIL_STEP);
-                    places.any(|feet| is_on_line(*feet))
-                }
-                None => is_in_view(index) && is_on_line(seen[index].pos.into()),
+            let is_known = others().any(|index| {
+                places_of(index).any(|feet| is_on_line(*feet))
+                    || is_in_view(index) && is_on_line(seen[index].pos.into())
             });
             let weigh = |feet: Vector| if is_on_line(feet) { 1.0 } else { 0.0 };
             (!is_known)
@@ -442,8 +430,7 @@ impl Mind {
         let bullets = bullets.filter(|bullet| usize::from(bullet.owner) != bot.index);
         let bullets: Vec<Vec<f32>> = bullets.filter_map(origins).collect();
 
-        // Only needed for those whom no trail tells of.
-        let to_own = bot.trails.is_none().then(|| bot.patches_to_own());
+        let to_own = bot.patches_to_own();
         let elapsed = bot.state.slice_index.wrapping_sub(before.slice_index);
         let ticks = f32::from(config.ticks_per_slice) * elapsed as f32;
         let is_standing = flat(Vector::from(own.pos) - Vector::from(was.pos)).length()
@@ -470,50 +457,38 @@ impl Mind {
                 tend(&mut opponent.throws, thrown.is_some());
             }
 
-            let trail = trail_of(index);
-            if let Some(trail) = trail {
-                opponent.follow(sim, trail);
-            } else if bot.has_stood(index) {
-                opponent.streak = opponent.streak.saturating_add(1);
+            let trail = bot.trails_of(index).next_back();
+            if trail.is_some() {
+                opponent.follow(bot, index);
             }
             if is_in_view(index) {
                 has_news |= !was_in_view(index);
                 if let Some(patch) = nav.patch_at(player.pos.into()) {
                     opponent.belief = Belief::at(patch, patches.len());
-                    if bot.trails.is_none() {
+                    if trail.is_none() {
                         opponent.sight(sim, patch, before.last_seen_at(index), player);
-                    } else if trail.is_none() {
-                        opponent.haunts[patch] = opponent.haunts[patch].saturating_add(HAUNT);
                     }
                 }
                 continue;
             }
-            if let Some(trail) = trail {
-                let end = nav.patch_at(trail.end()).filter(|_| !trail.died);
-                opponent.belief =
-                    end.map_or_else(|| reborn.clone(), |patch| Belief::at(patch, patches.len()));
-                if trail.died {
-                    opponent.belief.clear(&empty);
-                }
+            if trail.is_some_and(|trail| trail.died) {
+                opponent.belief = reborn.clone();
+                opponent.belief.clear(&empty);
                 continue;
             }
-            if let Some(to_own) = &to_own {
-                opponent.end_streak();
-                let habits = lessons.habits(index);
-                opponent.belief = opponent.later(bot, index, habits, to_own, ticks);
-                opponent.belief.mix(&reborn, deaths[index]);
-            } else {
-                // It has stood still, or has died there. A step or two are no trail.
-                opponent.belief.mix(&reborn, deaths[index]);
-                if !opponent.belief.fits(&empty) {
-                    opponent
-                        .belief
-                        .spread(nav, 1.5 * nav.patch_size(), 0.0, |_, _| 1.0);
-                }
-                if !opponent.belief.fits(&empty) {
-                    opponent.belief = reborn.clone();
+            let end = trail.and_then(|trail| nav.patch_at(trail.end()));
+            if let Some(end) = end {
+                opponent.belief = Belief::at(end, patches.len());
+                if bot.is_settled(index) {
+                    continue;
                 }
             }
+            // It may have stood still or gone anywhere, since it was in sight last if it was.
+            opponent.end_streak();
+            let ticks = trail.map_or(ticks, |trail| trail.ticks_ago(config) as f32);
+            let habits = lessons.habits(index);
+            opponent.belief = opponent.later(bot, index, habits, &to_own, ticks);
+            opponent.belief.mix(&reborn, deaths[index]);
             let belief = &mut opponent.belief;
             belief.clear(&empty);
 
@@ -559,8 +534,8 @@ impl Mind {
         has_news
     }
 
-    /// How likely each player is to have died in the slice before, by its trail and by
-    /// what everyone has scored since.
+    /// How likely each player is to have died in the slice before, by what it saw of that and
+    /// by what everyone has scored since.
     fn deaths(&self, bot: &Bot, before: &Memory, has_died: bool) -> Vec<f32> {
         let seen = &bot.state.players;
         let scored: Vec<i32> = self
@@ -570,12 +545,9 @@ impl Mind {
             .map(|(opponent, player)| player.frags.saturating_sub(opponent.frags).max(0))
             .collect();
         let was_in_view = |index: usize| before.in_view(index).is_some();
-        let trails = bot.trails.unwrap_or_default();
-        let known = || trails.iter().filter(|trail| trail.died);
-        let is_unclear = |index: usize| {
-            let has_trail = trails.iter().any(|trail| trail.player == index);
-            index != bot.index && !seen[index].is_alive() && !has_trail
-        };
+        let known = || bot.trails.iter().filter(|trail| trail.died);
+        let is_unclear =
+            |index: usize| index != bot.index && !seen[index].is_alive() && !bot.is_settled(index);
         let count = |is_it: &dyn Fn(usize) -> bool| {
             (0..seen.len()).filter(|index| is_it(*index)).count() as i32
         };
@@ -622,10 +594,10 @@ impl Mind {
         let sim = bot.sim;
         let mut weights = vec![0.0; sim.nav.patches().len()];
         let in_view = bot.state.players.iter().filter(|player| player.is_alive());
-        let trails = bot.trails.unwrap_or_default().iter();
+        let others = (0..bot.state.players.len()).filter_map(|index| bot.trail_of(index));
         let living: Vec<Vector> = in_view
             .map(|player| player.pos.into())
-            .chain(trails.filter(|trail| !trail.died).map(Trail::end))
+            .chain(others.map(Trail::end))
             .collect();
         let nearest = |pos: [f32; 3]| {
             let distances = living.iter().map(|feet| feet.distance(pos.into()));
@@ -653,26 +625,43 @@ impl Bot<'_> {
         let own_patch = nav.patch_at(self.own.pos.into());
         nav.patch_distances(own_patch.into_iter(), f32::INFINITY)
     }
+
+    /// Whether the trail of the player at `index` tells what has become of it: it was in
+    /// sight up to the end of the slice, or up to its death.
+    fn is_settled(&self, index: usize) -> bool {
+        let last = self.trails_of(index).next_back();
+        last.is_some_and(|trail| trail.died || trail.ticks_ago(&self.sim.config) == 0)
+    }
 }
 
 impl Opponent {
-    /// Learns from where it went in the slice before.
-    fn follow(&mut self, sim: &Sim, trail: &Trail) {
-        let nav = &sim.nav;
+    /// Learns from where it went in the slice before, as the player at `index`, as far as
+    /// the bot had it in sight.
+    fn follow(&mut self, bot: &Bot, index: usize) {
+        let Sim { config, nav, .. } = bot.sim;
         self.end_streak();
-        let most = sim.config.stride(true) * (trail.path.len() - 1).max(1) as f32;
-        let pace = (255.0 * trail.length() / most).clamp(1.0, 255.0);
-        self.pace = if self.pace == 0 {
-            pace as u8
-        } else {
-            ((3.0 * f32::from(self.pace) + pace) / 4.0) as u8
-        };
-        if let Some(end) = nav.patch_at(trail.end()).filter(|_| !trail.died) {
+        let steps: usize = bot.trails_of(index).map(|trail| trail.path.len() - 1).sum();
+        // A glimpse does not tell how fast it goes.
+        if steps >= TRAIL_STEP {
+            let length: f32 = bot.trails_of(index).map(Trail::length).sum();
+            let most = config.stride(true) * steps as f32;
+            let pace = (255.0 * length / most).clamp(1.0, 255.0);
+            self.pace = if self.pace == 0 {
+                pace as u8
+            } else {
+                ((3.0 * f32::from(self.pace) + pace) / 4.0) as u8
+            };
+        }
+        if let Some(trail) = bot.trail_of(index).filter(|_| bot.is_settled(index))
+            && let Some(end) = nav.patch_at(trail.end())
+        {
             let is_back = self.haunts[end] >= HAUNT / 2;
             tend(&mut self.returns, is_back);
         }
-        let places = trail.path.iter().step_by(TRAIL_STEP).copied();
-        let places = places.chain([trail.end()]);
+        let places = bot.trails_of(index).flat_map(|trail| {
+            let places = trail.path.iter().step_by(TRAIL_STEP).copied();
+            places.chain([trail.end()])
+        });
         self.haunt(places.filter_map(|feet| nav.patch_at(feet)).collect());
     }
 
@@ -728,8 +717,6 @@ impl Opponent {
             + RETURNS_STAYS * share(self.returns);
         let stay = if way != Vector::ZERO {
             MOVING_STAYS * stay
-        } else if bot.has_stood(index) {
-            stay + STOOD_STAYS
         } else {
             stay
         };
@@ -743,7 +730,7 @@ impl Opponent {
         let patches = nav.patches();
         let mut belief = self.belief.clone();
         let reach = ticks * config.stride(true) * pace;
-        belief.spread(nav, reach, stay.min(MOST_STAYS), |from, to| {
+        belief.spread(nav, reach, stay, |from, to| {
             let comes = if to_own[to] < to_own[from] {
                 1.0 + RUSH_PULL * rushes
             } else {
@@ -778,16 +765,16 @@ pub fn plan(bot: &Bot, skill: &Skill, memory: &[u8]) -> (Plan, Vec<u8>) {
     });
 
     lessons.learn(&memory, bot);
-    // Whoever moves shows everyone where it is.
+    // Whoever moves shows where it is to those who have it in sight.
     let moved = Vector::from(memory.own().pos).distance(bot.own.pos.into());
-    let is_known = bot.trails.is_some() && moved >= sim.config.trail_min_distance;
+    let has_moved = moved >= sim.config.trail_min_distance;
     let is_new = is_first || memory.slice_index != seen.slice_index;
     // The same state again tells it nothing.
     let is_surprised = is_new && mind.observe(bot, &memory, &lessons, skill);
     bot.update(&mut memory, true);
     let plan = if bot.own.is_alive() {
         let mut thinker = Thinker::new(bot, &memory, &mut mind, &mut lessons, skill);
-        thinker.is_known = is_known;
+        thinker.has_moved = has_moved;
         thinker.act(is_surprised)
     } else {
         Plan::default()
@@ -819,8 +806,8 @@ struct Thinker<'a> {
     mind: &'a mut Mind,
     lessons: &'a mut Lessons,
     skill: &'a Skill,
-    /// Whether the others know where it is, as it left a trail.
-    is_known: bool,
+    /// Whether it left a trail for those who had it in sight.
+    has_moved: bool,
     /// Where those out of view may be in the middle of the slice, by player. `None` for
     /// the others.
     soon: Vec<Option<Belief>>,
@@ -870,7 +857,7 @@ impl<'a> Thinker<'a> {
             mind,
             lessons,
             skill,
-            is_known: false,
+            has_moved: false,
             soon,
             spots,
             ways,
@@ -1349,7 +1336,9 @@ impl<'a> Thinker<'a> {
                 };
             }
         }
-        if self.is_known || self.lessons.quiet() == 0 {
+        // Whom it had in sight had it in sight as well.
+        let is_known = self.has_moved && self.bot.trail_of(player).is_some();
+        if is_known || self.lessons.quiet() == 0 {
             return own;
         }
         let roll = self.dice(7 + player as u8).unit();
@@ -1727,7 +1716,7 @@ mod tests {
 
     /// Plans for player 0. Returns its new memory, too, and its mind.
     fn plan_with(sim: &Sim, state: &State, skill: &Skill, memory: &[u8]) -> (Plan, Vec<u8>, Mind) {
-        let (plan, memory) = crate::bot::plan(sim, state, None, 0, Style::Human, skill, memory);
+        let (plan, memory) = crate::bot::plan(sim, state, &[], 0, Style::Human, skill, memory);
         let count = state.players.len();
         let (_, more) = Memory::decode(&memory, 0, count).unwrap();
         let (mind, _) = Mind::decode(more, count, sim.nav.patches().len()).unwrap();
@@ -1747,7 +1736,7 @@ mod tests {
             (_, memory) = crate::bot::plan(
                 sim,
                 &state,
-                Some(*trails),
+                trails,
                 0,
                 Style::Human,
                 &Skill::AVERAGE,
@@ -1764,13 +1753,14 @@ mod tests {
         let back = |tick: usize| Vector::X * (0.1 * (59 - tick) as f32);
         Trail {
             player: 1,
+            first_tick: 0,
             path: (0..60).map(|tick| end - back(tick)).collect(),
             died: false,
         }
     }
 
     #[test]
-    fn a_trail_tells_where_somebody_is_and_no_trail_that_it_is_still_there() {
+    fn a_trail_tells_where_somebody_is_and_without_one_it_may_have_gone_anywhere() {
         let sim = sim();
         let trail = eastward(IN_THE_EAST.into());
         let around = |mind: &Mind| believed(&sim, mind, near(IN_THE_EAST, 2.0));
@@ -1778,10 +1768,20 @@ mod tests {
         assert!(around(&start) < 0.1);
         let shown = told(&sim, &[std::slice::from_ref(&trail)]);
         assert!(around(&shown) > 0.99);
-        // It forgets a little of that in every slice, but does not think it gone.
-        let hidden = told(&sim, &[std::slice::from_ref(&trail), &[], &[], &[]]);
-        assert!(around(&hidden) > 0.8, "{}", around(&hidden));
-        assert_eq!(hidden.opponents[1].streak, 3);
+        // Nothing shown is nothing known.
+        let hidden = told(&sim, &[std::slice::from_ref(&trail), &[], &[]]);
+        assert!(around(&hidden) < 0.5, "{}", around(&hidden));
+        assert_eq!(hidden.opponents[1].streak, 0);
+        // Out of sight half-way through the slice, it is somewhere from there on.
+        let lost = Trail {
+            path: trail.path[..30].to_vec(),
+            ..trail.clone()
+        };
+        let lost = told(&sim, &[&[lost]]);
+        let place = [0.0, 0.0, 13.5];
+        let run = 30.0 * sim.config.stride(true) + 2.0 * sim.nav.patch_size();
+        assert!(believed(&sim, &lost, near(place, run)) > 0.9);
+        assert!(believed(&sim, &lost, near(place, 2.0)) < 0.8);
         // It has seen the way and the pace: 6 m, where a burst makes 10.5 m.
         let opponent = &shown.opponents[1];
         let between = sim.nav.patch_at(Vector::new(0.0, 0.0, 13.5)).unwrap();
@@ -1812,7 +1812,7 @@ mod tests {
         let mind = told(&sim, &[&trails]);
         let later = |trails: &[Trail]| {
             let bot = Bot {
-                trails: Some(trails),
+                trails,
                 ..Bot::new(&sim, &seen, 0, 1)
             };
             let habits = Habits::default();
@@ -1826,9 +1826,13 @@ mod tests {
         };
         let (ahead, behind) = later(&trails);
         assert!(ahead > 2.0 * behind && ahead > 0.3, "{ahead} {behind}");
-        // Whoever has stopped more likely stays.
-        let (east, west) = later(&[]);
-        assert!(east + west < ahead + behind, "{east} {west}");
+        // Of whoever has stopped nobody knows which way it goes next, if it does.
+        let stopped = Trail {
+            path: [IN_THE_EAST.into(); 60].to_vec(),
+            ..eastward(IN_THE_EAST.into())
+        };
+        let (east, west) = later(&[stopped]);
+        assert!(east < ahead && west > behind, "{east} {west}");
     }
 
     /// The minds after each of these states, one slice after the other.

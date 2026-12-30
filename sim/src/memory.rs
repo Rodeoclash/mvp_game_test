@@ -12,7 +12,7 @@
 //! - `age: u8`, how many slices ago that was, or 255 if it does not know anything. The
 //!   record of its own seat is about itself and always 0 slices old,
 //! - `is_seen: u8`, 1 if the player was in view then, or 0 if only its trail told where
-//!   it was. Then the yaw is the way that it went, and the health what it was before.
+//!   it was last. Then the yaw is the way that it went, and the health what it was before.
 //!
 //! Then comes what only an adaptive or a human bot remembers, see [`crate::adaptive`] and
 //! [`crate::human`]. It is empty for the others. At the end is a `u64` checksum of everything before it. A
@@ -119,12 +119,10 @@ impl Sighting {
 pub struct News<'a> {
     /// What is in its view.
     pub seen: &'a State,
-    /// Where the others went in the slice before, if there was one. Whoever is not
-    /// among them has stood still, or was killed where it stood.
-    pub trails: Option<&'a [Trail]>,
-    /// Whether it would see somebody who stands at a place, and whether it would if it
-    /// turned there.
-    pub is_in_view: &'a dyn Fn(Vector) -> bool,
+    /// Where the others went in the slice before, as far as it had them in sight. Of
+    /// whoever is not among them it knows nothing new.
+    pub trails: &'a [Trail],
+    /// Whether it would see somebody who stands at a place if it turned there.
     pub is_in_sight: &'a dyn Fn(Vector) -> bool,
     pub full_health: u32,
 }
@@ -218,8 +216,8 @@ impl Memory {
                 has_lead |= index != self.seat;
                 continue;
             }
-            let mut all = trails.unwrap_or_default().iter();
-            if let Some(trail) = all.find(|trail| trail.player == index) {
+            // The last piece of its way.
+            if let Some(trail) = trails.iter().rfind(|trail| trail.player == index) {
                 *sighting = sighting.followed(trail, news.full_health);
                 // Whoever is in sight from here may be the one who has hurt it.
                 has_lead |= !trail.died && (news.is_in_sight)(trail.end());
@@ -231,16 +229,10 @@ impl Memory {
             let was_in_view = sighting.was_in_view();
             sighting.age = sighting.age.saturating_add(elapsed);
             let is_near = distance(sighting.pos, own.pos) < REACHED;
-            // Without a trail it is still there, unless the bot looks at the place.
-            let is_gone = if trails.is_some() {
-                (news.is_in_view)(sighting.pos.into())
-            } else {
-                is_near
-            };
             // Whoever it has just killed is somewhere else.
             let is_killed = was_in_view && has_scored;
             is_passed |= was_in_view && is_near && !is_killed;
-            if is_gone || is_killed || sighting.age > FORGOTTEN_AFTER {
+            if is_near || is_killed || sighting.age > FORGOTTEN_AFTER {
                 *sighting = NOTHING;
             }
             has_lead |= sighting.is_seen && sighting.age <= 1;

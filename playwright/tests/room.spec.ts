@@ -415,37 +415,46 @@ test("one player and a bot play a match", async ({ lobbyOf }) => {
   await playSlice(pages, 1);
 });
 
-test("a trail shows where a bot went in the last slice", async ({
-  lobbyOf,
+test("a trail shows where a player in sight went in the last slice", async ({
+  matchOf,
 }, testInfo) => {
-  const pages = await lobbyOf("Ann");
-  const [ann] = pages;
-  await addBot(ann, "rusher");
-  await startMatch(pages);
-  expect(await drawnTrails(ann)).toEqual([]);
-  // From (-16, -14), looking east, to the bot in the opposite corner.
-  await look(ann, 44, 2);
+  const pages = await matchOf("Ann", "Bob", "Cid");
+  const [ann, bob, cid] = pages;
+  expect(await drawnTrails(cid)).toEqual([]);
+  await faceEachOther(bob, cid);
   await playSlice(pages, 0);
+  // Bob came into sight on the way, and nobody has seen how he set out.
+  const [arrival, ...rest] = await drawnTrails(cid);
+  expect(rest).toEqual([]);
+  expect(arrival).toMatchObject({ player: 1, died: false });
+  expect(arrival.firstTick).toBeGreaterThan(0);
+  expect(between(arrival.end, [17, 0, 13.3])).toBeLessThan(0.05);
+  expect(between(arrival.start, arrival.end)).toBeLessThan(4);
 
-  const trails = await drawnTrails(ann);
+  // West, towards Cid, who stands still.
+  const start = await position(bob);
+  await tapFor(bob, "KeyW", 20);
+  await waitForFrames(bob, 5);
+  const planned = await position(bob);
+  await playSlice(pages, 1);
+  const trails = await drawnTrails(cid);
   expect(trails).toHaveLength(1);
-  const [{ player, start, end }] = trails;
-  expect(player).toBe(1);
-  // It begins where the first tick led, 0.175 m on.
-  expect(between(start, [17, 0, 17.5])).toBeLessThan(0.2);
-  expect(between(start, end)).toBeGreaterThan(1);
-  await ann.screenshot({
+  const [walk] = trails;
+  expect(walk).toMatchObject({ player: 1, died: false, firstTick: 0 });
+  // It begins where the first tick led, at most a burst's 0.27 m on.
+  expect(between(walk.start, start)).toBeLessThan(0.3);
+  expect(between(walk.end, planned)).toBeLessThan(0.05);
+  await cid.screenshot({
     path: `test-results/room-trail-${testInfo.project.name}.png`,
   });
-
-  await ann.keyboard.press("t");
+  // Bob is not told of Cid, who did not move, nor Ann of anybody behind walls.
+  expect(await drawnTrails(bob)).toEqual([]);
   expect(await drawnTrails(ann)).toEqual([]);
-  await ann.keyboard.press("t");
-  expect(await drawnTrails(ann)).toEqual(trails);
-  // The next one begins a tick after this one ends, which can be in a burst.
-  await playSlice(pages, 1);
-  const [next] = await drawnTrails(ann);
-  expect(between(next.start, end)).toBeLessThan(0.3);
+
+  await cid.keyboard.press("t");
+  expect(await drawnTrails(cid)).toEqual([]);
+  await cid.keyboard.press("t");
+  expect(await drawnTrails(cid)).toEqual(trails);
 });
 
 test("the planning timer runs on during a replay", async ({ matchOf }) => {

@@ -44,9 +44,10 @@ interface Style {
 }
 
 /**
- * Where the others went in the last slice: a thin line with an arrowhead for every
- * few ticks, from a faint body where they started, and a cross where they died.
- * Shows through walls.
+ * Where the user saw the others go in the last slice: a thin line for each stretch,
+ * with an arrowhead for every few ticks of the slice, a faint body where somebody was
+ * seen to start, and a cross where somebody was seen to die. Drawn over everything, as
+ * walls can hide by now what was in sight then.
  */
 export class Trails {
   readonly group = new Group();
@@ -86,23 +87,31 @@ export class Trails {
     return this.group.visible ? this.#built : [];
   }
 
-  #build({ player, path, died }: Trail): void {
+  #build({ player, firstTick, path, died }: Trail): void {
     const style = this.#styleOf(player);
-    const ghost = new Mesh(this.#ghost, style.ghost);
-    ghost.position.set(path[0].x, path[0].y, path[0].z);
-    const line = new LineGeometry().setPositions(
-      path.flatMap(({ x, y, z }) => [x, y + LIFT, z]),
-    );
-    this.#lines.push(line);
-    this.group.add(ghost, new Line2(line, style.line));
+    if (firstTick === 0) {
+      const ghost = new Mesh(this.#ghost, style.ghost);
+      ghost.position.set(path[0].x, path[0].y, path[0].z);
+      this.group.add(ghost);
+    }
+    // Somebody seen for a single tick leaves no line.
+    if (path.length > 1) {
+      const line = new LineGeometry().setPositions(
+        path.flatMap(({ x, y, z }) => [x, y + LIFT, z]),
+      );
+      this.#lines.push(line);
+      this.group.add(new Line2(line, style.line));
+    }
     if (died) {
       const cross = new LineSegments2(this.#cross, style.cross);
       const { x, y, z } = path[path.length - 1];
       cross.position.set(x, y + CROSS_REACH, z);
       this.group.add(cross);
     }
-    // Also at the very end, as walls hide the body that stands there.
-    for (let i = MARK_TICKS - 1; i < path.length; i += MARK_TICKS) {
+    // Also at the end of the slice, as walls can hide the body that stands there.
+    const firstMark = MARK_TICKS - 1 - (firstTick % MARK_TICKS);
+    // The first place of a stretch has no direction.
+    for (let i = firstMark || MARK_TICKS; i < path.length; i += MARK_TICKS) {
       const { x, y, z } = path[i];
       const before = path[i - 1];
       this.#direction.set(x - before.x, y - before.y, z - before.z);

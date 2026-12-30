@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{AimTicks, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 12;
+const ABI_VERSION: u32 = 13;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -111,11 +111,14 @@ pub extern "C" fn sim_aim_ticks(radius: f32) -> u32 {
 }
 
 /// Outputs where the others went in a slice, as far as the player at index `player` is
-/// shown that, from the trace of the slice: `u8 count`, then for each of them in the
-/// order of the players `u8 player`, `u8 died` (0 or 1), `u16 point_count`, and that
-/// many times `3 x f32`, little-endian: where its feet were after each tick, up to the
-/// one in which it died if it did. Whoever stayed within `trail_min_distance` of where
-/// it was after the first tick is left out.
+/// shown that, from the trace of the slice: `u16 count`, then for each piece of a way, in
+/// the order of the players and then of time, `u8 player`, `u8 died` (0 or 1), `u16
+/// first_tick`, `u16 point_count`, and that many times `3 x f32`, little-endian: where its
+/// feet were after that tick, counted from 0, and each one that follows. A piece is a run
+/// of ticks in which the viewer was alive and had some of the other's body in line of
+/// sight, whichever way it looked, so between two of them nothing is known. One that ends
+/// with the death of its player has `died` set. Whoever stayed within `trail_min_distance`
+/// of where it was after the first tick, seen or not, is left out.
 ///
 /// # Safety
 ///
@@ -125,9 +128,16 @@ pub unsafe extern "C" fn sim_trails(trace_ptr: *const u8, trace_len: usize, play
     // SAFETY: the caller guarantees the range is readable.
     let trace = unsafe { slice::from_raw_parts(trace_ptr, trace_len) };
     status(with_sim(|sim| sim.trails(trace, player)).map(|trails| {
-        let mut output = vec![trails.len() as u8];
-        for Trail { player, path, died } in trails {
+        let mut output = (trails.len() as u16).to_le_bytes().to_vec();
+        for trail in trails {
+            let Trail {
+                player,
+                first_tick,
+                path,
+                died,
+            } = trail;
             output.extend([player as u8, died.into()]);
+            output.extend((first_tick as u16).to_le_bytes());
             output.extend((path.len() as u16).to_le_bytes());
             for feet in path {
                 put_vector(&mut output, feet.into());
@@ -697,24 +707,24 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(3, 0).unwrap();
-            // Only player 1 moves.
+            // Only player 2 moves, in front of player 0.
             let walk = [&[60, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0].repeat(60)].concat();
-            let plans = [&[0; 3], &walk[..], &[0; 3]].concat();
+            let plans = [&[0; 3], &[0; 3], &walk[..]].concat();
             let trace = sim.resolve(&state, &plans).unwrap().trace;
             assert_eq!(trails(&trace, 0), 0);
             let output = output();
-            assert_eq!(output[..5], [1, 1, 0, 60, 0]);
+            assert_eq!(output[..8], [1, 0, 2, 0, 0, 0, 60, 0]);
             let expected = sim.trails(&trace, 0).unwrap();
             let path = expected[0].path.iter();
             let path: Vec<u8> = path
                 .flat_map(|feet| <[f32; 3]>::from(*feet).map(f32::to_le_bytes))
                 .flatten()
                 .collect();
-            assert_eq!(output[5..], path);
+            assert_eq!(output[8..], path);
 
             // Nobody else for the one who moved.
-            assert_eq!(trails(&trace, 1), 0);
-            assert_eq!(sim_out_len(), 1);
+            assert_eq!(trails(&trace, 2), 0);
+            assert_eq!(sim_out_len(), 2);
             assert_eq!(trails(&trace, 3), 11);
             assert_eq!(trails(&trace[1..], 0), 16);
             assert_eq!(trails(&[], 0), 16);

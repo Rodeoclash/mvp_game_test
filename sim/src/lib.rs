@@ -144,7 +144,7 @@ impl Sim {
     /// Where the others went in the slice of an encoded `trace`, as far as the player
     /// at index `player` is shown that.
     pub fn trails(&self, trace: &[u8], player: u32) -> Result<Vec<Trail>, SimError> {
-        trail::trails(trace, player as usize, &self.config)
+        trail::trails(trace, player as usize, &self.config, &self.level)
     }
 
     /// Where the grenade that the encoded `plan` of the player at index `player`
@@ -197,15 +197,14 @@ impl Sim {
         let mut state = State::decode(state)?;
         state.player_mut(player)?;
         let trails = if trace.is_empty() {
-            None
+            Vec::new()
         } else if usize::from(trace[0]) == state.players.len() {
-            Some(self.trails(trace, player)?)
+            self.trails(trace, player)?
         } else {
             return Err(SimError::BadTrace);
         };
         let index = player as usize;
-        let trails = trails.as_deref();
-        let (plan, memory) = bot::plan(self, &state, trails, index, style, skill, memory);
+        let (plan, memory) = bot::plan(self, &state, &trails, index, style, skill, memory);
         Ok(BotPlan {
             plan: plan.encode(),
             memory,

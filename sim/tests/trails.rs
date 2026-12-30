@@ -1,5 +1,5 @@
-//! Where the others went in the last slice, as everyone is shown it, and what bots make of
-//! that.
+//! Where the others went in the last slice, as far as somebody had them in sight, and what
+//! bots make of that.
 
 mod common;
 
@@ -11,7 +11,7 @@ use common::{
 use fps_sim::bot::Style;
 use fps_sim::plan::Frame;
 use fps_sim::state::{Player, State};
-use fps_sim::{Sim, SimError};
+use fps_sim::{Sim, SimError, Trail};
 
 /// The trace of a slice.
 fn trace_of(sim: &Sim, state: &State, plans: &[Plan]) -> Vec<u8> {
@@ -19,14 +19,10 @@ fn trace_of(sim: &Sim, state: &State, plans: &[Plan]) -> Vec<u8> {
     resolved.unwrap().trace
 }
 
-/// Four players far from each other on the arena.
+/// Four players side by side in the open part of the arena, with nothing between them.
 fn four() -> State {
-    match_of(&[
-        player([-16.0, 0.0, 16.0], NORTH),
-        player([16.0, 0.0, 16.0], NORTH),
-        player([-16.0, 0.0, 2.0], NORTH),
-        player([16.0, 0.0, 2.0], NORTH),
-    ])
+    let places = [-18.0, -16.0, -14.0, -12.0];
+    match_of(&places.map(|x| player([x, 0.0, 16.0], NORTH)))
 }
 
 #[test]
@@ -40,7 +36,7 @@ fn whoever_moves_is_shown_and_whoever_stands_is_not() {
     let shown = |viewer| {
         let trails = sim.trails(&trace, viewer).unwrap();
         for trail in &trails {
-            assert!(!trail.died);
+            assert!(!trail.died && trail.first_tick == 0);
             let path: Vec<[f32; 3]> = trail.path.iter().map(|feet| (*feet).into()).collect();
             let walked = ticks.iter().map(|tick| tick.players[trail.player].pos);
             assert_eq!(path, walked.collect::<Vec<_>>());
@@ -102,6 +98,134 @@ fn a_trail_ends_where_its_player_died() {
     assert!((10..50).contains(&died_at(1)) && died_at(3) < 10);
 }
 
+/// A slow bullet that hits whoever stands at `feet` after so many ticks, or walks into it.
+fn slow_bullet(feet: [f32; 3], ticks: f32) -> fps_sim::state::Bullet {
+    let [x, y, z] = feet;
+    let center = [x, y + 0.9, z];
+    let mut bullet = bullet(0, 0, [x, y + 0.9, z - 0.4 - ticks / 60.0], center);
+    bullet.vel = bullet.vel.map(|value| value / 60.0);
+    bullet
+}
+
+/// Someone in the west room of the office, who looks away from the doorway to the hall, a
+/// gap in the wall at x = -12, z = -1.5..0.5. The other one is in the hall, at `z`, and
+/// faces south.
+fn doorway(z: f32) -> State {
+    match_of(&[
+        player([-18.0, 0.0, -0.5], WEST),
+        player([-10.0, 0.0, z], SOUTH),
+    ])
+}
+
+/// Whether the way over there is in sight through the doorway: the eye is 8 m from it, and
+/// the wall 6 m.
+fn is_in_the_doorway(feet: [f32; 3]) -> bool {
+    (-1.9..0.9).contains(&feet[2])
+}
+
+/// The trails that player 0 is shown. Checks that each is where the player was then.
+fn shown(sim: &Sim, state: &State, plans: &[Plan]) -> Vec<Trail> {
+    let trace = trace_of(sim, state, plans);
+    let ticks = decode_trace(&trace);
+    let trails = sim.trails(&trace, 0).unwrap();
+    for trail in &trails {
+        for (tick, feet) in ticks[trail.first_tick..].iter().zip(&trail.path) {
+            assert_eq!(tick.players[trail.player].pos, <[f32; 3]>::from(*feet));
+        }
+    }
+    trails
+}
+
+#[test]
+fn whoever_goes_behind_a_wall_is_not_shown() {
+    let sim = sim_on(OFFICE);
+    // Along the hall, away from the doorway.
+    assert_eq!(shown(&sim, &doorway(3.0), &[idle(), forward(60)]), []);
+}
+
+#[test]
+fn whoever_crosses_a_doorway_is_shown_only_there() {
+    let sim = sim_on(OFFICE);
+    // From z = -5 to 2. It is seen behind the back, too.
+    let trails = shown(&sim, &doorway(-5.0), &[idle(), forward(60)]);
+    let [trail] = &trails[..] else {
+        panic!("{trails:?}");
+    };
+    assert!(!trail.died && trail.path.len() > 10);
+    assert!(trail.first_tick > 20 && trail.first_tick + trail.path.len() < 60);
+    assert!(
+        trail
+            .path
+            .iter()
+            .all(|feet| is_in_the_doorway((*feet).into()))
+    );
+}
+
+#[test]
+fn two_glimpses_are_two_trails() {
+    let sim = sim_on(OFFICE);
+    // Past the doorway and back into it.
+    let there_and_back = forward(40).hold(common::BACK, 20);
+    let trails = shown(&sim, &doorway(-3.0), &[idle(), there_and_back]);
+    let [first, second] = &trails[..] else {
+        panic!("{trails:?}");
+    };
+    // Some ticks between them are left out.
+    assert!(first.first_tick + first.path.len() + 5 < second.first_tick);
+    assert_eq!(second.first_tick + second.path.len(), 60);
+    for trail in [first, second] {
+        assert!(
+            trail
+                .path
+                .iter()
+                .all(|feet| is_in_the_doorway((*feet).into()))
+        );
+    }
+}
+
+#[test]
+fn a_death_is_marked_only_if_it_was_in_sight() {
+    let sim = sim_on(OFFICE);
+    let end_with = |z: f32| {
+        let mut state = doorway(-5.0);
+        state.players[1].health = 25;
+        let mut bullet = slow_bullet([-10.0, 0.0, z], 0.0);
+        // It waits there.
+        bullet.vel = [0.0, 0.0, -1e-3];
+        state.bullets = vec![bullet];
+        let trails = shown(&sim, &state, &[idle(), forward(60)]);
+        assert_eq!(trails.len(), 1, "{trails:?}");
+        (trails[0].died, trails[0].end().z)
+    };
+    let (died, end) = end_with(-0.5);
+    assert!(died && end < 0.0, "{end}");
+    // Farther on, behind the wall. The trail ends at the edge of the doorway.
+    let (died, end) = end_with(1.9);
+    assert!(!died && end > 0.2, "{end}");
+}
+
+#[test]
+fn the_dead_see_nothing() {
+    let sim = sim();
+    let mut state = four();
+    state.players[0].health = 25;
+    state.bullets = vec![slow_bullet(state.players[0].pos, 30.0)];
+    // By somebody else.
+    state.bullets[0].owner = 2;
+    let plans = [idle(), forward(60), idle(), idle()];
+    let trace = trace_of(&sim, &state, &plans);
+    let ticks = decode_trace(&trace);
+    let died_at = ticks
+        .iter()
+        .position(|tick| !tick.players[0].alive)
+        .unwrap();
+    assert!((20..40).contains(&died_at), "{died_at}");
+    let trails = sim.trails(&trace, 0).unwrap();
+    assert_eq!((trails.len(), trails[0].path.len()), (1, died_at));
+    // The others go on seeing it.
+    assert_eq!(sim.trails(&trace, 2).unwrap()[0].path.len(), 60);
+}
+
 /// Two players in the office. The first one stands in the corridor in the south.
 fn corridor(yaw: i32, enemy: Player) -> State {
     match_of(&[player([-9.0, 0.0, 13.5], yaw), enemy])
@@ -152,11 +276,24 @@ fn a_bot_knows_nothing_that_neither_its_view_nor_the_trails_show() {
             let actual = there(pos, yaw, health, plan);
             assert!(actual == expected, "{style:?} {pos:?} {yaw} {health}");
         }
-        // But a walk does.
+        // Neither does a walk out of sight.
         let walked = there([16.0, 0.0, 0.0], NORTH, 100, forward(60));
-        assert_ne!(walked, expected, "{style:?}");
-        // Of the walk, too, it only knows the way.
-        assert_eq!(there([16.0, 0.0, 0.0], NORTH, 40, forward(60)), walked);
+        assert!(walked == expected, "{style:?}");
+
+        // Of a walk behind its back it only knows the way.
+        let behind = |health, plan: Plan| {
+            let enemy = Player {
+                health,
+                ..player([3.0, 0.0, 13.5], WEST)
+            };
+            let (plan, memory, _) = after(&sim, style, &corridor(WEST, enemy), &plan);
+            (plan, memory)
+        };
+        let walked = behind(100, forward(20));
+        assert!(walked == behind(40, forward(20)), "{style:?}");
+        // And nothing of who stands there.
+        assert!(walked != behind(100, idle()), "{style:?}");
+        assert!(behind(100, idle()) == behind(40, idle()), "{style:?}");
     }
 }
 
@@ -186,27 +323,31 @@ fn a_bot_goes_for_an_enemy_that_only_a_trail_tells_of() {
         Style::Sieger,
         Style::Human,
     ] {
-        // One comes south through the hall, or goes up through a room in the east. The
-        // bot sees neither.
-        for (from, yaw) in [([0.0, 0.0, 4.0], NORTH), ([16.0, 0.0, 4.0], NORTH)] {
-            let start = corridor(WEST, player(from, yaw));
-            let (mut plan, mut memory, mut state) = after(&sim, style, &start, &forward(60));
+        // One walks away behind the back of the bot, or crosses a doorway there and is gone.
+        let behind = corridor(WEST, player([-2.0, 0.0, 13.5], EAST));
+        for mut start in [behind, doorway(-4.0)] {
+            // It survives being found.
+            start.players[1].health = 10_000;
+            let (mut plan, mut memory, mut state) = after(&sim, style, &start, &forward(43));
             let gone_to = state.players[1].pos;
             let start = state.players[0].pos;
             // A few slices on the way there. The other one now stands still, so nothing
-            // more is shown of it.
+            // more is shown of it. Whoever does not find it may go on from there.
+            let mut nearest = f32::INFINITY;
             for _ in 0..3 {
                 let resolved = sim
                     .resolve(&state.encode(), &encode_plans(&[plan, idle()]))
                     .unwrap();
                 state = State::decode(&resolved.state).unwrap();
+                for tick in decode_trace(&resolved.trace) {
+                    nearest = nearest.min(distance(tick.players[0].pos, gone_to));
+                }
                 (plan, memory) =
                     informed_plan(&sim, &resolved.state, &resolved.trace, 0, style, &memory);
             }
-            let end = state.players[0].pos;
             assert!(
-                distance(end, gone_to) < distance(start, gone_to) - 2.0,
-                "{style:?}: from {start:?} to {end:?}, not to {gone_to:?}"
+                nearest < distance(start, gone_to) - 2.0,
+                "{style:?}: from {start:?} to {nearest} m from {gone_to:?}"
             );
         }
     }
@@ -214,12 +355,12 @@ fn a_bot_goes_for_an_enemy_that_only_a_trail_tells_of() {
 
 #[test]
 fn a_camper_watches_the_way_that_a_trail_leads() {
-    // It looks north, at the wall of the corridor that it stands in. Somebody has gone
-    // north in a room to the east of it, or to the west.
+    // It looks north, at the wall of the corridor that it stands in. Somebody walks along
+    // that to the east of it, or to the west.
     let sim = sim_on(OFFICE);
     let turned = |from, yaw| {
         let start = corridor(NORTH, player(from, yaw));
-        let plan = after(&sim, Style::Camper, &start, &forward(60)).0;
+        let plan = after(&sim, Style::Camper, &start, &forward(20)).0;
         let turned: i32 = plan
             .frames
             .iter()
@@ -228,8 +369,8 @@ fn a_camper_watches_the_way_that_a_trail_leads() {
         turned
     };
     let (east, west) = (
-        turned([10.0, 0.0, 9.0], NORTH),
-        turned([-18.0, 0.0, 9.0], NORTH),
+        turned([-2.0, 0.0, 13.5], EAST),
+        turned([-12.0, 0.0, 13.5], WEST),
     );
     assert!(east < -3000 && west > 3000, "{east} {west}");
 }

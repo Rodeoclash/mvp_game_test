@@ -56,7 +56,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 12
+      assert Sim.abi_version(sim) == 13
       assert Sim.ticks_per_slice(sim) == @ticks_per_slice
       assert Sim.turn_cap(sim) == @turn_cap
     end
@@ -539,8 +539,8 @@ defmodule FpsGame.SimTest do
       assert Sim.validate_plan(sim, state, 0, second.plan) == :ok
     end
 
-    test "learns from the trace where someone out of view went" do
-      {:ok, sim} = Sim.open(Sim.config_json(), map("office01"))
+    test "learns from the trace where someone out of its view, but in line of sight, went", %{sim: sim} do
+      # Both look north, with nothing between them and 32 m from west to east.
       {:ok, state} = Sim.initial_state(sim, 2, 0)
       walk = plan(List.duplicate(frame(forward: 1), 30))
       {:ok, %{state: state, trace: trace}} = Sim.resolve(sim, state, [plan([]), walk])

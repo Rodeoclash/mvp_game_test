@@ -40,7 +40,8 @@ const STATE_LEN_BYTES = 4;
 const BOT_PLAN_LEN_BYTES = 4;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
-const TRAIL_HEADER_BYTES = 4;
+const TRAIL_COUNT_BYTES = 2;
+const TRAIL_HEADER_BYTES = 6;
 
 /** A function about the plan of one player for a state. */
 type PlanCall = (
@@ -117,10 +118,15 @@ export interface AimTicks {
   worst: number;
 }
 
-/** Where a player went in a slice, as far as another one is shown that. */
+/**
+ * A stretch of where a player went in a slice, during which another one had it in
+ * sight. There is one for each time that it was.
+ */
 export interface Trail {
   player: number;
-  /** Whether it died, which was at the end of the path. */
+  /** The index of the tick after which it was at the first place of the path. */
+  firstTick: number;
+  /** Whether it was seen to die, which was at the end of the path. */
   died: boolean;
   /** The feet after each tick. */
   path: readonly Vec3[];
@@ -218,7 +224,7 @@ export class Sim {
 
   /**
    * Where the others went in the slice of `trace`, as far as the player at index
-   * `player` is shown that while planning the next one.
+   * `player` is shown that while planning the next one. By player, then by time.
    */
   trails(trace: Uint8Array, player: number): Trail[] {
     const ptr = this.#copyIn(trace);
@@ -226,13 +232,14 @@ export class Sim {
     this.#exports.sim_free(ptr, trace.length);
     check(code);
     const view = dataView(this.#outputView());
-    let offset = 1;
-    return Array.from({ length: view.getUint8(0) }, () => {
+    let offset = TRAIL_COUNT_BYTES;
+    return Array.from({ length: view.getUint16(0, true) }, () => {
       const start = offset + TRAIL_HEADER_BYTES;
-      const count = view.getUint16(offset + 2, true);
+      const count = view.getUint16(offset + 4, true);
       const trail = {
         player: view.getUint8(offset),
         died: view.getUint8(offset + 1) === 1,
+        firstTick: view.getUint16(offset + 2, true),
         path: Array.from({ length: count }, (_, i) =>
           readVec3(view, start + PATH_POINT_BYTES * i),
         ),

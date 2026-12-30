@@ -246,9 +246,10 @@ export interface Trail {
   start: number[];
   end: number[];
   died: boolean;
+  firstTick: number;
 }
 
-/** Where the others went in the last slice, as it is drawn right now. */
+/** The stretches in which the others were seen to go, as they are drawn right now. */
 export async function drawnTrails(page: Page): Promise<Trail[]> {
   await waitForFrames(page, 3);
   const text = await page.getByTestId("view").getAttribute("data-trails");
@@ -260,6 +261,7 @@ export async function drawnTrails(page: Page): Promise<Trail[]> {
       start: places.slice(0, 3),
       end: places.slice(3, 6),
       died: places[6] === 1,
+      firstTick: places[7],
     };
   });
 }

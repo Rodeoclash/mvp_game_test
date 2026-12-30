@@ -1,11 +1,13 @@
-//! What everyone gets to know of the slice just played, whatever they saw of it: where
-//! the others went, through walls, but only those who moved. Players and bots are given
-//! exactly this.
+//! What everyone gets to know of where the others went in the slice just played: of those
+//! who moved, the pieces of the way on which they were in line of sight. Players and bots
+//! are given exactly this.
 
 use rapier3d::prelude::Vector;
 
+use crate::combat::visible_point;
 use crate::config::Config;
 use crate::error::SimError;
+use crate::level::Level;
 use crate::trace::Bodies;
 
 /// Ticks at the end of a trail that tell how fast its player was going then.
@@ -13,44 +15,69 @@ const LAST_STRETCH: usize = 10;
 /// Metres at the end of a trail that tell which way its player was going.
 const HEADING_LENGTH: f32 = 0.5;
 
-/// Where a player went in a slice.
+/// A piece of the way that a player went in a slice.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trail {
     /// Its index.
     pub player: usize,
-    /// Where its feet were after each tick, up to the one in which it died if it did.
-    /// Never empty.
+    /// The tick, counted from 0, after which it was at the first point.
+    pub first_tick: usize,
+    /// Where its feet were after that tick and each one that follows. Never empty.
     pub path: Vec<Vector>,
     /// Whether it died at the end of the path.
     pub died: bool,
 }
 
-/// The trails that the player at index `viewer` is shown, in the order of the players:
-/// those of all others who got at least `trail_min_distance` away from where they were
-/// after the first tick.
-pub fn trails(trace: &[u8], viewer: usize, config: &Config) -> Result<Vec<Trail>, SimError> {
+/// The trails that the player at index `viewer` is shown, in the order of the players and
+/// then of time. They are of those others who got at least `trail_min_distance` away from
+/// where they were after the first tick, whether or not the viewer saw that, but only the
+/// ticks in which the viewer had them in line of sight, whichever way it looked. Each run
+/// of such ticks is a trail of its own. Nobody sees anything once dead.
+pub fn trails(
+    trace: &[u8],
+    viewer: usize,
+    config: &Config,
+    level: &Level,
+) -> Result<Vec<Trail>, SimError> {
     let bodies = Bodies::decode(trace).ok_or(SimError::BadTrace)?;
     if viewer >= bodies.player_count {
         return Err(SimError::BadPlayerIndex);
     }
-    let trail = |player: usize| {
-        let mut path = Vec::new();
-        let mut died = false;
-        for (feet, is_alive) in bodies.of(player) {
-            path.push(feet);
-            if !is_alive {
-                died = true;
-                break;
-            }
+    let mut trails = Vec::new();
+    for player in (0..bodies.player_count).filter(|player| *player != viewer) {
+        // Up to the death, that tick included.
+        let mut was_alive = true;
+        let way = || {
+            bodies
+                .of(player)
+                .take_while(move |(_, is_alive)| std::mem::replace(&mut was_alive, *is_alive))
+        };
+        let Some((start, _)) = way().next() else {
+            continue;
+        };
+        if !way().any(|(feet, _)| feet.distance(start) >= config.trail_min_distance) {
+            continue;
         }
-        let start = *path.first()?;
-        let has_moved = path
-            .iter()
-            .any(|feet| feet.distance(start) >= config.trail_min_distance);
-        has_moved.then_some(Trail { player, path, died })
-    };
-    let others = (0..bodies.player_count).filter(|player| *player != viewer);
-    Ok(others.filter_map(trail).collect())
+        let mut piece: Option<Trail> = None;
+        for (tick, ((feet, is_alive), (own_feet, sees))) in way().zip(bodies.of(viewer)).enumerate()
+        {
+            let eye = own_feet + Vector::Y * config.eye_height;
+            if !sees || visible_point(eye, feet, config, level).is_none() {
+                trails.extend(piece.take());
+                continue;
+            }
+            let piece = piece.get_or_insert_with(|| Trail {
+                player,
+                first_tick: tick,
+                path: Vec::new(),
+                died: false,
+            });
+            piece.path.push(feet);
+            piece.died = !is_alive;
+        }
+        trails.extend(piece);
+    }
+    Ok(trails)
 }
 
 impl Trail {
@@ -58,9 +85,15 @@ impl Trail {
         self.path[0]
     }
 
-    /// Where its player is now, unless it died.
+    /// Where its player was seen last in the slice.
     pub fn end(&self) -> Vector {
         self.path[self.path.len() - 1]
+    }
+
+    /// Ticks of a whole slice that were left once it ended. After 0 its player is still
+    /// there, or has died there.
+    pub fn ticks_ago(&self, config: &Config) -> usize {
+        usize::from(config.ticks_per_slice).saturating_sub(self.first_tick + self.path.len())
     }
 
     /// Metres per tick at the end, which is nothing for one who has stopped.
@@ -92,6 +125,7 @@ mod tests {
     fn trail(path: &[(f32, f32)]) -> Trail {
         Trail {
             player: 1,
+            first_tick: 0,
             path: path.iter().map(|(x, z)| Vector::new(*x, 0.0, *z)).collect(),
             died: false,
         }

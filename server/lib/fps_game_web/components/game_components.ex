@@ -79,7 +79,7 @@ defmodule FpsGameWeb.GameComponents do
         <dt>V</dt>
         <dd>Watch the last slice again; anything you plan with ends it</dd>
         <dt>T</dt>
-        <dd>Show or hide where the others went</dd>
+        <dd>Show or hide where you saw the others go</dd>
         {render_slot(@help)}
         <dt>H</dt>
         <dd>Show or hide these keys</dd>

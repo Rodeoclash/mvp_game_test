@@ -63,7 +63,7 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(12);
+  expect(sim.abiVersion()).toBe(13);
 });
 
 test("reports the derived config", () => {
@@ -158,25 +158,46 @@ test("trails show who moved, up to a death", () => {
   constants.bullet_damage = 100;
   sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
   const start = sim.initialState(4, 1n);
-  // Player 1 stands, 2 walks towards the first zone, and 3 walks unhurt.
+  // Player 1 stands, 2 walks in the first zone, and 3 walks behind a pillar.
   const walk = encodePlan(Array(60).fill(WALK));
   const nudge = encodePlan([WALK]);
   const plans = [encodePlan([], zone(2)), nudge, walk, walk];
   const { trace } = sim.resolve(start, plans);
   const ticks = decodeTrace(trace);
   const trails = sim.trails(trace, 0);
-  expect(trails.map(({ player, died }) => [player, died])).toEqual([
-    [2, true],
-    [3, false],
-  ]);
+  expect(trails.map(({ player, died }) => [player, died])).toEqual([[2, true]]);
   const death = ticks.findIndex(({ players }) => !players[2].alive);
-  expect(trails.map(({ path }) => path.length)).toEqual([death + 1, 60]);
+  expect(trails.map(({ path }) => path.length)).toEqual([death + 1]);
+  expect(trails.map(({ firstTick }) => firstTick)).toEqual([0]);
   for (const { player, path } of trails) {
     for (const [i, { x, y, z }] of path.entries()) {
       expect(ticks[i].players[player].pose).toMatchObject({ x, y, z });
     }
   }
   expect(sim.trails(trace, 3).map(({ player }) => player)).toEqual([2]);
+});
+
+test("a trail comes in pieces if something was in the way", () => {
+  // A post halfway between player 0 and player 2, who walks sideways behind it.
+  const level = JSON.parse(new TextDecoder().decode(map));
+  level.boxes.push({ center: [-17, 1.5, 9], half: [0.4, 1.5, 0.1] });
+  sim.init(config, new TextEncoder().encode(JSON.stringify(level)));
+  const strafe = encodePlan(Array(60).fill({ ...IDLE_FRAME, strafe: -1 }));
+  const start = sim.initialState(3, 1n);
+  const { trace } = sim.resolve(start, [plan(), plan(), strafe]);
+  const poses = decodeTrace(trace).map(({ players }) => players[2].pose);
+  const trails = sim.trails(trace, 0);
+  expect(trails).toHaveLength(2);
+  const [before, after] = trails;
+  expect(before).toMatchObject({ player: 2, died: false, firstTick: 0 });
+  expect(after).toMatchObject({ player: 2, died: false });
+  expect(after.firstTick).toBeGreaterThan(before.path.length);
+  expect(after.firstTick + after.path.length).toBe(60);
+  for (const { firstTick, path } of trails) {
+    for (const [i, { x, y, z }] of path.entries()) {
+      expect(poses[firstTick + i]).toMatchObject({ x, y, z });
+    }
+  }
 });
 
 test("finds the point under the crosshair", () => {

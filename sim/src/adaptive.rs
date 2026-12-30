@@ -6,8 +6,7 @@
 //! It plays through with the rules of the game, but it does not know what anyone has
 //! planned. How long a zone takes to aim comes with the rules.
 //!
-//! Of everyone out of its view it knows only where their trails end, or where it knew
-//! them last. It plays through as if the enemy it goes for were there, and nobody else
+//! Of everyone out of its view it knows only where they were in sight last. It plays through as if the enemy it goes for were there, and nobody else
 //! around.
 //!
 //! What it has learned stands at the end of the memory that every bot has, see
@@ -35,7 +34,6 @@ use crate::plan::{Frame, Plan};
 use crate::resolve;
 use crate::rng::Rng;
 use crate::state::{Player, State, state_hash};
-use crate::trail::Trail;
 
 const HEADER_LEN: usize = 4;
 const RECORD_LEN: usize = 5 + 3 * 2 * TACTICS.len();
@@ -124,6 +122,8 @@ const WHIM: f32 = 5.0;
 /// worth the time to look at.
 const UNKNOWN: f32 = 0.3;
 const LEAST_CHANCE: f32 = 0.12;
+/// Ticks for which a trail has to tell of somebody to show a habit.
+const LEAST_SEEN: usize = 10;
 /// How much likelier it is that somebody goes on with what it did in the slice before.
 const MOMENTUM: f32 = 2.0;
 /// Whoever goes the way to the bot more directly than this, as a cosine, comes, and in
@@ -258,38 +258,40 @@ impl Lessons {
         let last = self.last.take().filter(|_| is_next);
         if is_next {
             let died = |before: &Player, now: &Player| is_reborn(before, now, config, spawns);
-            self.watch_habits(before, bot.trails, seen, config, died);
+            self.watch_habits(before, bot, died);
             self.reward(last, before, seen, config, died);
         }
     }
 
-    /// What everyone did in the slice before: by their trails, or without any trails
-    /// those whom it saw then and sees now.
+    /// What everyone did in the slice before: by their trails, or without one those whom it
+    /// saw then and sees now. Of all others it has learned nothing.
     fn watch_habits(
         &mut self,
         before: &Memory,
-        trails: Option<&[Trail]>,
-        seen: &State,
-        config: &Config,
+        bot: &Bot,
         died: impl Fn(&Player, &Player) -> bool,
     ) {
+        let config = &bot.sim.config;
         let own_pos = before.own().pos;
         let walk = config.move_speed * config.action_seconds;
         for (index, record) in self.records.iter_mut().enumerate() {
             if index == before.seat {
                 continue;
             }
-            let (from, to) = if let Some(trails) = trails {
-                match trails.iter().find(|trail| trail.player == index) {
-                    // Nobody knows what it was up to.
-                    Some(trail) if trail.died => continue,
-                    Some(trail) => (trail.start().into(), trail.end().into()),
-                    None => (own_pos, own_pos),
+            let mut trails = bot.trails_of(index);
+            let (from, to, walk) = if let Some(first) = trails.next() {
+                let last = trails.next_back().unwrap_or(first);
+                let ticks = last.first_tick + last.path.len() - first.first_tick;
+                // Nobody knows what somebody was up to who died, or was hardly seen.
+                if last.died || ticks < LEAST_SEEN {
+                    continue;
                 }
+                let share = ticks as f32 / f32::from(config.ticks_per_slice);
+                (first.start().into(), last.end().into(), share * walk)
             } else {
-                let now = &seen.players[index];
+                let now = &bot.state.players[index];
                 match before.in_view(index) {
-                    Some(was) if now.is_alive() && !died(&was, now) => (was.pos, now.pos),
+                    Some(was) if now.is_alive() && !died(&was, now) => (was.pos, now.pos, walk),
                     _ => continue,
                 }
             };
@@ -788,7 +790,9 @@ pub fn leanings(bot: &Bot, habits: Habits, index: usize, pos: [f32; 3]) -> [(Mov
             Move::Dodge
         }
     });
-    let went = went.or_else(|| bot.has_stood(index).then_some(Move::Stand));
+    // Whoever is in view would have left a trail if it had moved.
+    let is_in_view = bot.state.players[index].is_alive();
+    let went = went.or_else(|| is_in_view.then_some(Move::Stand));
     for (next, chance) in &mut likely {
         if Some(*next) == went {
             *chance *= MOMENTUM;
@@ -872,6 +876,7 @@ fn guesses(bot: &Bot, state: &State, target: &Target, habits: Habits) -> Vec<(f3
 mod tests {
     use super::*;
     use crate::fixtures::{CONFIG, OFFICE};
+    use crate::trail::Trail;
     use crate::{Sim, SimError, bot};
 
     fn sim() -> Sim {
@@ -895,7 +900,7 @@ mod tests {
         let (plan, memory) = bot::plan(
             sim,
             state,
-            None,
+            &[],
             0,
             Style::Adaptive,
             &crate::skill::Skill::AVERAGE,
@@ -964,20 +969,31 @@ mod tests {
         let (_, memory, _) = plan_for(&sim, &start, &[]);
         let trail = |from: f32, to: f32| Trail {
             player: 1,
-            path: [from, to].map(|x| Vector::new(x, 0.0, 9.0)).to_vec(),
+            first_tick: 0,
+            path: (0..60)
+                .map(|tick| Vector::new(from + (to - from) * tick as f32 / 59.0, 0.0, 9.0))
+                .collect(),
             died: false,
         };
         let learned = |trails: &[Trail]| {
             let skill = &crate::skill::Skill::AVERAGE;
             let style = Style::Adaptive;
-            let (_, memory) = bot::plan(&sim, &next, Some(trails), 0, style, skill, &memory);
+            let (_, memory) = bot::plan(&sim, &next, trails, 0, style, skill, &memory);
             let (_, more) = Memory::decode(&memory, 0, 2).unwrap();
             Lessons::decode(more, 2).records[1].habits
         };
         // The bot is at x = -9.
         assert!(learned(&[trail(9.0, 3.0)]).rushes > 0);
         assert!(learned(&[trail(3.0, 9.0)]).retreats > 0);
-        assert!(learned(&[]).still > 0);
+        // A glimpse of one who runs is no sign that it stands, and nothing no sign at all.
+        let glimpse = Trail {
+            first_tick: 20,
+            path: trail(9.0, 3.0).path[20..32].to_vec(),
+            ..trail(9.0, 3.0)
+        };
+        let habits = learned(&[glimpse]);
+        assert!(habits.rushes > 0 && habits.still == 0);
+        assert_eq!(learned(&[]), Habits::default());
     }
 
     #[test]
@@ -987,6 +1003,7 @@ mod tests {
         let pos = state.players[1].pos;
         let step = |x: f32, z: f32| Trail {
             player: 1,
+            first_tick: 50,
             path: (-9..=0)
                 .map(|tick| Vector::from(pos) + Vector::new(x, 0.0, z) * tick as f32)
                 .collect(),
@@ -994,7 +1011,7 @@ mod tests {
         };
         let likeliest = |trails: &[Trail]| {
             let bot = Bot {
-                trails: Some(trails),
+                trails,
                 ..Bot::new(&sim, &state, 0, 1)
             };
             let likely = leanings(&bot, Habits::default(), 1, pos);

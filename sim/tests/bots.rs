@@ -388,19 +388,18 @@ fn a_sieger_throws_at_who_does_not_look_its_way() {
     gone.players[1].pos = BEHIND_THE_WALL;
     assert!(throws(&next_plan(&sim, Style::Sieger, &state, &gone)));
 
-    // Not if a trail tells that it is on the way to somewhere else, but if it has got
-    // there and stays.
-    let memory = remembering_plan(&sim, &state.encode(), 0, Style::Sieger, &[]).1;
-    for (from, ticks) in [(10.0, 60), (6.5, 30)] {
-        let start = corridor(EAST, [from, 0.0, 9.0]);
-        let plans = [idle(), idle().turn(9000, 0).hold(FORWARD, ticks - 15)];
-        let resolved = sim.resolve(&start.encode(), &encode_plans(&plans));
-        let resolved = resolved.unwrap();
-        let next = &resolved.state;
-        let plan = informed_plan(&sim, next, &resolved.trace, 0, Style::Sieger, &memory).0;
-        let end = State::decode(next).unwrap().players[1].pos;
-        assert_eq!(throws(&plan), ticks == 30, "{end:?}");
-    }
+    // Not at someone who was last seen on the way to somewhere else: across the doorway of
+    // the room that it stands in.
+    let start = match_of(&[
+        player([-18.0, 0.0, -0.5], WEST),
+        player([-10.0, 0.0, -4.0], SOUTH),
+    ]);
+    let plans = [idle(), common::forward(60)];
+    let resolved = sim.resolve(&start.encode(), &encode_plans(&plans));
+    let resolved = resolved.unwrap();
+    let style = Style::Sieger;
+    let (plan, _) = informed_plan(&sim, &resolved.state, &resolved.trace, 0, style, &[]);
+    assert!(!throws(&plan), "{plan:?}");
 }
 
 #[test]

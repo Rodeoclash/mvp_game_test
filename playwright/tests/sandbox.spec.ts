@@ -474,6 +474,35 @@ test("the trail of a dummy that is shot ends in a cross", async ({
   });
 });
 
+test("a trail has a gap where a wall was in the way", async ({
+  page,
+}, testInfo) => {
+  // A post halfway to dummy 2, which walks from x = -16 to the wall at -19.6. It
+  // hides the places around x = -18.
+  await page.route(/\/maps\/arena01/, async (route) => {
+    const response = await route.fetch();
+    const map = await response.json();
+    map.boxes.push({ center: [-17, 1.5, 9], half: [0.4, 1.5, 0.1] });
+    await route.fulfill({ response, json: map });
+  });
+  await retune(page, { dummies: ["still", "strafe"] });
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("slice-index")).toHaveText("1");
+  await expectPhase(page, "PLANNING");
+  const trails = await drawnTrails(page);
+  expect(trails).toHaveLength(2);
+  const [before, after] = trails;
+  expect(before).toMatchObject({ player: 2, died: false, firstTick: 0 });
+  expect(after).toMatchObject({ player: 2, died: false });
+  expect(after.firstTick).toBeGreaterThan(5);
+  expect(before.end[0]).toBeGreaterThan(-18);
+  expect(after.start[0]).toBeLessThan(-18);
+  expect(between(before.end, after.start)).toBeGreaterThan(0.5);
+  await page.screenshot({
+    path: `test-results/sandbox-trail-gap-${testInfo.project.name}.png`,
+  });
+});
+
 test("the view is on the target before the first shot, and back after", async ({
   page,
 }, testInfo) => {
