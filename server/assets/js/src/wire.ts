@@ -8,7 +8,7 @@ const JUMP_FLAG = 1;
 const THROW_FLAG = 2;
 
 const STATE_HEADER_BYTES = 24;
-const STATE_PLAYER_BYTES = 40;
+const STATE_PLAYER_BYTES = 58;
 const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
@@ -24,6 +24,9 @@ const GROUNDED_FLAG = 1;
 const ALIVE_FLAG = 2;
 const ZONE_LIVE_FLAG = 4;
 const BURST_FLAG = 8;
+const WATCHING_FLAG = 16;
+// Of a player in a state.
+const ZONE_UP_FLAG = 8;
 
 const SHOT = 1;
 const HIT = 2;
@@ -101,6 +104,11 @@ export interface Player {
    * previewed state, those that the plan has not spent.
    */
   banked: number;
+  /**
+   * The zone that is up, if one is. It holds in the next slice until the player does
+   * something.
+   */
+  zone: Zone | null;
 }
 
 /** A bullet in flight. The `id` tells bullets apart from tick to tick. */
@@ -145,6 +153,9 @@ export interface TracePlayer {
   aimProgress: number;
   health: number;
   alive: boolean;
+  /** Whether a zone is up. */
+  isWatching: boolean;
+  /** Whether that zone could fire, as its anchor is in sight. */
   zoneLive: boolean;
   /** Whether the player spent a banked tick on this one. */
   isBurst: boolean;
@@ -220,6 +231,13 @@ export function decodeState(state: Uint8Array): State {
         frags: view.getInt32(offset + 28, true),
         cooldown: view.getUint16(offset + 32, true),
         banked: view.getUint16(offset + 34, true),
+        zone:
+          (flags & ZONE_UP_FLAG) === 0
+            ? null
+            : {
+                anchor: readVec3(view, offset + 40),
+                radius: view.getFloat32(offset + 52, true),
+              },
       };
     }),
     bullets: Array.from({ length: bulletCount }, (_, i) => {
@@ -268,6 +286,7 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
       aimProgress: view.getUint8(offset + 28),
       health: view.getUint32(offset + 29, true),
       alive: (flags & ALIVE_FLAG) !== 0,
+      isWatching: (flags & WATCHING_FLAG) !== 0,
       zoneLive: (flags & ZONE_LIVE_FLAG) !== 0,
       isBurst: (flags & BURST_FLAG) !== 0,
     };

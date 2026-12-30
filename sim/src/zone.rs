@@ -13,6 +13,9 @@ use crate::state::Player;
 /// How far in front of a zone's anchor geometry may lie without blocking it, in
 /// metres. Anchors sit on surfaces, give or take rounding.
 const ANCHOR_TOLERANCE: f32 = 0.01;
+/// How far away the crosshair is where the view hits nothing, in metres. A zone there is
+/// as wide as its radius at this distance, and ends one radius behind it.
+pub const SKY_DISTANCE: f32 = 30.0;
 
 pub fn eye(player: &Player, config: &Config) -> Vector {
     Vector::from(player.pos) + Vector::new(0.0, config.eye_height, 0.0)
@@ -42,11 +45,11 @@ pub fn facing(direction: Vector) -> (i32, i32) {
     )
 }
 
-/// The point of the level under the player's crosshair.
-pub fn aim(player: &Player, config: &Config, level: &Level) -> Option<Vector> {
+/// The point of the level under the player's crosshair, or one in the sky.
+pub fn aim(player: &Player, config: &Config, level: &Level) -> Vector {
     let (eye, view) = (eye(player, config), view_direction(player));
-    let distance = level.cast_ray(eye, view, f32::MAX)?;
-    Some(eye + view * distance)
+    let distance = level.cast_ray(eye, view, f32::MAX);
+    eye + view * distance.unwrap_or(SKY_DISTANCE)
 }
 
 /// The cone of a live zone, from the eye to the circle around the anchor.
@@ -64,7 +67,7 @@ pub struct Cone {
 }
 
 impl Cone {
-    /// The cone of the player's zone if it is live: the player is alive, the
+    /// The cone of a zone that the player has up if it is live: the player is alive, the
     /// anchor is in view and no geometry hides it. The view is taken as a circle
     /// of `fov_deg` across, whatever the shape of the screen.
     pub fn live(player: &Player, zone: &Zone, config: &Config, level: &Level) -> Option<Cone> {

@@ -16,8 +16,8 @@ use serde_json::Value;
 const AT_ONCE: [(&str, f64); 7] = [
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
-    ("aim_self_speed_ticks", 0.0),
     ("aim_off_centre_ticks", 0.0),
+    ("aim_commit_ticks", 0.0),
     ("bullet_speed", 400.0),
     ("bullet_damage", 1.0),
     ("player_health", 1000.0),
@@ -72,7 +72,7 @@ fn looking_at(feet: [f32; 3], point: [f32; 3]) -> Player {
 /// view goes on past it.
 fn past(sim: &Sim, feet: [f32; 3], point: [f32; 3]) -> Option<[f32; 3]> {
     let state = match_of(&[looking_at(feet, point)]).encode();
-    let wall = sim.aim(&state, 0, 0, 0).unwrap()?;
+    let wall = sim.aim(&state, 0, 0, 0).unwrap();
     let eye = above(feet, HEAD);
     (distance(eye, wall) > distance(eye, point) + 0.02).then_some(wall)
 }
@@ -207,7 +207,7 @@ fn whoever_shows_nothing_is_not_shot_at() {
             hidden += 1;
             // The zone is on the player, but on this side of what is in the way.
             let state = facing_off(from, to, above(to, HEAD));
-            let anchor = sim.aim(&state.encode(), 0, 0, 0).unwrap().unwrap();
+            let anchor = sim.aim(&state.encode(), 0, 0, 0).unwrap();
             assert_eq!(shots(&sim, &state, anchor, 4.0).0, None, "{from:?} {to:?}");
             assert!(!bot::view(&sim, &state, 0).players[1].is_alive());
         }

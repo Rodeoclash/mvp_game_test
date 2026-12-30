@@ -56,6 +56,11 @@ export class BodyModel {
   readonly #label: Label;
   readonly #arrow: Arrow;
 
+  /** Whether the name shows. */
+  get isNamed(): boolean {
+    return this.group.visible && this.#label.sprite.visible;
+  }
+
   constructor(player: number, name: string, options: BodyOptions) {
     const { playerRadius: radius, playerHeight: height, eyeHeight } = options;
     const tint = tintOf(player);
@@ -103,9 +108,14 @@ export class BodyModel {
 
   /**
    * A player without a `body` is not drawn. `velocity` is only given for a
-   * frozen one, to say where it was going.
+   * frozen one, to say where it was going. `isSeen` tells whether the user sees any of
+   * a body that stands there: the name goes with it.
    */
-  update(body: Body | undefined, velocity: Vec3 | null): void {
+  update(
+    body: Body | undefined,
+    velocity: Vec3 | null,
+    isSeen: (feet: Vector3) => boolean,
+  ): void {
     this.group.visible = body?.alive ?? false;
     if (!body?.alive) return;
     const { pose, health, isBurst = false } = body;
@@ -113,6 +123,7 @@ export class BodyModel {
     this.#turning.rotation.y = pose.yaw * RADIANS_PER_CENTIDEGREE;
     this.#gun.rotation.x = pose.pitch * RADIANS_PER_CENTIDEGREE;
     this.#halo.visible = isBurst;
+    this.#label.sprite.visible = isSeen(this.group.position);
     this.#label.update(health);
     this.#arrow.update(velocity);
   }

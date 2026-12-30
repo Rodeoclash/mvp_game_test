@@ -40,6 +40,7 @@ import {
 import { Marks } from "./marks";
 import { shotAge } from "./playback";
 import type { Session } from "./session";
+import { Sight } from "./sight";
 import { type TrailOptions, Trails } from "./trails";
 import { ZoneCone } from "./zone";
 
@@ -89,6 +90,7 @@ export class View {
   readonly #marks = new Marks();
   readonly #grenades = new Grenades((point) => this.#groundBelow(point));
   readonly #down = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+  readonly #sight = new Sight();
   // By player index, without the user.
   readonly #bodies = new Map<number, BodyModel>();
   #options: ViewOptions | null = null;
@@ -153,9 +155,10 @@ export class View {
   }
 
   draw(session: Session): void {
-    if (!this.#options) return;
+    const options = this.#options;
+    if (!options) return;
     const { x, y, z, yaw, pitch } = session.pose;
-    this.#camera.position.set(x, y + this.#options.eyeHeight, z);
+    this.#camera.position.set(x, y + options.eyeHeight, z);
     this.#camera.rotation.set(
       pitch * RADIANS_PER_CENTIDEGREE,
       yaw * RADIANS_PER_CENTIDEGREE,
@@ -165,8 +168,10 @@ export class View {
 
     const planning = session.phase === "planning";
     const { player: user, bodies, velocities, tracers, events, zone } = session;
+    const isSeen = (feet: Vector3) =>
+      this.#sight.sees(this.#camera.position, feet, options, this.#solids);
     for (const [player, model] of this.#bodies) {
-      model.update(bodies[player], velocities?.[player] ?? null);
+      model.update(bodies[player], velocities?.[player] ?? null, isSeen);
     }
     this.#zone.update(this.#camera.position, zone);
     this.#effects.update(this.#camera, user, tracers, events, planning);
@@ -214,6 +219,11 @@ export class View {
         )
         .join(", "),
       firing: String(this.#gun.isFlashing),
+      // The players whose names show.
+      named: [...this.#bodies]
+        .filter(([, model]) => model.isNamed)
+        .map(([player]) => player)
+        .join(" "),
       aimMeter: this.#zone.meter?.toFixed(3) ?? "",
       marks: this.#marks.names.join(" "),
     };

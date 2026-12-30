@@ -9,13 +9,16 @@
 //! its frame turns to. At most one frame of a plan throws.
 //!
 //! Every frame takes one tick, and its turn is capped. Frames missing up to the end of
-//! the slice mean "stand still". A zone reserves ticks at the end of the slice, which
-//! leaves room for fewer frames.
+//! the slice mean "stand still".
+//!
+//! The zone ends the plan: it goes up in the tick after the last frame, which has to be
+//! one of the slice, and stays up. It outlasts the slice, until a later plan has a frame
+//! that is not idle, or a zone of its own. So a plan of nothing holds the zone that is up.
 //!
 //! A frame of zeros is idle. The state says how many ticks a player has banked by
-//! being idle in the slice before, and that many frames of its plan, the first ones
-//! that are not idle, are burst frames: they walk faster and may turn farther. So
-//! whether a plan is valid depends on the state it is for.
+//! being idle without a zone in the slice before, and that many frames of its plan, the
+//! first ones that are not idle, are burst frames: they walk faster and may turn farther.
+//! So whether a plan is valid depends on the state it is for.
 
 use crate::config::Config;
 use crate::error::SimError;
@@ -148,17 +151,23 @@ impl Plan {
         let count = usize::from(u16::from_le_bytes([count0, count1]));
         let (frames, rest) = body.split_at_checked(FRAME_LEN * count).ok_or(encoding)?;
         let (frames, _) = frames.as_chunks();
-        let mut plan = Plan {
-            zone,
-            frames: Vec::new(),
-        };
-        if count > usize::from(config.ticks_per_slice) {
+        let ticks = usize::from(config.ticks_per_slice);
+        if count > ticks {
             return Err(SimError::PlanTooLong);
         }
-        if count > usize::from(plan.free_ticks(config)?) {
-            return Err(SimError::PlanOverBudget);
+        if let Some(Zone { anchor, radius }) = zone {
+            let is_finite = anchor.iter().all(|value| value.is_finite());
+            if !is_finite || !config.is_zone_radius(radius) {
+                return Err(SimError::PlanBadZone);
+            }
+            if count == ticks {
+                return Err(SimError::PlanNoTimeForZone);
+            }
         }
-        plan.frames.reserve_exact(count);
+        let mut plan = Plan {
+            zone,
+            frames: Vec::with_capacity(count),
+        };
         let mut throws = false;
         for bytes in frames {
             let frame = Frame::decode(bytes, config.next_turn_cap(banked))?;
@@ -183,22 +192,28 @@ impl Plan {
         }
     }
 
-    /// The ticks that a valid plan banks for the next slice.
-    pub fn banks(&self, config: &Config) -> Result<u16, SimError> {
-        let spent = self.frames.iter().filter(|frame| !frame.is_idle()).count();
-        Ok(self.free_ticks(config)? - spent as u16)
-    }
-
-    /// Checks the zone. Returns the ticks that it leaves for frames.
-    fn free_ticks(&self, config: &Config) -> Result<u16, SimError> {
-        let reserved = match self.zone {
-            None => 0,
-            Some(zone) if zone.anchor.iter().all(|value| value.is_finite()) => {
-                config.zone_reserved_ticks(zone.radius)?
-            }
-            Some(_) => return Err(SimError::PlanBadZone),
+    /// The ticks that a valid plan banks for the next slice: those in which its player
+    /// neither does anything nor has a zone up. `is_watching` says whether one is up as
+    /// the slice begins.
+    pub fn banks(&self, is_watching: bool, config: &Config) -> u16 {
+        let is_busy = |frame: &Frame| !frame.is_idle();
+        let begins = if is_watching {
+            // It has that zone up until then.
+            self.frames.iter().position(is_busy)
+        } else {
+            Some(0)
         };
-        Ok(config.ticks_per_slice - reserved)
+        let Some(begins) = begins else {
+            return 0;
+        };
+        let rest = &self.frames[begins..];
+        let idle = rest.len() - rest.iter().filter(|frame| is_busy(frame)).count();
+        let left = if self.zone.is_none() {
+            usize::from(config.ticks_per_slice) - self.frames.len()
+        } else {
+            0
+        };
+        (idle + left) as u16
     }
 }
 
@@ -365,24 +380,15 @@ mod tests {
     }
 
     #[test]
-    fn zone_takes_its_reservation_from_the_frames() {
-        // The largest zone reserves 48 of 60 ticks, the middle one 24.
-        for (radius, most) in [(0.5, 60), (2.25, 36), (4.0, 12)] {
-            let error = if most == 60 {
-                SimError::PlanTooLong
-            } else {
-                SimError::PlanOverBudget
-            };
+    fn a_zone_needs_a_tick_after_the_frames_whatever_its_size() {
+        for radius in [0.5, 4.0] {
             // It makes no difference what the frames do.
             for frame in [IDLE, WALK, turn(1, 0)] {
                 let with = |count| check(&plan_with_zone(&vec![frame; count], [0.0; 3], radius));
-                assert_eq!(with(most), Ok(()));
-                assert_eq!(with(most + 1), Err(error));
+                assert_eq!(with(59), Ok(()));
+                assert_eq!(with(60), Err(SimError::PlanNoTimeForZone));
+                assert_eq!(with(61), Err(SimError::PlanTooLong));
             }
-            let throwing = [&[THROW][..], &vec![WALK; most]].concat();
-            let with = |frames| check(&plan_with_zone(frames, [0.0; 3], radius));
-            assert_eq!(with(&throwing[..most]), Ok(()));
-            assert_eq!(with(&throwing), Err(error));
         }
     }
 
@@ -478,23 +484,28 @@ mod tests {
     }
 
     #[test]
-    fn plans_bank_what_they_neither_reserve_nor_spend() {
+    fn plans_bank_the_idle_ticks_without_a_zone() {
         let config = Config::parse(CONFIG).unwrap();
-        let zone = |radius| {
-            Some(Zone {
-                anchor: [0.0; 3],
-                radius,
-            })
-        };
+        let zone = Some(Zone {
+            anchor: [0.0; 3],
+            radius: 1.0,
+        });
+        let mixed = vec![IDLE, IDLE, turn(1, 0), IDLE, THROW, WALK, IDLE];
+        // Without a zone at the start, and with one.
         for (zone, frames, expected) in [
-            (None, vec![], 60),
-            (None, vec![WALK; 60], 0),
-            (None, vec![turn(1, 0), IDLE, THROW, WALK, IDLE], 57),
-            (zone(2.25), vec![WALK; 10], 26),
-            (zone(4.0), vec![WALK; 12], 0),
+            (None, vec![], [60, 0]),
+            (None, vec![IDLE; 60], [60, 0]),
+            (None, vec![WALK; 60], [0, 0]),
+            (None, mixed.clone(), [57, 55]),
+            (zone, mixed, [4, 2]),
+            (zone, vec![], [0, 0]),
+            (zone, vec![WALK; 10], [0, 0]),
+            // It waits, and then watches.
+            (zone, vec![IDLE; 20], [20, 0]),
         ] {
             let plan = Plan { zone, frames };
-            assert_eq!(plan.banks(&config), Ok(expected), "{plan:?}");
+            let banks = [false, true].map(|is_watching| plan.banks(is_watching, &config));
+            assert_eq!(banks, expected, "{plan:?}");
         }
     }
 
@@ -526,8 +537,8 @@ mod tests {
         let with_zone =
             |count, radius| check(&plan_with_zone(&vec![fast; count], [0.0; 3], radius));
         assert_eq!(with_zone(61, 9.0), Err(SimError::PlanTooLong));
-        assert_eq!(with_zone(13, 9.0), Err(SimError::PlanBadZone));
-        assert_eq!(with_zone(13, 4.0), Err(SimError::PlanOverBudget));
-        assert_eq!(with_zone(12, 4.0), Err(SimError::PlanTurnRate));
+        assert_eq!(with_zone(60, 9.0), Err(SimError::PlanBadZone));
+        assert_eq!(with_zone(60, 4.0), Err(SimError::PlanNoTimeForZone));
+        assert_eq!(with_zone(59, 4.0), Err(SimError::PlanTurnRate));
     }
 }

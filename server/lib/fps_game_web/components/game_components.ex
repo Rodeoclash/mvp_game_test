@@ -63,15 +63,15 @@ defmodule FpsGameWeb.GameComponents do
         <dt>F (hold)</dt>
         <dd>Wait, which banks time for a burst</dd>
         <dt>Left click</dt>
-        <dd>Place the zone, or throw if one is armed</dd>
+        <dd>End the plan with a zone, or throw if one is armed</dd>
         <dt>Wheel</dt>
         <dd>Size of the zone</dd>
         <dt>Right click</dt>
-        <dd>Remove the throw, then the zone</dd>
+        <dd>Take the zone back and plan on, or else the throw</dd>
         <dt>G</dt>
         <dd>Arm a throw, or take it back. Look up a little to throw farther</dd>
         <dt>E</dt>
-        <dd>Use the last slice's zone again</dd>
+        <dd>End the plan with the last slice's zone</dd>
         <dt>R</dt>
         <dd>Rewind and clear the plan</dd>
         <dt>Enter</dt>
@@ -102,14 +102,11 @@ defmodule FpsGameWeb.GameComponents do
         <div class="sandbox-budget-header">
           <div class="sandbox-readout">
             <span data-testid="seconds-used"></span>
-            / <span data-testid="seconds-usable"></span>
-            s <small>+ <span data-testid="seconds-reserved"></span> s reserved</small>
+            / <span data-testid="seconds-per-slice"></span>
+            s <small data-testid="seconds-for-zone"></small>
           </div>
           <div>
-            <span data-testid="ticks-used"></span>
-            / <span data-testid="ticks-usable"></span>
-            ticks, <span data-testid="ticks-reserved"></span>
-            reserved of <span data-testid="ticks-per-slice"></span>
+            <span data-testid="ticks-used"></span> / <span data-testid="ticks-per-slice"></span> ticks
           </div>
         </div>
         <div class="sandbox-timeline">
@@ -123,7 +120,7 @@ defmodule FpsGameWeb.GameComponents do
           <span><i data-kind="airborne"></i>Airborne</span>
           <span><i data-kind="throwing"></i>Throw</span>
           <span><i data-kind="unspent"></i>Unspent</span>
-          <span><i data-kind="reserved"></i>Zone</span>
+          <span><i data-kind="zone"></i>Zone</span>
           <span><i data-kind="burst"></i>Burst</span>
         </div>
       </div>
@@ -134,6 +131,8 @@ defmodule FpsGameWeb.GameComponents do
           <strong data-testid="zone-status"></strong>
         </div>
         <div class="sandbox-zone-aim" data-testid="zone-aim"></div>
+        <div class="sandbox-zone-hold">Moving drops it</div>
+        <div class="sandbox-zone-aim" data-testid="zone-next" hidden></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>

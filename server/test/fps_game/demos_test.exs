@@ -18,7 +18,7 @@ defmodule FpsGame.DemosTest do
 
       assert demo == %{
                "version" => 1,
-               "abi_version" => 13,
+               "abi_version" => 15,
                "id" => recording.id,
                "map" => "office01",
                "config" => %{"move_speed" => 10.5, "tick_rate" => 60},
@@ -89,7 +89,7 @@ defmodule FpsGame.DemosTest do
   defp recording do
     %{
       id: unique_id(),
-      abi_version: 13,
+      abi_version: 15,
       map: "office01",
       config_json: ~s({"move_speed": 10.5, "tick_rate": 60}),
       seed: 0xFFFF_FFFF_FFFF_FFFF,

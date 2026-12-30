@@ -765,16 +765,14 @@ fn a_zone_and_a_throw_work_in_one_slice() {
         player([-16.0, 0.0, 16.0], NORTH),
         player([-16.0, 0.0, 4.0], NORTH),
     ]);
-    let shoot = idle().watch([-16.0, 0.9, 4.0], 1.0);
-    let both = shoot.clone().hold(IDLE, 3).throw();
-    let (alone, expected) = play(&sim, &state, &[shoot, idle()]);
-    let (end, ticks) = play(&sim, &state, &[both, idle()]);
+    let shoot = |plan: Plan| plan.watch([-16.0, 0.9, 4.0], 1.0);
+    let (alone, expected) = play(&sim, &state, &[shoot(idle().hold(IDLE, 1)), idle()]);
+    let (end, ticks) = play(&sim, &state, &[shoot(throw()), idle()]);
     assert_eq!([alone.players[0].frags, end.players[0].frags], [1, 1]);
     assert_eq!(end.grenades.len(), 1);
-    // It shoots in the tick of the throw as in any other.
+    // The throw takes no more than its tick.
     for (tick, expected) in ticks.iter().zip(&expected) {
         assert_eq!(tick.events, expected.events);
-        assert_eq!(tick.players, expected.players);
     }
 }
 

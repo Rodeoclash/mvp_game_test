@@ -23,7 +23,7 @@ defmodule FpsGame.Sim do
     10 => :plan_turn_rate,
     11 => :bad_player_index,
     12 => :plan_bad_zone,
-    13 => :plan_over_budget,
+    13 => :plan_no_time_for_zone,
     14 => :plan_bad_throw,
     15 => :bad_bot_style,
     16 => :bad_trace
@@ -54,7 +54,7 @@ defmodule FpsGame.Sim do
           | :plan_turn_rate
           | :bad_player_index
           | :plan_bad_zone
-          | :plan_over_budget
+          | :plan_no_time_for_zone
           | :plan_bad_throw
           | :bad_bot_style
           | :bad_trace
@@ -64,7 +64,8 @@ defmodule FpsGame.Sim do
 
   @typedoc """
   The outcome of a preview. `trace` covers only the previewed player. `zone_live` tells whether the
-  plan's zone is live in `state`.
+  zone that the plan places, or else the one that it holds from the slice before, could fire from
+  where the player ends up.
   """
   @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
 
@@ -154,15 +155,6 @@ defmodule FpsGame.Sim do
   @spec turn_cap(t()) :: non_neg_integer()
   def turn_cap(%__MODULE__{} = sim), do: call_returning!(sim, "sim_turn_cap", [])
 
-  @doc "Ticks that an overwatch zone of `radius` metres takes from the frames of its plan."
-  @spec zone_reserved_ticks(t(), radius :: float()) :: {:ok, non_neg_integer()} | {:error, error()}
-  def zone_reserved_ticks(%__MODULE__{} = sim, radius) when is_float(radius) do
-    with :ok <- to_result(call_returning!(sim, "sim_zone_reserved_ticks", [radius])) do
-      <<ticks::little-32>> = read_output(sim)
-      {:ok, ticks}
-    end
-  end
-
   @doc "The state at match start, with each player standing at the spawn of the same index."
   @spec initial_state(t(), player_count :: pos_integer(), seed()) ::
           {:ok, binary()} | {:error, error()}
@@ -219,7 +211,7 @@ defmodule FpsGame.Sim do
   end
 
   @doc """
-  The point of the level under a player's crosshair, or `nil` if there is none.
+  The point of the level under a player's crosshair, or one along the view where it hits nothing.
 
   `player` is the player's index. The view is first turned by the given hundredths of a degree, as
   a frame of a plan would turn it.
@@ -230,14 +222,12 @@ defmodule FpsGame.Sim do
           player :: non_neg_integer(),
           yaw_delta :: integer(),
           pitch_delta :: integer()
-        ) :: {:ok, point() | nil} | {:error, error()}
+        ) :: {:ok, point()} | {:error, error()}
   def aim(%__MODULE__{} = sim, state, player, yaw_delta \\ 0, pitch_delta \\ 0)
       when is_binary(state) and is_integer(player) and is_integer(yaw_delta) and is_integer(pitch_delta) do
     with :ok <- call_with_inputs(sim, "sim_aim", [state, player, yaw_delta, pitch_delta]) do
-      case read_output(sim) do
-        <<x::little-float-32, y::little-float-32, z::little-float-32>> -> {:ok, {x, y, z}}
-        <<>> -> {:ok, nil}
-      end
+      <<x::little-float-32, y::little-float-32, z::little-float-32>> = read_output(sim)
+      {:ok, {x, y, z}}
     end
   end
 
@@ -299,8 +289,8 @@ defmodule FpsGame.Sim do
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
   `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
-  fires. Previewing two plans in turn equals previewing their concatenation, if both name the same
-  zone. Only the length of each plan is limited, not the total.
+  fires. Previewing two plans in turn equals previewing their concatenation, if only the second
+  places a zone. Only the length of each plan is limited, not the total.
   """
   @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, previewed()} | {:error, error()}

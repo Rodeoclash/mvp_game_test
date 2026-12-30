@@ -270,113 +270,53 @@ function watchDummy(): void {
   expect(session.place()).toBeNull();
 }
 
-test("a new zone is the smallest, is live and takes no time", () => {
+test("the first zone is the smallest, and is live", () => {
   watchDummy();
   // The ramp behind the dummy.
   expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
   expect(session.zone).toMatchObject({ radius: 0.5, live: true });
-  expect(session.slice.reserved).toBe(0);
-  expect(session.slice.kinds).toEqual([]);
+  // To look down.
+  expect(session.slice.kinds).toEqual(["turning"]);
 });
 
-test("there is no zone on the sky", () => {
+test("a zone can be up in the sky", () => {
   session.turn(0, 6000);
   plan(20, IDLE);
-  expect(session.place()).toBe("no_surface");
-  expect(session.zone).toBeNull();
-  expect(session.resizeZone(1)).toBe("no_zone");
-});
-
-test("a zone takes the time that the simulation says from the plan", () => {
-  watchDummy();
-  expect(session.resizeZone(6)).toBeNull();
-  const reserved = sim.zoneReservedTicks(2);
-  expect(reserved).toBeGreaterThan(0);
-  expect(session.slice.reserved).toBe(reserved);
-  plan(100, FORWARD);
-  expect(session.slice.kinds).toHaveLength(60 - reserved);
-  session.turn(500, 0);
-  expect(session.pose.yaw).toBe(0);
+  expect(session.place()).toBeNull();
+  const { anchor, live } = session.zone ?? {};
+  expect(live).toBe(true);
+  // 60 degrees up from the eye, over the walls.
+  expect(anchor?.y).toBeGreaterThan(20);
   session.commit();
   expect(session.phase).toBe("action");
-});
-
-test("a zone cannot grow into time that is spent, but can shrink", () => {
-  watchDummy();
-  session.resizeZone(6);
-  plan(30, FORWARD);
-  const { zone } = session;
-  expect(session.resizeZone(8)).toBe("no_budget");
-  expect(session.zone).toEqual(zone);
-  expect(session.resizeZone(-2)).toBeNull();
-  expect(session.zone?.radius).toBe(1.5);
-  session.removeAction();
-  expect(session.zone).toBeNull();
-  plan(100, FORWARD);
-  expect(session.slice.kinds).toHaveLength(60);
-});
-
-test("a zone leaves room for the turn that is on screen", () => {
-  watchDummy();
-  plan(12, WAIT);
-  session.turn(100, 0);
-  // The largest zone leaves 12 ticks, and the turn needs a 13th.
-  expect(session.resizeZone(100)).toBe("no_budget");
-  expect(session.resizeZone(13)).toBeNull();
-  session.commit();
-  expect(session.slice.kinds).toHaveLength(13);
-});
-
-test("a zone is only live while its anchor is in view", () => {
-  watchDummy();
-  session.turn(4400, 0);
-  plan(20, IDLE);
-  expect(session.zone?.live).toBe(true);
-  session.turn(200, 0);
-  expect(session.zone?.live).toBe(false);
-  session.turn(-200, 0);
-  expect(session.zone?.live).toBe(true);
-});
-
-test("rewinding removes the zone but not the one of the last slice", () => {
-  watchDummy();
-  session.resizeZone(4);
-  const { zone } = session;
-  session.commit();
   finishPlayback();
-
-  session.place();
-  session.resizeZone(8);
-  plan(10, FORWARD);
-  session.rewind();
-  expect(session.zone).toBeNull();
-  expect(session.slice).toMatchObject({ kinds: [], reserved: 0 });
-  expect(session.reuseZone()).toBeNull();
-  expect(session.zone).toEqual(zone);
-  session.rewind();
-  plan(100, FORWARD);
-  expect(session.slice.kinds).toHaveLength(60);
+  expect(session.zone).toMatchObject({ anchor, isHeld: true });
 });
 
-test("the zone of the last slice can be used again if it is visible", () => {
-  watchDummy();
+test("the zone of the last slice can be used again after a step", () => {
+  session = new Session(sim, OPTIONS);
   expect(session.reuseZone()).toBe("no_previous");
+  watchDummy();
   session.resizeZone(4);
-  const { zone } = session;
+  const { anchor, radius } = session.zone ?? {};
   session.commit();
   finishPlayback();
-  expect(session.zone).toBeNull();
+  // It holds anyway.
+  expect(session.reuseZone()).toBeNull();
+  expect(session.zone?.isHeld).toBe(true);
 
   session.turn(9000, 0);
   plan(20, IDLE);
+  expect(session.zone).toBeNull();
   expect(session.reuseZone()).toBe("not_visible");
   session.rewind();
-  plan(50, WAIT);
-  expect(session.reuseZone()).toBe("no_budget");
-  expect(session.zone).toBeNull();
+  plan(100, FORWARD);
+  expect(session.reuseZone()).toBe("no_time_for_zone");
   session.rewind();
+  plan(10, FORWARD);
   expect(session.reuseZone()).toBeNull();
-  expect(session.zone).toEqual(zone);
+  expect(session.zone).toMatchObject({ anchor, radius, isHeld: false });
+  expect(session.reuseZone()).toBe("plan_ended");
 });
 
 test("a zoned dummy is shot, dies and respawns", () => {
@@ -384,10 +324,11 @@ test("a zoned dummy is shot, dies and respawns", () => {
   const spawn = session.bodies[2]?.pose;
   session.commit();
   expect(session.bodies[2]?.health).toBe(100);
-  expect(session.zone?.live).toBe(true);
-  // 24 ticks in: 6 to aim, one hit, and later bullets still on their way.
-  session.update(48 / TICK_RATE, () => IDLE);
+  // 20 ticks in: one to turn, 2 to aim, 14 to fly, and later bullets still on their
+  // way.
+  session.update(40 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
+  expect(session.zone?.live).toBe(true);
   expect(session.tracers.length).toBeGreaterThan(0);
   expect(session.slice.start.players[0].frags).toBe(0);
   session.update(40 / TICK_RATE, () => IDLE);
@@ -404,16 +345,18 @@ test("a zoned dummy is shot, dies and respawns", () => {
 });
 
 test("in playback the view turns onto the target and back", () => {
-  // Dummy 2 is 14 m ahead, well off the middle of the view.
-  watchDummy();
-  session.turn(2000, 0);
+  // Dummy 2 is 14 m ahead, well off the middle of the view and of the zone.
+  session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
+  session.turn(600, DOWN_TO_BODY);
   plan(5, IDLE);
+  session.resizeZone(100);
+  expect(session.place()).toBeNull();
   session.commit();
   finishPlayback();
   session.replay();
   const { path } = session.slice;
   const planned = path[path.length - 1];
-  expect(planned).toMatchObject({ yaw: 2000, pitch: DOWN_TO_BODY });
+  expect(planned).toMatchObject({ yaw: 600, pitch: DOWN_TO_BODY });
 
   /** Goes on to `tick`, and returns the view there. */
   const viewAt = (tick: number) => {
@@ -424,13 +367,13 @@ test("in playback the view turns onto the target and back", () => {
   expect(viewAt(0)).toEqual(path[0]);
   // The barrel is on it before the first shot, and the meter fills up to that.
   const aimed: number[] = [];
-  for (const tick of [1, 2, 3, 4, 5]) {
+  for (const tick of [4, 5, 6, 7, 8]) {
     viewAt(tick);
     aimed.push(session.zone?.aimed ?? 0);
   }
   expect(aimed).toEqual(aimed.toSorted((a, b) => a - b));
   expect(aimed[0]).toBeGreaterThan(0);
-  const onTarget = viewAt(6);
+  const onTarget = viewAt(9);
   expect(session.zone?.live).toBe(true);
   expect(session.zone?.aimed).toBeGreaterThan(aimed[4]);
   expect(session.zone?.aimed).toBeLessThan(1);
@@ -441,12 +384,12 @@ test("in playback the view turns onto the target and back", () => {
   expect(session.bodies[0]?.pose).toEqual(onTarget);
   // Where the user stands and what was planned is not touched.
   expect(onTarget).toMatchObject({ x: planned.x, z: planned.z });
-  expect(session.slice.path[6].yaw).toBe(2000);
+  expect(session.slice.path[9].yaw).toBe(600);
   expect(Math.abs(viewAt(17).yaw)).toBeLessThan(10);
   expect(session.zone).toMatchObject({ live: true, aimed: 1 });
   expect(session.events[0].event).toMatchObject({ kind: "shot", owner: 0 });
   // The dummy is dead by now, and there is nothing to aim at.
-  expect(viewAt(55)).toMatchObject({ yaw: 2000, pitch: DOWN_TO_BODY });
+  expect(viewAt(55)).toMatchObject({ yaw: 600, pitch: DOWN_TO_BODY });
   expect(session.zone).toMatchObject({ live: true, aimed: 0 });
 
   finishPlayback();

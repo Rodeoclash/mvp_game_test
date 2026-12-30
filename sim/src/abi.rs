@@ -14,7 +14,7 @@ use crate::error::SimError;
 use crate::state::{State, put_vector};
 use crate::{AimTicks, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 13;
+const ABI_VERSION: u32 = 15;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -88,25 +88,24 @@ pub extern "C" fn sim_turn_cap() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
 }
 
-/// Outputs, as `u32`, how many ticks a zone of `radius` reserves.
+/// Outputs, as `4 x u32`, little-endian, for how many ticks a zone of `radius` has to
+/// be on the same target before it fires at it. First for one that goes up after so many
+/// `frames` of a plan, and a target in the middle of the view. Then the same for one that
+/// the whole slice is given to, like one that is carried over from the slice before. Then
+/// at its worst, whatever the radius: for the largest zone, put up in the last tick, and a
+/// target at the edge of the view. Last how many ticks of the slice are left after the
+/// `frames`, and so given to the zone.
 #[unsafe(no_mangle)]
-pub extern "C" fn sim_zone_reserved_ticks(radius: f32) -> u32 {
-    status(
-        with_sim(|sim| sim.zone_reserved_ticks(radius))
-            .map(|ticks| OUTPUT.set(ticks.to_le_bytes().to_vec())),
-    )
-}
-
-/// Outputs, as `2 x u32`, little-endian, for how many ticks a zone of `radius` has to
-/// be on the same target before it fires at it: first for a shooter who stands still
-/// and a target in the middle of the view, which is the least for that radius, then the
-/// same number at its worst, whatever the radius: for the largest zone, a shooter who
-/// runs without a burst, and a target at the edge of the view.
-#[unsafe(no_mangle)]
-pub extern "C" fn sim_aim_ticks(radius: f32) -> u32 {
-    status(with_sim(|sim| sim.aim_ticks(radius)).map(|ticks| {
-        let AimTicks { least, worst } = ticks;
-        OUTPUT.set([least, worst].map(u32::to_le_bytes).concat());
+pub extern "C" fn sim_aim_ticks(radius: f32, frames: u32) -> u32 {
+    status(with_sim(|sim| sim.aim_ticks(radius, frames)).map(|ticks| {
+        let AimTicks {
+            now,
+            whole,
+            worst,
+            dedicated,
+        } = ticks;
+        let ticks = [now, whole, worst, dedicated];
+        OUTPUT.set(ticks.map(u32::to_le_bytes).concat());
     }))
 }
 
@@ -153,8 +152,9 @@ pub extern "C" fn sim_initial_state(player_count: u32, seed: u64) -> u32 {
     status(with_sim(|sim| sim.initial_state(player_count, seed)).map(|state| OUTPUT.set(state)))
 }
 
-/// Outputs the point of the level under a player's crosshair as `3 x f32`, or
-/// nothing if there is none. The view is first turned by the given centidegrees.
+/// Outputs the point of the level under a player's crosshair as `3 x f32`. Where the view
+/// hits nothing, it is the one 30 m along it, where a zone can be as well. The view is
+/// first turned by the given centidegrees.
 ///
 /// # Safety
 ///
@@ -171,11 +171,7 @@ pub unsafe extern "C" fn sim_aim(
     let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
     status(
         with_sim(|sim| sim.aim(state, player, yaw_delta, pitch_delta)).map(|point| {
-            let mut output = Vec::new();
-            if let Some(point) = point {
-                put_vector(&mut output, point);
-            }
-            OUTPUT.set(output);
+            OUTPUT.set(point.map(f32::to_le_bytes).concat());
         }),
     )
 }
@@ -357,8 +353,8 @@ pub unsafe extern "C" fn sim_resolve(
 
 /// Advances one player by exactly the frames in its plan. Outputs,
 /// little-endian: `u32 state_len`, the encoded state, in which the player has
-/// banked what the plan left of it, `u8` 0 or 1 for whether the
-/// plan's zone is live in that state, then that player's trace.
+/// banked what the plan left of it, `u8` 0 or 1 for whether the plan's zone, or else the
+/// one that is still up, is live in that state, then that player's trace.
 ///
 /// # Safety
 ///
@@ -476,8 +472,7 @@ mod tests {
             let bytes = [0u8; 2];
             let (ptr, len) = (bytes.as_ptr(), bytes.len());
             assert_eq!(sim_initial_state(1, 0), 1);
-            assert_eq!(sim_zone_reserved_ticks(1.0), 1);
-            assert_eq!(sim_aim_ticks(1.0), 1);
+            assert_eq!(sim_aim_ticks(1.0, 0), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_trails(ptr, len, 0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
@@ -522,7 +517,7 @@ mod tests {
 
             assert_eq!(sim_initial_state(9, 0), 6);
             assert_eq!(sim_initial_state(1, 0), 0);
-            assert_eq!(sim_out_len(), 24 + 40);
+            assert_eq!(sim_out_len(), 24 + 58);
         });
     }
 
@@ -542,9 +537,9 @@ mod tests {
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 24 + 40 * 2;
+            let state_end = 12 + 24 + 58 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (24 + 40 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (24 + 58 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
             assert_eq!(expected.trace.len(), 3 + (34 * 2 + 9) * 60);
@@ -578,8 +573,8 @@ mod tests {
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 24 + 40 * 2;
-            assert_eq!(output[..4], (24 + 40 * 2u32).to_le_bytes());
+            let state_end = 4 + 24 + 58 * 2;
+            assert_eq!(output[..4], (24 + 58 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
             assert_eq!(output[state_end], 0);
             assert_eq!(output[state_end + 1..], expected.trace);
@@ -732,29 +727,29 @@ mod tests {
     }
 
     #[test]
-    fn aim_ticks_are_output_at_their_least_and_their_worst() {
+    fn aim_ticks_are_output_for_now_the_whole_slice_and_at_their_worst() {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
-            for (radius, least) in [(0.5, 6u32), (2.25, 9), (4.0, 12)] {
-                assert_eq!(sim_aim_ticks(radius), 0);
-                assert_eq!(output(), [least, 22].map(u32::to_le_bytes).concat());
+            for (radius, frames, now, whole) in [
+                (0.5, 0, 2u32, 2u32),
+                (0.5, 30, 8, 2),
+                (0.5, 59, 14, 2),
+                (2.25, 30, 11, 5),
+                (4.0, 45, 17, 8),
+            ] {
+                assert_eq!(sim_aim_ticks(radius, frames), 0);
+                let expected = [now, whole, 24, 60 - frames].map(u32::to_le_bytes);
+                assert_eq!(output(), expected.concat());
             }
-            assert_eq!(sim_aim_ticks(4.5), 12);
+            assert_eq!(sim_aim_ticks(4.5, 0), 12);
+            for frames in [60, u32::MAX] {
+                assert_eq!(sim_aim_ticks(1.0, frames), 13);
+            }
         });
     }
 
     #[test]
-    fn zone_reservation_is_output_as_u32() {
-        with_fresh_instance(|| {
-            assert_eq!(init(CONFIG, MAP), 0);
-            assert_eq!(sim_zone_reserved_ticks(4.0), 0);
-            assert_eq!(output(), 48u32.to_le_bytes());
-            assert_eq!(sim_zone_reserved_ticks(4.5), 12);
-        });
-    }
-
-    #[test]
-    fn aim_outputs_a_point_or_nothing() {
+    fn aim_outputs_a_point_also_in_the_sky() {
         with_fresh_instance(|| {
             let aim = |state: &[u8], player, pitch_delta| {
                 // SAFETY: the slice is readable.
@@ -764,10 +759,11 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(1, 0).unwrap();
             assert_eq!(aim(&state, 0, -4500), 0);
-            let point = sim.aim(&state, 0, 0, -4500).unwrap().unwrap();
+            let point = sim.aim(&state, 0, 0, -4500).unwrap();
             assert_eq!(output(), point.map(f32::to_le_bytes).concat());
             assert_eq!(aim(&state, 0, 8900), 0);
-            assert_eq!(sim_out_len(), 0);
+            let sky = sim.aim(&state, 0, 0, 8900).unwrap();
+            assert_eq!(output(), sky.map(f32::to_le_bytes).concat());
             assert_eq!(aim(&state, 1, 0), 11);
             assert_eq!(aim(&state[1..], 0, 0), 4);
         });
@@ -795,7 +791,8 @@ mod tests {
                 (&[1, 0, 0, 0, 0, 4, 0, 0, 0, 0], 9),
                 (&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
                 (&zone(0, 0.0), 12),
-                (&frames(&zone(13, 4.0), 13, [0; 7]), 13),
+                (&frames(&zone(59, 4.0), 59, [0; 7]), 0),
+                (&frames(&zone(60, 4.0), 60, [0; 7]), 13),
                 (&frames(&[2, 0, 0], 2, [0, 0, 2, 0, 0, 0, 0]), 14),
                 (&fast, 0),
             ] {

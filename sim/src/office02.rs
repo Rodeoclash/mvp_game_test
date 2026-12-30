@@ -465,7 +465,8 @@ fn long_lines_have_cover_along_them() {
                 line.1.x,
                 line.1.z
             );
-            assert!(exposed <= 40.0 && line.0.distance(line.1) < 85.0);
+            // The longest stretch is across the lanes in front of the building.
+            assert!(exposed <= 60.0 && line.0.distance(line.1) < 85.0);
         }
     }
 }

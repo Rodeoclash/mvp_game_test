@@ -137,9 +137,7 @@ export class ZoneCone {
   }
 
   #updateMeter({ radius, aimed, aimTicks }: ShownZone, distance: number): void {
-    const { least, worst } = aimTicks;
-    // A zone that needs no time at all has no meter.
-    const share = aimed ?? (worst && least / worst);
+    const share = aimed ?? aimTicks.now / aimTicks.worst;
     this.#meterShare = share;
     this.#meter.visible = share > 0;
     this.#meterArc.instanceCount = Math.ceil(share * METER_SIDES);

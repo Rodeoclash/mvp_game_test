@@ -52,6 +52,7 @@ function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
         aimProgress: 0,
         health: 100,
         alive: true,
+        isWatching: false,
         zoneLive: false,
         isBurst: false,
       },

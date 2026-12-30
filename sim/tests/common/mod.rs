@@ -6,7 +6,7 @@ use fps_sim::bot::Style;
 use fps_sim::plan::{Frame, Zone};
 use fps_sim::rng::Rng;
 use fps_sim::state::{ALIVE, Bullet, GROUNDED, Player, State};
-use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE};
+use fps_sim::trace::{self, BURST, Event, EventKind, ZONE_LIVE, ZONE_UP};
 use fps_sim::{BotPlan, Sim};
 use serde_json::Value;
 
@@ -105,7 +105,7 @@ impl Plan {
         self
     }
 
-    /// Sets the overwatch zone.
+    /// Puts up a zone after the frames, whether they come before or after this.
     pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
         self.zone = Some(Zone { anchor, radius });
         self
@@ -184,6 +184,7 @@ pub struct TracePoint {
     pub health: u32,
     pub alive: bool,
     pub zone_live: bool,
+    pub zone_up: bool,
     pub burst: bool,
 }
 
@@ -241,7 +242,9 @@ impl Reader<'_> {
         let aim_progress = self.u8();
         let health = self.u32();
         let flags = self.u8();
-        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST), 0);
+        assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST | ZONE_UP), 0);
+        // One that is live is up.
+        assert!(flags & ZONE_LIVE == 0 || flags & ZONE_UP != 0);
         TracePoint {
             pos,
             yaw,
@@ -252,6 +255,7 @@ impl Reader<'_> {
             health,
             alive: flags & ALIVE != 0,
             zone_live: flags & ZONE_LIVE != 0,
+            zone_up: flags & ZONE_UP != 0,
             burst: flags & BURST != 0,
         }
     }
@@ -390,6 +394,7 @@ pub fn player(pos: [f32; 3], yaw: i32) -> Player {
         cooldown: 0,
         banked: 0,
         focus: None,
+        watch: None,
     }
 }
 
@@ -635,7 +640,7 @@ fn grenades() -> Vec<Vec<Plan>> {
 const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
 /// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
-/// than it otherwise could. Player 1 banks what a zone leaves and spends it on
+/// than it otherwise could. Player 1 waits before it puts up a zone, and spends that on
 /// jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
     let curve = |yaw_delta| Frame {
@@ -646,7 +651,7 @@ fn burst() -> Vec<Vec<Plan>> {
     vec![
         vec![
             idle(),
-            idle().watch(north, 2.25),
+            idle().hold(IDLE, 36).watch(north, 2.25),
             idle(),
             idle().turn(9000, 3000).throw(),
         ],

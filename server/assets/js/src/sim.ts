@@ -16,7 +16,7 @@ const ERROR_NAMES: Record<number, string> = {
   10: "plan_turn_rate",
   11: "bad_player_index",
   12: "plan_bad_zone",
-  13: "plan_over_budget",
+  13: "plan_no_time_for_zone",
   14: "plan_bad_throw",
   15: "bad_bot_style",
   16: "bad_trace",
@@ -65,8 +65,7 @@ interface SimExports {
   ): number;
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
-  sim_zone_reserved_ticks(radius: number): number;
-  sim_aim_ticks(radius: number): number;
+  sim_aim_ticks(radius: number, frames: number): number;
   sim_trails(tracePtr: number, traceLen: number, player: number): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
@@ -112,9 +111,11 @@ export interface Burst {
 
 /** Ticks that a zone has to be on a target before it fires at it. */
 export interface AimTicks {
-  /** For a shooter who stands still, with the target in the centre of the view. */
-  least: number;
-  /** For the largest zone in the worst case, so the same for every radius. */
+  /** For the zone asked about, with the target in the centre of the view. */
+  now: number;
+  /** The same if the zone had the whole slice. */
+  best: number;
+  /** For the worst of all zones, so the same for every one. */
   worst: number;
 }
 
@@ -209,17 +210,18 @@ export class Sim {
     return this.#exports.sim_turn_cap() >>> 0;
   }
 
-  /** Ticks that a zone of `radius` metres takes from the time of its plan. */
-  zoneReservedTicks(radius: number): number {
-    check(this.#exports.sim_zone_reserved_ticks(radius));
-    return dataView(this.#outputView()).getUint32(0, true);
-  }
-
-  /** How long a zone of `radius` metres takes to aim. */
-  aimTicks(radius: number): AimTicks {
-    check(this.#exports.sim_aim_ticks(radius));
+  /**
+   * How long a zone of `radius` metres takes to aim that goes up after `frames` frames.
+   * One that holds from the slice before has all of the slice, so 0 frames.
+   */
+  aimTicks(radius: number, frames: number): AimTicks {
+    check(this.#exports.sim_aim_ticks(radius, frames));
     const view = dataView(this.#outputView());
-    return { least: view.getUint32(0, true), worst: view.getUint32(4, true) };
+    return {
+      now: view.getUint32(0, true),
+      best: view.getUint32(4, true),
+      worst: view.getUint32(8, true),
+    };
   }
 
   /**
@@ -259,15 +261,15 @@ export class Sim {
   }
 
   /**
-   * The point of the level under the crosshair of the player at index `player`,
-   * or `null` if there is none. The view is first turned by `turn`, as a frame
-   * would turn it, for a hand that is ahead of the state.
+   * The point of the level under the crosshair of the player at index `player`. Where
+   * the view goes into the sky, a point along it. The view is first turned by `turn`,
+   * as a frame would turn it, for a hand that is ahead of the state.
    */
   aim(
     state: Uint8Array,
     player: number,
     turn: Turn = { yaw: 0, pitch: 0 },
-  ): Vec3 | null {
+  ): Vec3 {
     const ptr = this.#copyIn(state);
     const code = this.#exports.sim_aim(
       ptr,
@@ -278,8 +280,7 @@ export class Sim {
     );
     this.#exports.sim_free(ptr, state.length);
     check(code);
-    const output = this.#outputView();
-    return output.length === 0 ? null : readVec3(dataView(output), 0);
+    return readVec3(dataView(this.#outputView()), 0);
   }
 
   /**

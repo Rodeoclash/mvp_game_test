@@ -60,30 +60,28 @@ test.each<[TickKind, Partial<Controls>, boolean]>([
 });
 
 describe("buildTimeline", () => {
-  test("joins runs and ends with the unspent and the reserved time", () => {
+  test("joins runs and ends with the unspent time", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = Array(4).fill(false);
-    const spending = { kinds, bursts, burstLeft: 0, reserved: 3 };
+    const spending = { kinds, bursts, burstLeft: 0, hasZone: false };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, isBurst: false },
       { kind: "waiting", ticks: 1, isBurst: false },
       { kind: "moving", ticks: 1, isBurst: false },
-      { kind: "unspent", ticks: 3, isBurst: false },
-      { kind: "reserved", ticks: 3, isBurst: false },
+      { kind: "unspent", ticks: 6, isBurst: false },
     ]);
   });
 
   test("tells burst ticks apart, those spent and those left", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = [true, true, false, true];
-    const spending = { kinds, bursts, burstLeft: 2, reserved: 1 };
+    const spending = { kinds, bursts, burstLeft: 2, hasZone: false };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, isBurst: true },
       { kind: "waiting", ticks: 1, isBurst: false },
       { kind: "moving", ticks: 1, isBurst: true },
       { kind: "unspent", ticks: 2, isBurst: true },
-      { kind: "unspent", ticks: 3, isBurst: false },
-      { kind: "reserved", ticks: 1, isBurst: false },
+      { kind: "unspent", ticks: 4, isBurst: false },
     ]);
   });
 
@@ -91,13 +89,25 @@ describe("buildTimeline", () => {
     const spending = {
       kinds: ["moving" as const],
       bursts: [false],
-      burstLeft: 9,
-      reserved: 4,
+      burstLeft: 12,
+      hasZone: false,
     };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 1, isBurst: false },
-      { kind: "unspent", ticks: 5, isBurst: true },
-      { kind: "reserved", ticks: 4, isBurst: false },
+      { kind: "unspent", ticks: 9, isBurst: true },
+    ]);
+  });
+
+  test("a zone gets all that is left", () => {
+    const spending = {
+      kinds: ["moving" as const],
+      bursts: [true],
+      burstLeft: 5,
+      hasZone: true,
+    };
+    expect(buildTimeline(spending, 10)).toEqual([
+      { kind: "moving", ticks: 1, isBurst: true },
+      { kind: "zone", ticks: 9, isBurst: false },
     ]);
   });
 
@@ -106,7 +116,7 @@ describe("buildTimeline", () => {
       kinds: ["waiting" as const, "waiting" as const],
       bursts: [false, false],
       burstLeft: 5,
-      reserved: 0,
+      hasZone: true,
     };
     expect(buildTimeline(spending, 2)).toEqual([
       { kind: "waiting", ticks: 2, isBurst: false },

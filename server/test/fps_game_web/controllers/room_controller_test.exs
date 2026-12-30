@@ -14,9 +14,9 @@ defmodule FpsGameWeb.RoomControllerTest do
                     scoreboard-rows)
 
   # The elements that the constructor of Hud looks up, see assets/js/src/game/hud.ts.
-  @hud_testids ~w(phase slice-index ticks-used ticks-usable ticks-reserved ticks-per-slice
-                  seconds-used seconds-usable seconds-reserved ghost-position timeline-segments
-                  playhead zone zone-status zone-radius zone-notice hit-marker health frags
+  @hud_testids ~w(phase slice-index ticks-used ticks-per-slice seconds-used seconds-per-slice
+                  seconds-for-zone ghost-position timeline-segments playhead zone zone-status
+                  zone-radius zone-aim zone-next zone-notice hit-marker health frags
                   bullet-count events grenade grenade-status grenade-distance live-grenades
                   burst-left burst-banks health-bar help help-hint hud hud-info hud-status
                   hud-combat hud-health hud-budget hud-loadout)

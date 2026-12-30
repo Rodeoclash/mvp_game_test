@@ -129,7 +129,7 @@ const LATE: f32 = 0.25;
 const TURNING: f32 = 0.8;
 /// Its zones are at least this many times as large as they are usually off.
 const MARGIN: f32 = 1.5;
-/// The zone that it leaves time for when it walks.
+/// The zone that it puts up without anything to expect.
 const WALKING_RADIUS: f32 = 1.0;
 /// Nobody watches a place closer than this.
 const NEAREST_WATCHED: f32 = 1.5;
@@ -1315,8 +1315,9 @@ impl<'a> Thinker<'a> {
             if !state.players[rest.index].is_alive() {
                 break;
             }
-            for (player, plan) in state.players.iter_mut().zip(&plans) {
-                player.banked = plan.banks(&sim.config).unwrap_or(0);
+            let players = state.players.iter_mut().zip(&begin.players);
+            for ((player, before), plan) in players.zip(&plans) {
+                player.banked = plan.banks(before.watch.is_some(), &sim.config);
             }
         }
         // Quiet slices make it want to meet somebody.
@@ -1494,32 +1495,20 @@ impl<'a> Thinker<'a> {
         all
     }
 
-    /// Follows the `route` for a `part` of the time that a zone leaves, and watches where
-    /// somebody would show then. With its eyes `fixed` it also looks at where somebody
+    /// Follows the `route` for a `part` of the time that it walks at most, and then watches
+    /// where somebody would show. With its eyes `fixed` it also looks at where somebody
     /// would show now while it walks.
     fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
-        let (_, free) = rest.watch(rest.own.pos.into(), WALKING_RADIUS);
-        let walk = (free as f32 * part) as usize;
-        let (mut frames, mut end) = if walk == 0 || route.is_empty() {
-            (Vec::new(), rest.own)
+        let walk = (rest.walk_ticks() as f32 * part) as usize;
+        let frames = if walk == 0 || route.is_empty() {
+            Vec::new()
         } else {
             let look_at = fixed.then(|| self.aim(rest, &rest.own, route).0);
-            rest.travel(route, walk, look_at)
+            rest.travel(route, walk, look_at).0
         };
-        let (mut anchor, mut radius) = self.aim(rest, &end, route);
-        let mut turns = rest.turns(end, rest.towards(&end, anchor), free);
-        if frames.len() + turns.len() > free {
-            // It has to stop earlier to have time to look there.
-            frames.truncate(free - turns.len());
-            end = rest.after(&frames).own;
-            (anchor, radius) = self.aim(rest, &end, route);
-            turns = rest.turns(end, rest.towards(&end, anchor), free - frames.len());
-        }
-        frames.extend(turns);
-        Plan {
-            zone: Some(zone_in(rest, frames.len(), anchor, radius)),
-            frames,
-        }
+        let there = rest.after(&frames);
+        let (anchor, radius) = self.aim(rest, &there.own, route);
+        prefixed(&frames, there.guard(anchor, radius))
     }
 
     /// Where somebody shows, seen from where `viewer` stands, and how much each of that
@@ -1585,7 +1574,8 @@ impl<'a> Thinker<'a> {
                     .filter(|(mark, _)| cone.contains(*mark))
                     .map(|(_, weight)| weight)
                     .sum();
-                let aiming = f32::from(config.aim_ticks(radius, 0.0, 0.0));
+                let aiming = config.aim_ticks(radius, config.ticks_per_slice, 0.0);
+                let aiming = f32::from(aiming);
                 let value = covered / (1.0 + LATE * aiming) - turning;
                 if value > best_value {
                     (best, best_value) = (Some((*anchor, radius)), value);
@@ -1648,8 +1638,9 @@ impl<'a> Thinker<'a> {
         let end = eye(&rest.after(&plan.frames).own, &rest.sim.config);
         let distance = end.distance(zone.anchor.into());
         let radius = zone.radius.max(MARGIN * self.skill.aim_error * distance);
+        let radius = radius.min(rest.sim.config.zone_max_radius);
         Plan {
-            zone: Some(zone_in(rest, plan.frames.len(), zone.anchor.into(), radius)),
+            zone: Some(Zone { radius, ..zone }),
             ..plan
         }
     }
@@ -1682,20 +1673,15 @@ impl<'a> Thinker<'a> {
         let wall = from.and_then(|eye| level.cast_ray(eye, aimed, 1.0));
         let anchor = own_eye + aimed * wall.unwrap_or(1.0);
         let radius = zone.radius * (1.0 + self.skill.zone_error * dice.unit());
+        let zone = Zone {
+            anchor: anchor.into(),
+            radius: radius.min(config.zone_max_radius),
+        };
         Plan {
-            zone: Some(zone_in(rest, plan.frames.len(), anchor, radius)),
+            zone: Some(zone),
             ..plan
         }
     }
-}
-
-/// A zone of at most `radius` that fits behind `used` ticks of the `rest` of a slice.
-fn zone_in(rest: &Bot, used: usize, anchor: Vector, radius: f32) -> Zone {
-    let left = Bot {
-        ticks: rest.ticks - used,
-        ..*rest
-    };
-    left.watch(anchor, radius).0
 }
 
 #[cfg(test)]

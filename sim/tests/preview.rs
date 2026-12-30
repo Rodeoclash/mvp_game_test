@@ -11,7 +11,7 @@ use fps_sim::plan::Frame;
 use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
 /// Adds the idle frames that resolving plays after a short plan. Leaves out the
-/// zone, which would not leave room for them.
+/// zone, which would go up while those are played.
 fn pad(plan: &Plan) -> Plan {
     let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
     plan.zone = None;
@@ -138,18 +138,44 @@ const WEST: [f32; 3] = [-20.0, 1.6, 16.0];
 fn preview_reports_when_the_zone_is_live() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
-    // The anchor is 90 degrees to the left. At 6 degrees a tick it comes within
-    // 45 degrees on the 8th tick, at 42.
+    // The anchor is 90 degrees to the left.
     let plan = idle().turn(9000, 0).watch(WEST, 1.0);
     let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
     let live: Vec<_> = decode_trace(&preview.trace)
         .iter()
         .map(|tick| tick.players[0].zone_live)
         .collect();
-    assert_eq!(live, [vec![false; 7], vec![true; 8]].concat());
+    // It goes up after the frames.
+    assert_eq!(live, [false; 15]);
     assert!(preview.zone_live);
     let without = idle().turn(9000, 0).encode();
     assert!(!sim.preview(&state, 0, &without).unwrap().zone_live);
+}
+
+#[test]
+fn a_zone_that_is_held_stays_in_the_preview_until_the_ghost_moves() {
+    let sim = sim();
+    let state = sim.initial_state(1, 0).unwrap();
+    let watching = idle().watch([-16.0, 1.6, 2.0], 1.0);
+    let held = sim.resolve(&state, &watching.encode()).unwrap().state;
+    let watch = State::decode(&held).unwrap().players[0].watch;
+    assert!(watch.is_some());
+    let preview = |state: &[u8], plan: Plan| {
+        let preview = sim.preview(state, 0, &plan.encode()).unwrap();
+        let points = decode_trace(&preview.trace);
+        let up: Vec<_> = points.iter().map(|tick| tick.players[0].zone_up).collect();
+        (preview.state, preview.zone_live, up)
+    };
+    // Frame by frame.
+    let (waited, is_live, up) = preview(&held, idle().hold(IDLE, 1));
+    assert_eq!((is_live, up), (true, vec![true]));
+    assert_eq!(State::decode(&waited).unwrap().players[0].watch, watch);
+    let (walked, is_live, up) = preview(&waited, forward(1));
+    assert_eq!((is_live, up), (false, vec![false]));
+    assert_eq!(State::decode(&walked).unwrap().players[0].watch, None);
+    // That of the plan comes first.
+    let (_, is_live, _) = preview(&waited, idle().watch(WEST, 1.0));
+    assert!(!is_live);
 }
 
 #[test]
@@ -251,8 +277,8 @@ fn bad_input_is_rejected() {
         (fast_turn, SimError::PlanTurnRate),
         (idle().watch([0.0; 3], 0.4).encode(), SimError::PlanBadZone),
         (
-            forward(13).watch([0.0; 3], 4.0).encode(),
-            SimError::PlanOverBudget,
+            forward(TICKS).watch([0.0; 3], 4.0).encode(),
+            SimError::PlanNoTimeForZone,
         ),
         (throws_twice.encode(), SimError::PlanBadThrow),
         (forward(TICKS).turn(1, 0).encode(), SimError::PlanTooLong),

@@ -5,7 +5,6 @@
   --waiting: #f2b632;
   --airborne: #b06bff;
   --unspent: rgb(255 255 255 / 14%);
-  --reserved: #ff6a3d;
   --burst: #25e6ff;
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
@@ -120,6 +119,15 @@
   text-transform: uppercase;
 }
 
+.sandbox-zone-aim::first-letter {
+  text-transform: uppercase;
+}
+
+.sandbox-zone:not([data-held="true"]) ~ .sandbox-zone-hold {
+  display: none;
+}
+
+.sandbox-zone[data-zone="holds"],
 .sandbox-zone[data-zone="live"] {
   color: var(--zone-live);
 }
@@ -375,7 +383,7 @@ body[data-pointer-locked] .sandbox-hint,
 }
 
 .sandbox-readout small {
-  color: var(--reserved);
+  color: var(--zone-live);
   font-size: 13px;
 }
 
@@ -417,11 +425,11 @@ body[data-pointer-locked] .sandbox-hint,
   background: var(--unspent);
 }
 
-.sandbox [data-kind="reserved"] {
+.sandbox [data-kind="zone"] {
   background: repeating-linear-gradient(
     -45deg,
-    var(--reserved) 0 8px,
-    #b8421d 8px 12px
+    var(--zone-live) 0 8px,
+    #1f7a45 8px 12px
   );
 }
 

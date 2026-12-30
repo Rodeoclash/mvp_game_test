@@ -8,7 +8,6 @@ import {
   encodePlan,
   type Frame,
   IDLE_FRAME,
-  type Vec3,
 } from "../../src/wire";
 import { readPriv } from "../priv";
 
@@ -86,9 +85,9 @@ test("a committed plan waits, locked, until the driver plays it", () => {
 test("a locked plan ignores all input until it is unlocked", () => {
   session.turn(0, -1000);
   plan(5, FORWARD);
-  expect(session.place()).toBeNull();
   // The rest of a flick must not linger behind a commit.
   session.turn(9000, 0);
+  expect(session.place()).toBeNull();
   session.commit();
   const { pose, zone, plan: locked } = session;
   const before = changes;
@@ -97,7 +96,8 @@ test("a locked plan ignores all input until it is unlocked", () => {
   session.turn(500, 0);
   plan(5, FORWARD);
   session.resizeZone(2);
-  session.removeAction();
+  session.takeBack();
+  session.reuseZone();
   session.rewind();
   expect(session.plan).toEqual(locked);
   expect(session.zone).toEqual(zone);
@@ -105,7 +105,7 @@ test("a locked plan ignores all input until it is unlocked", () => {
   expect(changes).toBe(before);
 
   session.isLocked = false;
-  plan(1, FORWARD);
+  session.takeBack();
   expect(session.plan).not.toEqual(locked);
   session.commit();
   expect(committed).toHaveLength(2);
@@ -123,8 +123,8 @@ test("every change of the draft is reported, with the turn on screen", () => {
   expectChange(() => session.turn(300, -300));
   expectChange(() => session.place());
   expectChange(() => session.resizeZone(1));
+  expectChange(() => session.takeBack());
   expectChange(() => plan(1, FORWARD));
-  expectChange(() => session.removeAction());
   session.turn(100, 0);
   draft = session.plan;
   expect(session.toggleThrow()).toBeNull();
@@ -302,30 +302,195 @@ test("a click makes the throw at this point of the plan", () => {
   expect(decodeState(state).grenades[0]).toMatchObject({ fuse: 40, wait: 2 });
 });
 
-test("the wheel resizes the zone and never changes a throw", () => {
+test("a throw, then a zone that ends the plan, and both taken back", () => {
   session.turn(0, -1000);
-  expect(session.place()).toBeNull();
   session.toggleThrow();
   const armed = session.armedThrow;
   expect(armed?.path).toHaveLength(90);
   session.resizeZone(1);
-  expect(session.zone?.radius).toBe(0.75);
+  expect(session.nextZone?.radius).toBe(0.75);
   expect(session.armedThrow).toEqual(armed);
   // The click is for the throw now.
-  const { zone } = session;
   expect(session.place()).toBeNull();
-  expect(session.zone).toEqual(zone);
+  expect(session.zone).toBeNull();
+  expect(session.place()).toBeNull();
   session.resizeZone(3);
   expect(session.zone?.radius).toBe(1.5);
   expect(session.slice.grenade).toEqual(armed);
-  expect(session.slice.reserved).toBe(sim.zoneReservedTicks(1.5));
+  expect(session.toggleThrow()).toBe("plan_ended");
   sim.validatePlan(start, USER, session.plan);
 
-  session.removeAction();
-  expect(session.slice.grenade).toBeNull();
-  expect(session.zone).not.toBeNull();
-  session.removeAction();
+  expect(session.takeBack()).toBeNull();
   expect(session.zone).toBeNull();
+  expect(session.slice.grenade).toEqual(armed);
+  expect(session.takeBack()).toBeNull();
+  expect(session.slice.grenade).toBeNull();
+});
+
+test("a zone ends the plan, and right click goes on from there", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  plan(20, FORWARD);
+  // Less than a tick turns, which the hand has done but no frame.
+  session.turn(300, 0);
+  // Lets the view arrive where the ghost stands.
+  plan(1, IDLE);
+  const { plan: before, pose } = session;
+  const { kinds } = session.slice;
+  expect(kinds).toHaveLength(20);
+  expect(session.place()).toBeNull();
+  // The view on screen stays, and is in the plan now.
+  expect(session.pose).toEqual(pose);
+  expect(session.slice.path.at(-1)).toMatchObject({ yaw: pose.yaw });
+  expect(session.slice.kinds).toHaveLength(21);
+  const { plan: ended, zone } = session;
+  sim.validatePlan(start, USER, ended);
+
+  // Nothing goes on from here.
+  plan(10, { ...FORWARD, jump: true });
+  expect(session.walkRefusal).toBe("plan_ended");
+  expect(session.turn(100, 0)).toBeNull();
+  expect(session.turn(500, 0)).toBe("plan_ended");
+  expect(session.place()).toBe("plan_ended");
+  expect(session.toggleThrow()).toBe("plan_ended");
+  expect(session.plan).toEqual(ended);
+  const { x, z, yaw } = session.pose;
+  expect([x, z, yaw]).toEqual([pose.x, pose.z, pose.yaw]);
+  expect(session.zone).toEqual(zone);
+
+  expect(session.takeBack()).toBeNull();
+  expect(session.zone).toBeNull();
+  expect(session.walkRefusal).toBeNull();
+  expect(session.pose).toEqual(pose);
+  expect(session.plan).toEqual(before);
+  expect(session.slice.kinds).toHaveLength(20);
+  plan(5, FORWARD);
+  expect(session.slice.kinds).toEqual(Array(25).fill("moving"));
+  // The same place gives a zone again.
+  expect(session.place()).toBeNull();
+  sim.validatePlan(start, USER, session.plan);
+});
+
+test("the last tick of a slice is the last that a zone can have", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  plan(59, FORWARD);
+  expect(session.nextZone?.aimTicks).toEqual(sim.aimTicks(0.5, 59));
+  session.turn(100, 0);
+  // The turn takes it.
+  expect(session.nextZone).toBeNull();
+  expect(session.place()).toBe("no_time_for_zone");
+  session.turn(-100, 0);
+  expect(session.place()).toBeNull();
+  sim.validatePlan(start, USER, session.plan);
+  session.takeBack();
+  plan(1, FORWARD);
+  expect(session.nextZone).toBeNull();
+  expect(session.place()).toBe("no_time_for_zone");
+});
+
+test("what a zone would be is told while walking, and is what it gets", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  const seen: number[] = [];
+  for (let frames = 0; frames < 60; frames += 10) {
+    const { nextZone } = session;
+    expect(session.place()).toBeNull();
+    expect(session.zone?.aimTicks).toEqual(nextZone?.aimTicks);
+    expect(session.nextZone).toBeNull();
+    session.takeBack();
+    seen.push(nextZone?.aimTicks.now ?? 0);
+    plan(10, FORWARD);
+  }
+  // The longer the walk, the less of the slice is left to aim.
+  expect(seen).toEqual(seen.toSorted((a, b) => a - b));
+  expect(seen[5]).toBeGreaterThan(seen[0] + 5);
+});
+
+test("a zone holds in the next slice until something is done", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  plan(30, FORWARD);
+  session.place();
+  session.resizeZone(2);
+  const { anchor, radius } = session.zone ?? {};
+  const next = playOut(start);
+  const held = { anchor, radius, isHeld: true, live: true, aimed: null };
+  expect(session.zone).toMatchObject(held);
+  // It has the whole slice, and the plan is still empty.
+  expect(session.zone?.aimTicks).toEqual(sim.aimTicks(1, 0));
+  expect(session.plan).toEqual(encodePlan([]));
+  expect(session.slice.burst.banks).toBe(0);
+  expect(session.takeBack()).toBe("zone_holds");
+
+  // Neither waiting nor a hand that is not quite still drops it.
+  session.turn(150, 0);
+  plan(5, WAIT);
+  expect(session.slice.kinds).toEqual(Array(5).fill("waiting"));
+  expect(session.zone).toMatchObject(held);
+  expect(framesOf(session.plan)).toEqual(Array(5).fill(IDLE_FRAME));
+  plan(1, FORWARD);
+  expect(session.zone).toBeNull();
+  expect(session.slice.burst.banks).toBeGreaterThan(0);
+  sim.validatePlan(next, USER, session.plan);
+
+  session.rewind();
+  expect(session.zone).toMatchObject(held);
+  // Nor does committing with a hand like that.
+  session.turn(150, 0);
+  const after = playOut(next);
+  expect(session.zone).toMatchObject(held);
+  // A turn that is meant does.
+  session.turn(700, 0);
+  plan(1, IDLE);
+  expect(session.zone).toBeNull();
+  sim.validatePlan(after, USER, session.plan);
+});
+
+test("a held zone is replaced by a new one, and comes back with it", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  session.place();
+  const { anchor } = session.zone ?? {};
+  playOut(start);
+  session.turn(400, 0);
+  session.resizeZone(4);
+  expect(session.zone).toMatchObject({ radius: 0.5, isHeld: true });
+  expect(session.nextZone?.radius).toBe(1.5);
+  expect(session.place()).toBeNull();
+  expect(session.zone).toMatchObject({ radius: 1.5, isHeld: false });
+  expect(session.zone?.anchor).not.toEqual(anchor);
+  expect(session.slice.kinds).toEqual(["turning"]);
+  session.takeBack();
+  expect(session.zone).toMatchObject({ anchor, radius: 0.5, isHeld: true });
+  expect(session.plan).toEqual(encodePlan([]));
+});
+
+test("in the playback a zone shows only while it is up", () => {
+  const watch = () => {
+    const seen: (boolean | null)[] = [];
+    while (session.phase !== "planning") {
+      seen.push(session.zone?.isHeld ?? null);
+      // A tick, as the playback has half the speed.
+      session.update(2 / TICK_RATE, () => IDLE);
+    }
+    return seen;
+  };
+  session.turn(0, DOWN_TO_FLOOR);
+  plan(20, FORWARD);
+  session.place();
+  session.commit();
+  const first = resolve(start, committed[0]);
+  session.play(first.trace, first.state);
+  expect(watch()).toEqual([...Array(20).fill(null), ...Array(40).fill(false)]);
+
+  // Holds for a while, walks, and places another one.
+  plan(10, WAIT);
+  plan(20, FORWARD);
+  session.place();
+  session.commit();
+  const second = resolve(first.state, committed[1]);
+  session.play(second.trace, second.state);
+  expect(watch()).toEqual([
+    ...Array(10).fill(true),
+    ...Array(20).fill(null),
+    ...Array(30).fill(false),
+  ]);
 });
 
 test("a throw that is taken back leaves the turns and its tick if it turned", () => {
@@ -354,7 +519,7 @@ test("a throw that is taken back leaves the turns and its tick if it turned", ()
   plan(3, FORWARD);
   for (let i = 0; i < 100; i++) {
     throwNow();
-    session.removeAction();
+    session.takeBack();
   }
   expect(framesOf(session.plan)).toEqual(Array(3).fill(walk));
   throwNow();
@@ -499,16 +664,17 @@ test("the time left idle is a burst in the next slice", () => {
   );
 });
 
-test("what a zone reserves is not banked, nor is the tick of a throw", () => {
+test("the time of a zone is not banked, nor is the tick of a throw", () => {
   session.turn(0, -600);
   plan(1, IDLE);
-  session.place();
-  session.resizeZone(7);
-  const { reserved } = session.slice;
-  expect(reserved).toBeGreaterThan(0);
-  expect(session.slice.burst.banks).toBe(59 - reserved);
   throwNow();
-  expect(session.slice.burst.banks).toBe(58 - reserved);
+  plan(10, WAIT);
+  expect(session.slice.burst.banks).toBe(58);
+  session.place();
+  // Only the wait before it.
+  expect(session.slice.burst.banks).toBe(10);
+  session.takeBack();
+  expect(session.slice.burst.banks).toBe(58);
 });
 
 test("a flick turns faster while the burst lasts", () => {
@@ -567,9 +733,10 @@ test("while planning, a zone tells how long one of its size takes to aim", () =>
     const { zone } = session;
     if (!zone) throw new Error("no zone");
     expect(zone.aimed).toBeNull();
-    expect(zone.aimTicks).toEqual(sim.aimTicks(zone.radius));
-    expect(zone.aimTicks.least).toBeLessThan(zone.aimTicks.worst);
-    seen.push(zone.aimTicks.least);
+    // One tick went to the turn.
+    expect(zone.aimTicks).toEqual(sim.aimTicks(zone.radius, 1));
+    expect(zone.aimTicks.now).toBeLessThan(zone.aimTicks.worst);
+    seen.push(zone.aimTicks.now);
   }
   const [smallest, larger, largest, smaller, again] = seen;
   expect(larger).toBeGreaterThan(smallest);
@@ -580,9 +747,9 @@ test("while planning, a zone tells how long one of its size takes to aim", () =>
 
 test("a replay shows the last slice as it was shown", () => {
   session.turn(0, DOWN_TO_FLOOR);
-  session.place();
   plan(30, FORWARD);
   throwNow();
+  session.place();
   const watch = () => {
     const shown: unknown[] = [];
     while (session.phase !== "planning") {

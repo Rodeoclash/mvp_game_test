@@ -44,7 +44,7 @@ fn burst_ticks(ticks: &[Tick]) -> Vec<usize> {
 }
 
 #[test]
-fn idle_ticks_are_banked_and_reserved_ones_are_not() {
+fn idle_ticks_are_banked_and_those_with_a_zone_up_are_not() {
     let anchor = [-16.0, 0.9, 2.0];
     for (plan, expected) in [
         (idle(), 60),
@@ -56,14 +56,30 @@ fn idle_ticks_are_banked_and_reserved_ones_are_not() {
         (idle().hold(JUMP, 3).hold(RIGHT, 5), 52),
         (idle().turn(9000, 0).hold(IDLE, 9).turn(1, 1), 44),
         (idle().turn(0, 1200).throw().turn(0, -1200), 55),
-        // The zone reserves 24 ticks.
-        (idle().watch(anchor, 2.25), 36),
-        (forward(10).watch(anchor, 2.25), 26),
-        (idle().watch(anchor, 4.0), 12),
+        // Whatever the size of the zone.
+        (idle().watch(anchor, 0.5), 0),
+        (idle().watch(anchor, 4.0), 0),
+        (idle().hold(IDLE, 36).watch(anchor, 2.25), 36),
+        (forward(10).hold(IDLE, 5).watch(anchor, 2.25), 5),
     ] {
         assert_eq!(banked_after(&rested(0), plan.clone()), expected, "{plan:?}");
         // What was banked before is gone, whether or not it was spent.
         assert_eq!(banked_after(&rested(33), plan), expected);
+    }
+}
+
+#[test]
+fn whoever_holds_a_zone_banks_nothing_until_it_is_down() {
+    let watching = idle().watch([-16.0, 0.9, 2.0], 1.0);
+    let (held, _) = play(&sim(), &rested(0), &[watching]);
+    for (plan, expected) in [
+        (idle(), 0),
+        (idle().hold(IDLE, 60), 0),
+        (idle().hold(IDLE, 20).hold(FORWARD, 10), 30),
+    ] {
+        let told = sim().burst(&held.encode(), 0, &plan.encode()).unwrap();
+        assert_eq!(told.banks, expected);
+        assert_eq!(banked_after(&held, plan), expected as u16);
     }
 }
 

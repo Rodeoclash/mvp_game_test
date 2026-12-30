@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { grenadeStatus } from "../../src/game/hud";
 import { Keyboard, listen } from "../../src/game/input";
 import { IDLE } from "../../src/game/planning";
+import type { Refusal } from "../../src/game/session";
 import { SandboxSession } from "../../src/sandbox/driver";
 import { instantiateSim } from "../../src/sim";
 import { readPriv } from "../priv";
@@ -9,6 +10,8 @@ import { readPriv } from "../priv";
 const LEFT = 0;
 const RIGHT = 2;
 
+// Why something was refused, which each test has to take out.
+let refusals: Refusal[];
 let session: SandboxSession;
 let keyboard: Keyboard;
 let page: EventTarget;
@@ -16,6 +19,7 @@ let canvas: EventTarget;
 let time: number;
 
 beforeEach(async () => {
+  refusals = [];
   const sim = await instantiateSim(readPriv("static/sim/sim.wasm"));
   sim.init(
     readPriv("sim_fixtures/config.json"),
@@ -44,14 +48,13 @@ beforeEach(async () => {
     mouseSensitivity: () => 10,
     onEnter: () => session.commit(),
     onHelp: () => {},
-    onRefusal: (refusal) => {
-      throw new Error(`refused: ${refusal}`);
-    },
+    onRefusal: (refusal) => refusals.push(refusal),
   });
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  expect(refusals).toEqual([]);
 });
 
 function send(target: EventTarget, type: string, fields: object): void {
@@ -109,11 +112,10 @@ test("G arms again after every way to take a throw back", () => {
 
 test("the first input of planning ends a replay, and does nothing else", () => {
   const tick = () => session.update(1 / 60, () => keyboard.poll());
-  // Looks down, places a zone, walks a little, and gets a throw ready.
+  // Looks down, walks a little, and gets a throw ready.
   session.commit();
   session.update(1000, () => IDLE);
   send(document, "mousemove", { movementX: 0, movementY: 50 });
-  send(canvas, "mousedown", { button: LEFT });
   send(page, "keydown", { code: "KeyW" });
   for (let i = 0; i < 5; i++) tick();
   send(page, "keyup", { code: "KeyW" });
@@ -165,20 +167,52 @@ test("the first input of planning ends a replay, and does nothing else", () => {
   expect(session.plan).not.toEqual(plan);
 });
 
-test("the wheel resizes the zone and never changes a throw", () => {
+test("the wheel sizes the zone, before and after, and never a throw", () => {
   send(document, "mousemove", { movementX: 0, movementY: 50 });
-  send(canvas, "mousedown", { button: LEFT });
-  expect(session.zone?.radius).toBe(0.5);
   press("KeyG");
   const armed = session.armedThrow;
   expect(armed?.path).toHaveLength(90);
   wheel(-100);
   wheel(-100);
-  expect(session.zone?.radius).toBe(1.5);
+  expect(session.nextZone?.radius).toBe(1.5);
   expect(session.armedThrow).toEqual(armed);
 
+  // The first click is for the throw, the second for the zone.
   send(canvas, "mousedown", { button: LEFT });
+  expect(session.zone).toBeNull();
+  send(canvas, "mousedown", { button: LEFT });
+  expect(session.zone?.radius).toBe(1.5);
   wheel(100);
   expect(session.zone?.radius).toBe(1);
   expect(session.slice.grenade).toEqual(armed);
+});
+
+test("after the zone, whatever would plan on is refused and says why", () => {
+  send(document, "mousemove", { movementX: 0, movementY: 50 });
+  send(canvas, "mousedown", { button: LEFT });
+  const { plan } = session;
+  const refused: [string, () => void][] = [
+    ...["KeyW", "Space", "KeyF", "KeyG", "KeyE"].map(
+      (code): [string, () => void] => [code, () => press(code)],
+    ),
+    ["left click", () => send(canvas, "mousedown", { button: LEFT })],
+    [
+      "mouse",
+      () => send(document, "mousemove", { movementX: 60, movementY: 0 }),
+    ],
+  ];
+  for (const [name, act] of refused) {
+    act();
+    expect(refusals.splice(0), name).toEqual(["plan_ended"]);
+    session.update(1 / 60, () => keyboard.poll());
+    expect(session.plan, name).toEqual(plan);
+  }
+  // A hand that is not quite still is not told every time.
+  for (const movementX of [20, -20, 20, -20]) {
+    send(document, "mousemove", { movementX, movementY: 1 });
+  }
+  send(canvas, "mousedown", { button: RIGHT });
+  press("KeyW");
+  session.update(1 / 60, () => keyboard.poll());
+  expect(session.plan).not.toEqual(plan);
 });

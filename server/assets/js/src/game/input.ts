@@ -136,6 +136,7 @@ export function listen(
     } else if (
       event.repeat ? event.code === "Space" : keyboard.press(event.code)
     ) {
+      if (!event.repeat) report(session()?.walkRefusal);
       // Stops Space from scrolling the page.
       event.preventDefault();
     }
@@ -151,7 +152,7 @@ export function listen(
     if (!isPointerLocked(canvas)) return;
     if (session()?.endReplay()) return;
     if (event.button === LEFT_BUTTON) report(session()?.place());
-    else if (event.button === RIGHT_BUTTON) session()?.removeAction();
+    else if (event.button === RIGHT_BUTTON) report(session()?.takeBack());
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   let lastWheelStep = Number.NEGATIVE_INFINITY;
@@ -164,7 +165,7 @@ export function listen(
       if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
       lastWheelStep = event.timeStamp;
       if (session()?.endReplay()) return;
-      report(session()?.resizeZone(event.deltaY < 0 ? 1 : -1));
+      session()?.resizeZone(event.deltaY < 0 ? 1 : -1);
     },
     { passive: false },
   );
@@ -175,7 +176,7 @@ export function listen(
   document.addEventListener("mousemove", (event) => {
     if (!isPointerLocked(canvas)) return;
     const scale = options.mouseSensitivity();
-    session()?.turn(-event.movementX * scale, -event.movementY * scale);
+    report(session()?.turn(-event.movementX * scale, -event.movementY * scale));
   });
 }
 

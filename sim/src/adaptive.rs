@@ -57,7 +57,8 @@ pub enum Tactic {
     /// Goes to where it sees the enemy better than the enemy sees it: over a parapet,
     /// from above, or from farther away.
     Climb = 6,
-    /// Waits out of sight to bank time, before it crosses what the enemy watches.
+    /// Waits out of sight without a zone to bank time, before it crosses what the enemy
+    /// watches.
     Gather = 7,
 }
 
@@ -499,7 +500,11 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
             Tactic::Flank,
             detour.map(|detour| bot.approach(&detour, Style::Peeker)),
         );
-        add(Tactic::Gather, Some(bot.hold(ahead, least)));
+        let gather = Plan {
+            zone: None,
+            ..bot.hold(ahead, least)
+        };
+        add(Tactic::Gather, Some(gather));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
         // On the spot, for one who is not going to leave it: that aims soonest.
@@ -515,7 +520,7 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
     options
 }
 
-/// Goes to `feet` and shoots at the enemy from there, and on the way.
+/// Goes to `feet` and shoots at the enemy from there.
 fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
     let path = bot.way_to(feet.into());
     walk_facing(bot, enemy, &path)
@@ -524,11 +529,9 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
     let feet = Vector::from(enemy.pos);
     let target = bot.mark_or_middle(&bot.own, feet);
-    let (_, ticks) = bot.watch(target, AIMED_RADIUS);
-    let (frames, end) = bot.walk(path, ticks, Some(target));
-    let (zone, _) = bot.watch(bot.mark_or_middle(&end, feet), AIMED_RADIUS);
-    let zone = Some(zone);
-    Plan { zone, frames }
+    let (frames, end) = bot.walk(path, bot.walk_ticks(), Some(target));
+    let mark = bot.mark_or_middle(&end, feet);
+    prefixed(&frames, bot.after(&frames).guard(mark, AIMED_RADIUS))
 }
 
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
@@ -542,7 +545,7 @@ fn peek(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
         bot.is_seen_at(enemy.pos.into(), &viewer)
     };
     match path.iter().position(sees) {
-        Some(index) if index as f32 * bot.sim.nav.cell() < bot.range(bot.ticks) => {
+        Some(index) if index as f32 * bot.sim.nav.cell() < bot.range(bot.walk_ticks()) => {
             walk_facing(bot, enemy, &path[..=index])
         }
         _ => bot.approach(path, Style::Peeker),
@@ -696,9 +699,9 @@ impl Forecast<'_> {
 
     /// What the time that `plan` banks is worth.
     pub fn banks(&self, plan: &Plan) -> f32 {
-        let banks = plan.banks(&self.bot.sim.config);
-        let banks = f32::from(banks.expect("bots only make valid plans"));
-        BANKED * banks / self.bot.ticks as f32
+        let is_watching = self.bot.own.watch.is_some();
+        let banks = plan.banks(is_watching, &self.bot.sim.config);
+        BANKED * f32::from(banks) / self.bot.ticks as f32
     }
 
     /// What a slice that began with `start` and ended with `end` has brought.
@@ -733,7 +736,7 @@ impl Forecast<'_> {
                 .focus
                 .filter(|focus| usize::from(focus.target) == other_index);
             let share = focus.map_or(0.0, |focus| {
-                let least = config.aim_ticks(config.zone_min_radius, 0.0, 0.0);
+                let least = config.aim_ticks(config.zone_min_radius, config.ticks_per_slice, 0.0);
                 if focus.has_fired || focus.ticks >= least {
                     1.0
                 } else {

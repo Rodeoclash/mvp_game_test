@@ -23,7 +23,7 @@ export type TickKind =
   | "airborne"
   | "throwing";
 
-export type SegmentKind = TickKind | "unspent" | "reserved";
+export type SegmentKind = TickKind | "unspent" | "zone";
 
 /** A run of ticks of the same kind. */
 export interface Segment {
@@ -41,8 +41,8 @@ export interface Spending {
   bursts: readonly boolean[];
   /** Burst ticks that are left. */
   burstLeft: number;
-  /** Ticks at the end that belong to the zone. */
-  reserved: number;
+  /** Whether a zone gets the rest of the slice. */
+  hasZone: boolean;
 }
 
 /** Shortens `turn` to at most `cap`, in the same direction. */
@@ -100,7 +100,7 @@ export function resizeRadius(
 
 /** The timeline of a slice of `ticksPerSlice` ticks, in order. */
 export function buildTimeline(
-  { kinds, bursts, burstLeft, reserved }: Spending,
+  { kinds, bursts, burstLeft, hasZone }: Spending,
   ticksPerSlice: number,
 ): Segment[] {
   const segments: Segment[] = [];
@@ -110,10 +110,13 @@ export function buildTimeline(
     else if (ticks > 0) segments.push({ kind, ticks, isBurst });
   };
   for (const [tick, kind] of kinds.entries()) add(kind, 1, bursts[tick]);
-  const unspent = ticksPerSlice - reserved - kinds.length;
-  const burst = Math.min(burstLeft, unspent);
+  const rest = ticksPerSlice - kinds.length;
+  if (hasZone) {
+    add("zone", rest, false);
+    return segments;
+  }
+  const burst = Math.min(burstLeft, rest);
   add("unspent", burst, true);
-  add("unspent", unspent - burst, false);
-  add("reserved", reserved, false);
+  add("unspent", rest - burst, false);
   return segments;
 }

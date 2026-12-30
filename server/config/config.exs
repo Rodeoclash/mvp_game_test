@@ -42,7 +42,7 @@ config :fps_game, FpsGame.Rooms,
 # the same keys.
 config :fps_game, FpsGame.Sim,
   constants: [
-    action_seconds: 1.0,
+    action_seconds: 1.5,
     tick_rate: 60,
     turn_rate_deg_per_s: 720.0,
     move_speed: 10.5,
@@ -62,17 +62,17 @@ config :fps_game, FpsGame.Sim,
     fov_deg: 90.0,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
-    zone_max_reserve_fraction: 0.8,
     # Ticks in a row that a zone is on the same target before it fires at it, with the
-    # smallest zone, a shooter who stands still, and the target in the centre of the view.
-    # The three below add to it.
-    aim_base_ticks: 6,
+    # smallest zone, no time given to it, and the target in the centre of the view. The
+    # next two add to it, and the one after them takes off.
+    aim_base_ticks: 14,
     # Added for the largest zone
     aim_zone_radius_ticks: 6,
-    # Added for a shooter who runs at move_speed
-    aim_self_speed_ticks: 6,
     # Added for a target at the edge of the view
     aim_off_centre_ticks: 4,
+    # Taken off for a zone that has the whole slice, and in proportion for less. Aiming
+    # never takes less than 1 tick.
+    aim_commit_ticks: 12,
     fire_interval_ticks: 6,
     bullet_speed: 400.0,
     bullet_damage: 40,
@@ -95,8 +95,8 @@ config :fps_game, FpsGame.Sim,
     grenade_radius: 6.0,
     # Damage at the grenade itself, falling evenly to none at the radius
     grenade_damage: 100,
-    # From the tick of the throw to the blast
-    grenade_fuse_ticks: 90,
+    # From the tick of the throw to the blast, one and a half slices
+    grenade_fuse_ticks: 135,
     # Whole slices after the one of the throw in which its owner has no grenade
     grenade_cooldown_slices: 2,
     # Metres that a player has to get away from where a slice began for the others to see

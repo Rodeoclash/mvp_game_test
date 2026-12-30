@@ -55,18 +55,16 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
     })
 }
 
-/// A plan that also watches a place in the middle of the arena, cut down to what the zone
-/// leaves of the budget.
+/// A plan that then watches a place in the middle of the arena for at least a tick.
 fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     let anchor = (-5f32..5.0, 0f32..2.0, -9f32..3.0);
     (valid_plan(), anchor, 0.5f32..=4.0).prop_map(|(mut plan, (x, y, z), radius)| {
-        let reserved = sim().zone_reserved_ticks(radius).unwrap();
-        plan.frames.truncate(TICKS - reserved as usize);
+        plan.frames.truncate(TICKS - 1);
         plan.watch([x, y, z], radius)
     })
 }
 
-/// A plan that watches a place and throws a grenade at any time in between.
+/// A plan that watches a place and throws a grenade at any time before that.
 fn valid_plan_with_throw() -> impl Strategy<Value = Plan> {
     let position = any::<prop::sample::Index>();
     (valid_plan_with_zone(), position).prop_map(|(mut plan, position)| {
@@ -338,12 +336,12 @@ proptest! {
         let start = sim.preview(&start.encode(), 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
-        // Each part names the zone again.
+        // The zone goes up after the second part.
         let part =
-            |frames: &[Frame]| Plan { frames: frames.to_vec(), zone: plan.zone }.encode();
+            |frames: &[Frame], zone| Plan { frames: frames.to_vec(), zone }.encode();
         let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
-        let first = sim.preview(&start, 0, &part(first)).unwrap();
-        let second = sim.preview(&first.state, 0, &part(second)).unwrap();
+        let first = sim.preview(&start, 0, &part(first, None)).unwrap();
+        let second = sim.preview(&first.state, 0, &part(second, plan.zone)).unwrap();
         prop_assert_eq!(second.state, whole.state);
         prop_assert_eq!(second.zone_live, whole.zone_live);
         let mut points = decode_trace(&first.trace);

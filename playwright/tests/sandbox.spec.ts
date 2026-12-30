@@ -17,6 +17,8 @@ import {
   position,
   SLICE_TICKS,
   seeFrame,
+  TICK_RATE,
+  takeBackZone,
   tapFor,
   ticksUsed,
   viewOf,
@@ -54,9 +56,9 @@ test("holding D walks for the whole slice and R rewinds", async ({ page }) => {
   await holdUntil(page, "d", SLICE_TICKS);
   await waitForFrames(page, 5);
   expect(await ticksUsed(page)).toBe(SLICE_TICKS);
-  await expect(page.getByTestId("seconds-used")).toHaveText("1.00");
+  await expect(page.getByTestId("seconds-used")).toHaveText("1.50");
   const [x, , z] = await position(page);
-  expect(Math.abs(x - startX - 10.5)).toBeLessThan(0.1);
+  expect(Math.abs(x - startX - 15.75)).toBeLessThan(0.1);
   expect(z).toBeCloseTo(startZ, 1);
   await expect(page.getByTestId("timeline-segment")).toHaveAttribute(
     "data-kind",
@@ -112,7 +114,7 @@ test("turning on the spot takes time, and the meter shows it", async ({
   await expect(page.getByTestId("ticks-used")).toHaveText("8");
   await expect(turning).toHaveAttribute("data-ticks", "8");
   await expect(page.getByTestId("seconds-used")).toHaveText("0.13");
-  await expect(page.getByTestId("burst-banks")).toHaveText("0.87");
+  await expect(page.getByTestId("burst-banks")).toHaveText("1.37");
 
   // The direction of a walk shows where that led.
   const [startX, , startZ] = await position(page);
@@ -237,8 +239,8 @@ test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
     await expect.poll(health).toBeLessThan(fullHealth);
     await expect(page.getByTestId("events")).toContainText("hit dummy 2");
     await expectPhase(page, "PLANNING");
+    // The zone holds for the next one.
     if ((await page.getByTestId("frags").textContent()) === "1") break;
-    await page.keyboard.press("e");
   }
   await expect(page.getByTestId("frags")).toHaveText("1");
   await expect(page.getByTestId("events")).toContainText("killed dummy 2");
@@ -246,80 +248,160 @@ test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
   expect(await health()).toBe(fullHealth);
 });
 
-test("a zone takes its time from the walk", async ({ page }) => {
-  await zoneDummy(page);
-  await resizeTo(page, "2.00 m", "up");
-  const reserved = Number(
-    await page.getByTestId("ticks-reserved").textContent(),
-  );
-  const usable = Number(await page.getByTestId("ticks-usable").textContent());
-  expect(reserved).toBeGreaterThan(0);
-  expect(usable + reserved).toBe(SLICE_TICKS);
-  await expect(page.getByTestId("timeline-segment").last()).toHaveAttribute(
-    "data-kind",
-    "reserved",
-  );
-
-  await holdUntil(page, "w", usable);
-  await page.keyboard.down("w");
-  await waitForFrames(page, 5);
-  await page.keyboard.up("w");
-  expect(await ticksUsed(page)).toBe(usable);
-
+test("a zone ends the plan, and a right click plans on from there", async ({
+  page,
+}, testInfo) => {
+  const shoot = (name: string) =>
+    page.screenshot({
+      path: `test-results/sandbox-zone-${name}-${testInfo.project.name}.png`,
+    });
+  const { sim } = await getTuning(page);
+  const aims = (ticks: number) =>
+    `aims in ${(ticks / sim.tick_rate).toFixed(2)} s`;
+  const status = page.getByTestId("zone-status");
+  const next = page.getByTestId("zone-next");
   const notice = page.getByTestId("zone-notice");
-  await page.mouse.wheel(0, -100);
-  await expect(notice).toHaveText("Not enough time left for that zone");
-  await expect(page.getByTestId("zone-radius")).toHaveText("2.00 m");
-  await expect(notice).toBeHidden();
-  await resizeTo(page, "1.50 m", "down");
-  expect(await ticksUsed(page)).toBe(usable);
+  const last = page.getByTestId("timeline-segment").last();
+  // Nobody in the way.
+  await retune(page, { dummies: [], presentation: { playback_speed: 0.1 } });
+  await expect(status).toHaveText("not placed");
+  // The whole slice buys the most aim, and walking spends it.
+  const best = sim.aim_base_ticks - sim.aim_commit_ticks;
+  await expect(next).toHaveText(`Zone now: ${aims(best)}`);
+  // This turns less than a tick can, which comes with the walk.
+  await look(page, 0, 3);
+  await tapFor(page, "KeyW", 45);
+  const half = sim.aim_base_ticks - sim.aim_commit_ticks / 2;
+  await expect(next).toHaveText(`Zone now: ${aims(half)}`);
+  await waitForFrames(page, 5);
+  await shoot("before");
+
+  await placeZone(page);
+  await expect(page.getByTestId("zone-aim")).toHaveText(aims(half));
+  await expect(next).toBeHidden();
+  await expect(last).toHaveAttribute("data-kind", "zone");
+  await expect(last).toHaveAttribute("data-ticks", "45");
+  await expect(page.getByTestId("seconds-for-zone")).toHaveText(
+    "0.75 s for the zone",
+  );
+  await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
+  const planned = await position(page);
+  await page.keyboard.press("w");
+  await expect(notice).toHaveText(
+    "The zone ends the plan: right click takes it back",
+  );
+  await waitForFrames(page, 5);
+  await expect(page.getByTestId("ticks-used")).toHaveText("45");
+  expect(await position(page)).toEqual(planned);
+  await shoot("placed");
+
+  await takeBackZone(page);
+  await expect(last).toHaveAttribute("data-kind", "unspent");
+  await tapFor(page, "KeyW", 5);
+  await expect(page.getByTestId("ticks-used")).toHaveText("50");
+  await placeZone(page);
+
+  const walking = seeFrame(page, {
+    [PHASE]: "ACTION",
+    '[data-testid="zone-status"]': "not placed",
+  });
+  const watching = seeFrame(page, {
+    [PHASE]: "ACTION",
+    '[data-testid="zone-status"]': "live",
+  });
+  await page.keyboard.press("Enter");
+  await walking;
+  await watching;
+  await expectPhase(page, "PLANNING");
 });
 
-test("a zone is removed, used again and turned away from", async ({ page }) => {
-  await retune(page, { presentation: { playback_speed: 2 } });
+test("a zone holds until its owner moves, and can be used again", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 960, height: 540 });
+  await retune(page, { dummies: [], presentation: { playback_speed: 2 } });
   const status = page.getByTestId("zone-status");
+  const radius = page.getByTestId("zone-radius");
+  const playOut = async (slice: number) => {
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("slice-index")).toHaveText(
+      String(slice + 1),
+      { timeout: PHASE_TIMEOUT_MS },
+    );
+    await expectPhase(page, "PLANNING");
+  };
   await zoneDummy(page);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up({ button: "right" });
-  await expect(status).toHaveText("none");
-
-  await page.mouse.down();
-  await page.mouse.up();
   await resizeTo(page, "1.00 m", "up");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("slice-index")).toHaveText("1", {
-    timeout: PHASE_TIMEOUT_MS,
+  await playOut(0);
+  await expect(status).toHaveText("holds");
+  await expect(page.getByText("Moving drops it")).toBeVisible();
+  await expect(radius).toHaveText("1.00 m");
+  await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
+  await expectNoOverlaps(page);
+  await page.screenshot({
+    path: `test-results/sandbox-zone-holds-${testInfo.project.name}.png`,
   });
-  await expect(status).toHaveText("none");
+  // Without any input at all.
+  await playOut(1);
+  await expect(status).toHaveText("holds");
+
+  await tapFor(page, "KeyW", 5);
+  await expect(status).toHaveText("not placed");
   await page.keyboard.press("e");
   await expect(status).toHaveText("live");
-  await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
-
+  await expect(radius).toHaveText("1.00 m");
+  await page.keyboard.press("r");
+  await expect(status).toHaveText("holds");
   const { sim } = await getTuning(page);
   await look(page, sim.fov_deg / 2 + 10, 0);
-  await expect(status).toHaveText("not live");
-
-  // Clears this slice's zone, but not the memory of the last one's.
-  const usable = page.getByTestId("ticks-usable");
-  await expect(usable).not.toHaveText(String(SLICE_TICKS));
-  await page.keyboard.press("r");
-  await expect(status).toHaveText("none");
-  await expect(usable).toHaveText(String(SLICE_TICKS));
-  await expect(page.getByTestId("ticks-used")).toHaveText("0");
+  await expect(status).toHaveText("not placed");
   await page.keyboard.press("e");
-  await expect(status).toHaveText("live");
-  await expect(page.getByTestId("zone-radius")).toHaveText("1.00 m");
+  await expect(page.getByTestId("zone-notice")).toHaveText(
+    "The last zone is out of sight from here",
+  );
+});
+
+test("a zone can be placed in the sky", async ({ page }, testInfo) => {
+  await look(page, 0, -50);
+  await placeZone(page);
+  await waitForFrames(page, 5);
+  await page.screenshot({
+    path: `test-results/sandbox-zone-sky-${testInfo.project.name}.png`,
+  });
+});
+
+test("the name of a player is hidden with the player", async ({
+  page,
+}, testInfo) => {
+  const view = page.getByTestId("view");
+  await expect(view).toHaveAttribute("data-named", /\b2\b/);
+  // A wall a little higher than dummy 2 and right in front of it, over which the name
+  // would stand out.
+  await page.route(/\/maps\/arena01/, async (route) => {
+    const response = await route.fetch();
+    const map = await response.json();
+    map.boxes.push({ center: [-16, 0.95, 3], half: [1.5, 0.95, 0.1] });
+    await route.fulfill({ response, json: map });
+  });
+  await page.reload();
+  await expectPhase(page, "PLANNING");
+  await waitForFrames(page, 5);
+  await expect(view).toHaveAttribute("data-named", /\b4\b/);
+  await expect(view).not.toHaveAttribute("data-named", /\b2\b/);
+  await page.screenshot({
+    path: `test-results/sandbox-name-hidden-${testInfo.project.name}.png`,
+  });
 });
 
 const SLOW_SHOTS = {
   sim: {
     aim_base_ticks: 20,
     aim_zone_radius_ticks: 0,
-    aim_self_speed_ticks: 0,
     aim_off_centre_ticks: 0,
+    aim_commit_ticks: 0,
     fire_interval_ticks: 6,
   },
-  presentation: { playback_speed: 0.04 },
+  presentation: { playback_speed: 0.06 },
 };
 
 test("the meter fills while a zone aims, and is full when it fires", async ({
@@ -380,30 +462,29 @@ test("while planning, a smaller zone takes less time to aim", async ({
     });
   const { sim } = await getTuning(page);
   const text = (ticks: number) =>
-    `Aims in ${(ticks / sim.tick_rate).toFixed(2)} s at best`;
+    `aims in ${(ticks / sim.tick_rate).toFixed(2)} s`;
   const metres = (radius: number) => `${radius.toFixed(2)} m`;
   const time = page.getByTestId("zone-aim");
-  await expect(time).toHaveText("");
   expect(await aimMeter(page)).toBeNull();
 
   await zoneDummy(page);
   await expect(page.getByTestId("zone-radius")).toHaveText(
     metres(sim.zone_min_radius),
   );
-  await expect(time).toHaveText(text(sim.aim_base_ticks));
+  // It has the whole slice, but for the tick in which the view turned.
+  const least = sim.aim_base_ticks - sim.aim_commit_ticks;
+  await expect(time).toHaveText(text(least));
   const shortest = (await aimMeter(page)) ?? 0;
   await shoot("smallest");
   await resizeTo(page, metres(sim.zone_max_radius), "up");
-  await expect(time).toHaveText(
-    text(sim.aim_base_ticks + sim.aim_zone_radius_ticks),
-  );
+  await expect(time).toHaveText(text(least + sim.aim_zone_radius_ticks));
   const longest = (await aimMeter(page)) ?? 0;
   await shoot("largest");
   expect(shortest).toBeGreaterThan(0);
   expect(longest).toBeGreaterThan(shortest);
   expect(longest).toBeLessThan(1);
   expect(longest / shortest).toBeCloseTo(
-    (sim.aim_base_ticks + sim.aim_zone_radius_ticks) / sim.aim_base_ticks,
+    (least + sim.aim_zone_radius_ticks) / least,
     1,
   );
   await resizeTo(page, metres(sim.zone_min_radius), "down");
@@ -414,9 +495,12 @@ test("a replay is watched from the own eyes, and ends at the first key", async (
   page,
 }, testInfo) => {
   // Long enough to see it however slow the frames are.
-  await retune(page, { presentation: { playback_speed: 0.05 } });
-  await zoneDummy(page);
+  await retune(page, { presentation: { playback_speed: 0.1 } });
+  await look(page, 0, DEGREES_DOWN_TO_DUMMY);
   await tapFor(page, "KeyD", 5);
+  await placeZone(page);
+  // To reach the dummy, which is no longer straight ahead.
+  await resizeTo(page, "2.00 m", "up");
   await page.keyboard.press("Enter");
   await expectPhase(page, "ACTION");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
@@ -453,8 +537,7 @@ test("the trail of a dummy that is shot ends in a cross", async ({
   page,
 }, testInfo) => {
   await retune(page, {
-    // It would be out of the zone before a slower aim is done.
-    sim: { bullet_damage: 100, aim_base_ticks: 6, aim_zone_radius_ticks: 0 },
+    sim: { bullet_damage: 100 },
     dummies: ["still", "strafe"],
   });
   await zoneDummy(page);
@@ -477,8 +560,8 @@ test("the trail of a dummy that is shot ends in a cross", async ({
 test("a trail has a gap where a wall was in the way", async ({
   page,
 }, testInfo) => {
-  // A post halfway to dummy 2, which walks from x = -16 to the wall at -19.6. It
-  // hides the places around x = -18.
+  // A post halfway to dummy 2, which walks from x = -16 to the wall at -19.6. The
+  // post hides the places around x = -18.
   await page.route(/\/maps\/arena01/, async (route) => {
     const response = await route.fetch();
     const map = await response.json();
@@ -490,8 +573,10 @@ test("a trail has a gap where a wall was in the way", async ({
   await expect(page.getByTestId("slice-index")).toHaveText("1");
   await expectPhase(page, "PLANNING");
   const trails = await drawnTrails(page);
-  expect(trails).toHaveLength(2);
-  const [before, after] = trails;
+  // It goes there and back.
+  expect(trails).toHaveLength(3);
+  const [before, after, back] = trails;
+  expect(back.firstTick).toBeGreaterThan(TICK_RATE);
   expect(before).toMatchObject({ player: 2, died: false, firstTick: 0 });
   expect(after).toMatchObject({ player: 2, died: false });
   expect(after.firstTick).toBeGreaterThan(5);
@@ -513,11 +598,12 @@ test("the view is on the target before the first shot, and back after", async ({
   // Slow enough to see a bullet, which is there for two or three ticks, and with
   // times that show each moment for long enough, whatever those of the game are.
   await retune(page, SLOW_SHOTS);
-  await zoneDummy(page);
-  // Off to the side, with the dummy still in view.
-  await look(page, 30, 0);
+  // Off to the side, with the dummy still in the zone.
+  await look(page, 5, DEGREES_DOWN_TO_DUMMY);
+  await placeZone(page);
+  await resizeTo(page, "4.00 m", "up");
   const planned = await viewOf(page);
-  expect(viewsApart(planned, [-30, -DEGREES_DOWN_TO_DUMMY])).toBeLessThan(0.1);
+  expect(viewsApart(planned, [-5, -DEGREES_DOWN_TO_DUMMY])).toBeLessThan(0.1);
 
   const plannedText = await page.getByTestId("view").getAttribute("data-view");
 
@@ -654,14 +740,13 @@ test("a thrown grenade hurts a dummy one slice later", async ({ page }) => {
   await armThrow(page, DEGREES_UP_TO_THROW);
   await makeThrow(page);
   await expect(page.getByTestId("ticks-used")).toHaveText("1");
-  await expect(page.getByTestId("ticks-reserved")).toHaveText("0");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
     timeout: PHASE_TIMEOUT_MS,
   });
   await expectPhase(page, "PLANNING");
   await expect(live).toHaveCount(1);
-  await expect(live).toContainText("Your grenade: 0.5 s");
+  await expect(live).toContainText("Your grenade: 0.8 s");
   await expect(events).not.toContainText("grenade");
 
   await expect(status).toHaveText("ready in 2 slices");
@@ -788,21 +873,22 @@ test("a throw leaves from where the ghost stood, however it goes on", async ({
   });
   await expectPhase(page, "PLANNING");
   // It left a third of a second into the slice, and has one and a half.
-  await expect(page.getByTestId("live-grenade")).toContainText("0.8 s");
+  await expect(page.getByTestId("live-grenade")).toContainText("1.1 s");
 });
 
 test("a zone and a throw in one slice both count", async ({ page }) => {
   await retune(page, { presentation: { playback_speed: 2 } });
   const grenade = page.getByTestId("grenade-status");
   const zone = page.getByTestId("zone-status");
-  await zoneDummy(page);
-  // The anchor stays in view.
   await armThrow(page, 10);
   const armed = await drawnArc(page);
   // The wheel is for the zone, also while a throw is armed.
   await resizeTo(page, "1.00 m", "up");
   expect(await drawnArc(page)).toEqual(armed);
   await makeThrow(page);
+  // The throw comes before the zone, which ends the plan.
+  await look(page, 0, 10 + DEGREES_DOWN_TO_DUMMY);
+  await placeZone(page);
   await resizeTo(page, "1.50 m", "up");
   expect((await drawnArc(page)).end).toEqual(armed.end);
   await expect(zone).toHaveText("live");
@@ -819,19 +905,19 @@ test("a zone and a throw in one slice both count", async ({ page }) => {
   await expect(grenade).toHaveText("ready in 2 slices");
 });
 
-test("right click takes back the throw before the zone", async ({ page }) => {
-  await zoneDummy(page);
+test("right click takes back the zone before the throw", async ({ page }) => {
   await armThrow(page, DEGREES_UP_TO_THROW);
   await makeThrow(page);
+  await placeZone(page);
   const rightClick = async () => {
     await page.mouse.down({ button: "right" });
     await page.mouse.up({ button: "right" });
   };
   await rightClick();
-  await expect(page.getByTestId("grenade-status")).toHaveText("ready");
-  await expect(page.getByTestId("zone-status")).toHaveText("live");
+  await expect(page.getByTestId("zone-status")).toHaveText("not placed");
+  await expect(page.getByTestId("grenade-status")).toHaveText("set");
   await rightClick();
-  await expect(page.getByTestId("zone-status")).toHaveText("none");
+  await expect(page.getByTestId("grenade-status")).toHaveText("ready");
 });
 
 test("H shows and hides the keys", async ({ page }) => {
@@ -872,30 +958,31 @@ test("a slice of standing still makes for a burst", async ({
     '[data-testid="timeline-segment"][data-kind="moving"][data-burst="true"]',
   );
   await expect(left).toHaveText("0.00");
-  await expect(banks).toHaveText("1.00");
+  await expect(banks).toHaveText("1.50");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("slice-index")).toHaveText("1", {
     timeout: PHASE_TIMEOUT_MS,
   });
   await expectPhase(page, "PLANNING");
-  await expect(left).toHaveText("1.00");
+  await expect(left).toHaveText("1.50");
 
   const [startX, , startZ] = await position(page);
   await holdUntil(page, "d", 20);
   await waitForFrames(page, 5);
   const used = await ticksUsed(page);
   await expect(spent).toHaveAttribute("data-ticks", String(used));
-  await expect(left).toHaveText(((SLICE_TICKS - used) / 60).toFixed(2));
-  await expect(banks).toHaveText(((SLICE_TICKS - used) / 60).toFixed(2));
+  const rest = ((SLICE_TICKS - used) / TICK_RATE).toFixed(2);
+  await expect(left).toHaveText(rest);
+  await expect(banks).toHaveText(rest);
   await page.screenshot({
     path: `test-results/sandbox-burst-${testInfo.project.name}.png`,
   });
 
   await holdUntil(page, "d", SLICE_TICKS);
   await waitForFrames(page, 5);
-  // 10.5 m without the burst, and half of that more with it.
+  // 15.75 m without the burst, and half of that more with it.
   const [x, , z] = await position(page);
-  expect(Math.abs(x - startX - 15.75)).toBeLessThan(0.1);
+  expect(Math.abs(x - startX - 23.625)).toBeLessThan(0.1);
   expect(z).toBeCloseTo(startZ, 1);
   await expect(left).toHaveText("0.00");
   await expect(banks).toHaveText("0.00");
