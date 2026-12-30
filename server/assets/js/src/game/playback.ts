@@ -1,18 +1,17 @@
-import type {
-  Bullet,
-  Grenade,
-  Pose,
-  Tick,
-  TraceEvent,
-  TracePlayer,
-  Turn,
-  Vec3,
+import {
+  type Bullet,
+  FULL_AIM,
+  type Grenade,
+  type Pose,
+  type Tick,
+  type TraceEvent,
+  type TracePlayer,
+  type Turn,
+  type Vec3,
 } from "../wire";
 
 const FULL_TURN = 36_000;
 const HALF_TURN = FULL_TURN / 2;
-// Metres from the start that a player has to get to leave a trail.
-const MIN_TRAIL_REACH = 0.05;
 
 /** A player as far as others can see it. */
 export type Body = Pick<TracePlayer, "pose" | "health" | "alive"> & {
@@ -41,12 +40,6 @@ export interface Tracer {
   heading: Vec3;
   /** Metres from the muzzle, or `Infinity` if the shot is too long ago to know. */
   flown: number;
-}
-
-/** Where a player went in a slice, with a place for each tick. */
-export interface Trail {
-  player: number;
-  path: readonly Vec3[];
 }
 
 /** An event with the ticks that have passed since. */
@@ -178,7 +171,7 @@ export function grenadesAt(
 
 /**
  * The same ticks with everyone looking where they aim. A view takes `easeTicks` to
- * turn onto a target or back, which is less than a zone takes to fire. It ends on
+ * turn onto a target or back, which is less than a zone takes to aim. It ends on
  * the planned view, from which the next slice starts.
  */
 export function easeAims(ticks: readonly Tick[], easeTicks: number): Tick[] {
@@ -225,23 +218,21 @@ function easedTurns(turns: readonly Turn[], span: number): Turn[] {
 }
 
 /**
- * For each tick, whether `player` turns onto a target that it has not fired at
- * yet. One right in the middle of the view cannot be told from none.
+ * How far `player` has aimed at its target at a fractional tick before the end,
+ * from 0 to 1. It gets to 1 at the end of the tick of the first shot. 0 without a
+ * target.
  */
-export function acquiringTicks(
+export function aimedAt(
   ticks: readonly Tick[],
   player: number,
-): boolean[] {
-  let hasFired = false;
-  return ticks.map(({ players, events }) => {
-    const { yaw, pitch } = aimTurn(players[player]);
-    const hasTarget = yaw !== 0 || pitch !== 0;
-    hasFired =
-      hasTarget &&
-      (hasFired ||
-        events.some(({ kind, owner }) => kind === "shot" && owner === player));
-    return hasTarget && !hasFired;
-  });
+  tick: number,
+): number {
+  const index = Math.floor(tick);
+  const to = ticks[index].players[player].aimProgress;
+  const from = ticks[index - 1]?.players[player].aimProgress ?? to;
+  // A target that is lost is gone at once.
+  const progress = to > from ? from + (to - from) * (tick - index) : to;
+  return progress / FULL_AIM;
 }
 
 /** Everything that has happened by a fractional tick, oldest first. */
@@ -286,31 +277,6 @@ export function finalVelocities(
     if (!body?.alive || !from) return { x: 0, y: 0, z: 0 };
     const { x, y, z } = sub(body.pose, from.pose);
     return { x: x * tickRate, y: y * tickRate, z: z * tickRate };
-  });
-}
-
-/**
- * Where everyone but `user` went, up to where they died if they did. Leaves out
- * whoever stayed in place.
- */
-export function trailsOf(
-  snapshots: readonly Snapshot[],
-  user: number,
-): Trail[] {
-  return [...snapshots[0].players.keys()].flatMap((player) => {
-    const path: Vec3[] = [];
-    if (player === user) return [];
-    for (const { players } of snapshots) {
-      const body = players[player];
-      if (!body) break;
-      path.push(body.pose);
-      if (!body.alive) break;
-    }
-    const hasMoved = path.some((point) => {
-      const { x, y, z } = sub(point, path[0]);
-      return Math.hypot(x, y, z) > MIN_TRAIL_REACH;
-    });
-    return hasMoved ? [{ player, path }] : [];
   });
 }
 

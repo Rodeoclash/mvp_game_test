@@ -184,13 +184,19 @@ export class View {
       arcEnd: arc ? text(arc.end) : "",
       arcMark: arc ? this.#onScreen(arc.end) : "",
       arcPoints: String(arc?.points ?? 0),
-      // The player, the start, and the end of each.
+      // The player, the start, the end, and whether it died there, of each.
       trails: this.#trails.drawn
-        .map(({ player, path }) =>
-          [player, text(path[0]), text(path[path.length - 1])].join(" "),
+        .map(({ player, path, died }) =>
+          [
+            player,
+            text(path[0]),
+            text(path[path.length - 1]),
+            Number(died),
+          ].join(" "),
         )
         .join(", "),
       firing: String(this.#gun.isFlashing),
+      aimMeter: this.#zone.meter?.toFixed(3) ?? "",
     };
     for (const [key, value] of Object.entries(facts)) {
       if (this.#canvas.dataset[key] !== value) {

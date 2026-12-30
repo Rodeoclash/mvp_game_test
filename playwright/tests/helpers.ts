@@ -234,10 +234,18 @@ export async function drawnArc(page: Page): Promise<Arc> {
   });
 }
 
+/** How full the meter around the zone is, from 0 to 1, or `null` without one. */
+export async function aimMeter(page: Page): Promise<number | null> {
+  await waitForFrames(page, 3);
+  const text = await page.getByTestId("view").getAttribute("data-aim-meter");
+  return text ? Number(text) : null;
+}
+
 export interface Trail {
   player: number;
   start: number[];
   end: number[];
+  died: boolean;
 }
 
 /** Where the others went in the last slice, as it is drawn right now. */
@@ -247,7 +255,12 @@ export async function drawnTrails(page: Page): Promise<Trail[]> {
   if (!text) return [];
   return text.split(", ").map((trail) => {
     const [player, ...places] = trail.split(" ").map(Number);
-    return { player, start: places.slice(0, 3), end: places.slice(3) };
+    return {
+      player,
+      start: places.slice(0, 3),
+      end: places.slice(3, 6),
+      died: places[6] === 1,
+    };
   });
 }
 

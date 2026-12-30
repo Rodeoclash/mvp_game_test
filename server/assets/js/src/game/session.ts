@@ -1,4 +1,4 @@
-import type { Burst, Sim } from "../sim";
+import type { AimTicks, Burst, Sim, Trail } from "../sim";
 import {
   decodeState,
   decodeTrace,
@@ -25,7 +25,7 @@ import {
   tickKind,
 } from "./planning";
 import {
-  acquiringTicks,
+  aimedAt,
   type Bodies,
   bodiesAt,
   easeAims,
@@ -39,15 +39,17 @@ import {
   poseAt,
   type Snapshot,
   type Tracer,
-  type Trail,
   tracersAt,
-  trailsOf,
   wrapYaw,
   yawBetween,
 } from "./playback";
 
 // After a stall, such as a hidden tab, drop the time that was missed.
 const MAX_CATCH_UP_SECONDS = 0.25;
+
+// How far the hand has to turn the view to end a replay, in centidegrees. A hand
+// that only rests on the mouse moves it a little all the time.
+const REPLAY_ENDING_TURN = 500;
 
 const NO_TRAILS: readonly Trail[] = [];
 
@@ -103,6 +105,8 @@ interface Slice {
   /** What the plan leaves of the banked time, and what it banks. */
   burst: Burst;
   zone: Zone | null;
+  /** How long the zone takes to aim, if there is one. */
+  aimTicks: AimTicks | null;
   /** The throw that the plan makes. One that is only armed is not here. */
   grenade: PlannedThrow | null;
   /** Ticks at the end that the zone takes from the plan. */
@@ -116,8 +120,6 @@ interface Slice {
 interface PlayedSlice extends Slice {
   /** The poses of the user in `snapshots`. Those in `path` look as planned. */
   views: readonly Pose[];
-  /** For each tick, whether the user aims at a target without having fired. */
-  acquiring: readonly boolean[];
   snapshots: readonly Snapshot[];
   ticks: readonly Tick[];
   trails: readonly Trail[];
@@ -133,8 +135,12 @@ interface SliceStart {
 /** A zone to draw. `live` is what the simulation says about it. */
 export interface ShownZone extends Zone {
   live: boolean;
-  /** Whether it has a target that the user has not fired at yet. */
-  isAcquiring: boolean;
+  aimTicks: AimTicks;
+  /**
+   * How far the user has aimed at a target in it, from 0 to 1, which is when the
+   * shots begin. `null` while planning.
+   */
+  aimed: number | null;
 }
 
 /**
@@ -176,6 +182,8 @@ export class Session {
   #zoneLive: boolean | null = null;
   // Ticks owed to the ghost walk, or the position in the playback.
   #clock = 0;
+  // How far the hand has moved since the replay began.
+  #replayTurn: Turn = { yaw: 0, pitch: 0 };
 
   /** Plans from `state`, the start of a slice. */
   constructor(
@@ -220,10 +228,9 @@ export class Session {
       ...this.#planned,
       path: [start, ...traced].map(poseOf),
       views: snapshots.map(poseOf),
-      acquiring: acquiringTicks(traced, this.player),
       snapshots,
       ticks,
-      trails: trailsOf(snapshots, this.player),
+      trails: this.#sim.trails(trace, this.player),
     };
     this.#startSlice({
       bytes: state,
@@ -369,23 +376,32 @@ export class Session {
 
   /** The zone of the slice on screen. */
   get zone(): ShownZone | null {
-    const { zone } = this.slice;
-    if (!zone) return null;
+    const { zone, aimTicks } = this.slice;
+    if (!zone || !aimTicks) return null;
     const watched = this.#watched;
     if (!watched) {
-      return { ...zone, live: this.#isPlannedZoneLive, isAcquiring: false };
+      return { ...zone, aimTicks, live: this.#isPlannedZoneLive, aimed: null };
     }
-    const tick = Math.floor(this.#clock);
-    const live = watched.ticks[tick].players[this.player].zoneLive;
-    return { ...zone, live, isAcquiring: watched.acquiring[tick] };
+    const { ticks } = watched;
+    const { zoneLive } = ticks[Math.floor(this.#clock)].players[this.player];
+    const aimed = aimedAt(ticks, this.player, this.#clock);
+    return { ...zone, aimTicks, live: zoneLive, aimed };
   }
 
   /**
    * Turns the view, in centidegrees. On the spot this spends a tick for each
    * full turn cap, however long the hand takes. Anything less waits for the
-   * next tick spent for any reason.
+   * next tick spent for any reason. In a replay, a turn that is large enough to be
+   * meant ends it, and does not count for the plan.
    */
   turn(yaw: number, pitch: number): void {
+    if (this.#phase === "replay") {
+      this.#replayTurn.yaw += yaw;
+      this.#replayTurn.pitch += pitch;
+      const { yaw: across, pitch: up } = this.#replayTurn;
+      if (Math.hypot(across, up) >= REPLAY_ENDING_TURN) this.endReplay();
+      return;
+    }
     if (!this.#isEditable || this.#isFull) return;
     const pending = this.#pendingTurn;
     const { pitch: from } = this.#ghost;
@@ -494,7 +510,15 @@ export class Session {
   /** Watches the last played slice, from its start. Keeps the plan. */
   replay(): void {
     if (!this.#played) return;
+    this.#replayTurn = { yaw: 0, pitch: 0 };
     this.#enter(this.#phase === "planning" ? "replay" : this.#phase);
+  }
+
+  /** Goes back to planning. Returns whether there was a replay to end. */
+  endReplay(): boolean {
+    if (this.#phase !== "replay") return false;
+    this.#enter("planning");
+    return true;
   }
 
   /** Whether the user can change the plan right now. */
@@ -541,6 +565,7 @@ export class Session {
       bursts: [],
       burst: this.#sim.burst(start.bytes, this.player, encodePlan([])),
       zone: null,
+      aimTicks: null,
       grenade: null,
       reserved: 0,
     };
@@ -613,6 +638,7 @@ export class Session {
 
   #reserve(zone: Zone | null, reserved: number): void {
     this.#planned.zone = zone;
+    this.#planned.aimTicks = zone && this.#sim.aimTicks(zone.radius);
     this.#planned.reserved = reserved;
     this.#updateBurst();
     this.#changed();

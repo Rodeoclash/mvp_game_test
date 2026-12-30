@@ -383,6 +383,43 @@ test("time runs out: the last draft goes out and input locks", async () => {
   expect(session().isLocked).toBe(false);
 });
 
+test("the clock runs on in a replay, and the plan goes out as it was", async () => {
+  await begin();
+  channel.emit("slice", resolve(session().plan));
+  run(PLAYBACK_MS);
+  run(300, FORWARD);
+  session().turn(400, 0);
+  const { plan } = session();
+  run(100);
+  channel.take();
+
+  const left = driver.planningMsLeft;
+  session().replay();
+  run(1000, FORWARD);
+  expect(session()).toMatchObject({ phase: "replay", isLocked: false });
+  expect(session().playhead).toBeCloseTo(30);
+  expect(driver.planningMsLeft).toBe(left - 1000);
+  expect(channel.take()).toEqual([]);
+  run(PLAYBACK_MS);
+  expect(session().phase).toBe("planning");
+  expect(session().plan).toEqual(plan);
+
+  // Nor does the end of planning wait for it.
+  session().turn(100, 0);
+  const { plan: last } = session();
+  run(driver.planningMsLeft - 500);
+  channel.take();
+  session().turn(50, 0);
+  const { plan: changed } = session();
+  expect(changed).not.toEqual(last);
+  session().replay();
+  run(500);
+  expect(driver.planningMsLeft).toBe(0);
+  expect(planOf(channel.take())).toEqual(changed);
+  channel.emit("slice", resolve(changed));
+  expect(session()).toMatchObject({ phase: "action", playhead: 0 });
+});
+
 test("asks for a sign of life when the next slice is late", async () => {
   await begin();
   run(PLANNING_MS + 1500);

@@ -17,6 +17,7 @@ const config = readPriv("sim_fixtures/config.json");
 const map = readPriv("static/maps/arena01.json");
 
 const FORWARD: Controls = { ...IDLE, forward: 1 };
+const DOWN_TO_FLOOR = -500;
 // A power of two, so that adding up ticks is exact.
 const TICK_RATE = 64;
 // The second of two players.
@@ -557,6 +558,68 @@ test("playback tells who moves in a burst", () => {
   expect(session.bodies[USER]?.isBurst).toBe(false);
 });
 
+test("while planning, a zone tells how long one of its size takes to aim", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  session.place();
+  const seen: number[] = [];
+  for (const steps of [0, 4, 100, -2, -100]) {
+    session.resizeZone(steps);
+    const { zone } = session;
+    if (!zone) throw new Error("no zone");
+    expect(zone.aimed).toBeNull();
+    expect(zone.aimTicks).toEqual(sim.aimTicks(zone.radius));
+    expect(zone.aimTicks.least).toBeLessThan(zone.aimTicks.worst);
+    seen.push(zone.aimTicks.least);
+  }
+  const [smallest, larger, largest, smaller, again] = seen;
+  expect(larger).toBeGreaterThan(smallest);
+  expect(largest).toBeGreaterThan(larger);
+  expect(smaller).toBeLessThan(largest);
+  expect(again).toBe(smallest);
+});
+
+test("a replay shows the last slice as it was shown", () => {
+  session.turn(0, DOWN_TO_FLOOR);
+  session.place();
+  plan(30, FORWARD);
+  throwNow();
+  const watch = () => {
+    const shown: unknown[] = [];
+    while (session.phase !== "planning") {
+      const { pose, bodies, tracers, grenades, events, zone, slice } = session;
+      const { playhead } = session;
+      shown.push(
+        structuredClone({ playhead, pose, bodies, tracers, grenades }),
+        structuredClone({ events, zone, index: slice.index }),
+      );
+      session.update(3 / TICK_RATE, () => FORWARD);
+    }
+    return shown;
+  };
+  session.commit();
+  const { trace, state } = resolve(start, committed[0]);
+  session.play(trace, state);
+  const first = watch();
+  expect(first).toHaveLength(80);
+
+  session.turn(300, 0);
+  plan(10, FORWARD);
+  const { plan: planned, slice } = session;
+  session.replay();
+  expect(watch()).toEqual(first);
+  expect(session.plan).toEqual(planned);
+  expect(session.slice).toBe(slice);
+  // Also with the plan locked, and again after it has ended early.
+  session.commit();
+  session.replay();
+  session.update(1, () => IDLE);
+  expect(session.endReplay()).toBe(true);
+  expect(session.endReplay()).toBe(false);
+  expect(session).toMatchObject({ phase: "planning", isLocked: true });
+  session.replay();
+  expect(watch()).toEqual(first);
+});
+
 test("the trail of another player is where it went in the last slice", () => {
   const walk = Array(30).fill({ ...IDLE_FRAME, forward: 1 });
   expect(session.trails).toEqual([]);
@@ -567,15 +630,8 @@ test("the trail of another player is where it went in the last slice", () => {
   expect(session.trails).toEqual([]);
   session.update(1000, () => IDLE);
 
-  const [{ player, path }, ...others] = session.trails;
-  expect(others).toEqual([]);
-  expect(player).toBe(0);
-  const place = ({ x, y, z }: Vec3) => ({ x, y, z });
-  expect(path.map(place)).toEqual(
-    [decodeState(start), ...decodeTrace(trace)].map(({ players }) =>
-      place(players[0].pose),
-    ),
-  );
+  expect(session.trails.map(({ player }) => player)).toEqual([0]);
+  expect(session.trails).toEqual(sim.trails(trace, USER));
 
   session.replay();
   expect(session.trails).toEqual([]);

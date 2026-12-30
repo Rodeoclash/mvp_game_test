@@ -10,6 +10,7 @@
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
   --zone-aiming: #ffd23f;
+  --zone-locked: #fff;
 
   position: fixed;
   inset: 0;
@@ -60,6 +61,7 @@
 .sandbox-status,
 .sandbox-help,
 .sandbox-hint,
+.sandbox-replay-hint,
 .sandbox-notice,
 .sandbox-combat,
 .sandbox-health,
@@ -122,8 +124,13 @@
   color: var(--zone-live);
 }
 
-.sandbox-zone[data-zone="aiming"] {
+.sandbox-zone[data-zone="aiming"],
+.sandbox-zone-aim {
   color: var(--zone-aiming);
+}
+
+.sandbox-zone[data-zone="locked"] {
+  color: var(--zone-locked);
 }
 
 .sandbox-zone[data-zone="not live"] {
@@ -241,6 +248,7 @@
 }
 
 .sandbox-hint,
+.sandbox-replay-hint,
 .sandbox-notice {
   padding: 4px 16px;
 }
@@ -338,7 +346,8 @@ body[data-pointer-locked] .sandbox-hint,
   display: none;
 }
 
-.sandbox-help:not([hidden]) ~ .sandbox-messages .sandbox-hint {
+.sandbox-help:not([hidden]) ~ .sandbox-messages .sandbox-hint,
+.sandbox:not([data-phase="replay"]) .sandbox-replay-hint {
   display: none;
 }
 

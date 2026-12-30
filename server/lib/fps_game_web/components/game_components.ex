@@ -77,7 +77,7 @@ defmodule FpsGameWeb.GameComponents do
         <dt>Enter</dt>
         <dd>{@enter_help}</dd>
         <dt>V</dt>
-        <dd>Watch the last slice again</dd>
+        <dd>Watch the last slice again; anything you plan with ends it</dd>
         <dt>T</dt>
         <dd>Show or hide where the others went</dd>
         {render_slot(@help)}
@@ -89,6 +89,7 @@ defmodule FpsGameWeb.GameComponents do
 
       <div class="sandbox-messages">
         <div class="sandbox-hint">Click to look around with the mouse</div>
+        <div class="sandbox-replay-hint">Move, click or press Enter to go on planning</div>
         <div class="sandbox-notice" data-testid="zone-notice" role="status" hidden></div>
       </div>
 
@@ -132,6 +133,7 @@ defmodule FpsGameWeb.GameComponents do
           Zone <span data-testid="zone-radius"></span>
           <strong data-testid="zone-status"></strong>
         </div>
+        <div class="sandbox-zone-aim" data-testid="zone-aim"></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>

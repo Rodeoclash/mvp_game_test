@@ -1,8 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  aimMeter,
   armThrow,
   between,
   drawnArc,
+  drawnTrails,
   expectNoOverlaps,
   expectPhase,
   FUSE_TICKS,
@@ -310,9 +312,167 @@ test("a zone is removed, used again and turned away from", async ({ page }) => {
 });
 
 const SLOW_SHOTS = {
-  sim: { zone_reaction_ticks: 20, fire_interval_ticks: 6 },
+  sim: {
+    aim_base_ticks: 20,
+    aim_zone_radius_ticks: 0,
+    aim_self_speed_ticks: 0,
+    aim_off_centre_ticks: 0,
+    fire_interval_ticks: 6,
+  },
   presentation: { playback_speed: 0.04 },
 };
+
+test("the meter fills while a zone aims, and is full when it fires", async ({
+  page,
+}, testInfo) => {
+  const shoot = (name: string) =>
+    page.screenshot({
+      path: `test-results/sandbox-meter-${name}-${testInfo.project.name}.png`,
+    });
+  await retune(page, SLOW_SHOTS);
+  await zoneDummy(page);
+  await resizeTo(page, "1.00 m", "up");
+
+  /** Waits for a frame of the playback in which the meter is in this range. */
+  const meterIn = (from: number, to: number, status: string) =>
+    page.waitForFunction(
+      ([from, to, status]) => {
+        const text = (id: string) =>
+          document.querySelector(`[data-testid="${id}"]`)?.textContent;
+        const canvas = document.querySelector("canvas");
+        const meter = canvas?.dataset.aimMeter;
+        const share = meter ? Number(meter) : -1;
+        return (
+          text("phase") === "ACTION" &&
+          text("zone-status") === status &&
+          share >= from &&
+          share <= to && {
+            share,
+            hasFired: Number(text("bullet-count")) > 0,
+          }
+        );
+      },
+      [from, to, status] as const,
+      { timeout: PHASE_TIMEOUT_MS },
+    );
+  const early = meterIn(0.05, 0.5, "aiming");
+  const late = meterIn(0.55, 0.95, "aiming");
+  const full = meterIn(1, 1, "locked");
+  await page.keyboard.press("Enter");
+  expect(await (await early).jsonValue()).toMatchObject({ hasFired: false });
+  expect(await (await late).jsonValue()).toMatchObject({ hasFired: false });
+  await shoot("aiming");
+  // The first shot leaves in the tick that fills it.
+  expect(await (await full).jsonValue()).toMatchObject({ hasFired: true });
+  await shoot("firing");
+  // Nothing is left to aim at once the dummy is dead.
+  await expect(page.locator(WATCHED)).toHaveAttribute("data-alive", "false");
+  await expect(page.getByTestId("zone-status")).toHaveText("live");
+  expect(await aimMeter(page)).toBeNull();
+});
+
+test("while planning, a smaller zone takes less time to aim", async ({
+  page,
+}, testInfo) => {
+  const shoot = (name: string) =>
+    page.screenshot({
+      path: `test-results/sandbox-aim-time-${name}-${testInfo.project.name}.png`,
+    });
+  const { sim } = await getTuning(page);
+  const text = (ticks: number) =>
+    `Aims in ${(ticks / sim.tick_rate).toFixed(2)} s at best`;
+  const metres = (radius: number) => `${radius.toFixed(2)} m`;
+  const time = page.getByTestId("zone-aim");
+  await expect(time).toHaveText("");
+  expect(await aimMeter(page)).toBeNull();
+
+  await zoneDummy(page);
+  await expect(page.getByTestId("zone-radius")).toHaveText(
+    metres(sim.zone_min_radius),
+  );
+  await expect(time).toHaveText(text(sim.aim_base_ticks));
+  const shortest = (await aimMeter(page)) ?? 0;
+  await shoot("smallest");
+  await resizeTo(page, metres(sim.zone_max_radius), "up");
+  await expect(time).toHaveText(
+    text(sim.aim_base_ticks + sim.aim_zone_radius_ticks),
+  );
+  const longest = (await aimMeter(page)) ?? 0;
+  await shoot("largest");
+  expect(shortest).toBeGreaterThan(0);
+  expect(longest).toBeGreaterThan(shortest);
+  expect(longest).toBeLessThan(1);
+  expect(longest / shortest).toBeCloseTo(
+    (sim.aim_base_ticks + sim.aim_zone_radius_ticks) / sim.aim_base_ticks,
+    1,
+  );
+  await resizeTo(page, metres(sim.zone_min_radius), "down");
+  expect(await aimMeter(page)).toBe(shortest);
+});
+
+test("a replay is watched from the own eyes, and ends at the first key", async ({
+  page,
+}, testInfo) => {
+  // Long enough to see it however slow the frames are.
+  await retune(page, { presentation: { playback_speed: 0.05 } });
+  await zoneDummy(page);
+  await tapFor(page, "KeyD", 5);
+  await page.keyboard.press("Enter");
+  await expectPhase(page, "ACTION");
+  await expect(page.getByTestId("slice-index")).toHaveText("1", {
+    timeout: 2 * PHASE_TIMEOUT_MS,
+  });
+  await expectPhase(page, "PLANNING");
+
+  await look(page, 90, 0);
+  await tapFor(page, "KeyW", 10);
+  await waitForFrames(page, 5);
+  const used = await ticksUsed(page);
+  const planned = await position(page);
+  const view = await viewOf(page);
+
+  await page.keyboard.press("v");
+  await expectPhase(page, "REPLAY");
+  await expect(page.getByTestId("slice-index")).toHaveText("0");
+  await expect(page.getByTestId("events")).toContainText("hit dummy 2");
+  await page.screenshot({
+    path: `test-results/sandbox-replay-${testInfo.project.name}.png`,
+  });
+  expect(viewsApart(await viewOf(page), view)).toBeGreaterThan(60);
+
+  await page.keyboard.press("w");
+  await expectPhase(page, "PLANNING");
+  await expect(page.getByTestId("slice-index")).toHaveText("1");
+  await waitForFrames(page, 5);
+  expect(await ticksUsed(page)).toBe(used);
+  expect(await position(page)).toEqual(planned);
+  expect(await viewOf(page)).toEqual(view);
+});
+
+test("the trail of a dummy that is shot ends in a cross", async ({
+  page,
+}, testInfo) => {
+  await retune(page, {
+    // It would be out of the zone before a slower aim is done.
+    sim: { bullet_damage: 100, aim_base_ticks: 6, aim_zone_radius_ticks: 0 },
+    dummies: ["still", "strafe"],
+  });
+  await zoneDummy(page);
+  await resizeTo(page, "2.00 m", "up");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("events")).toContainText("killed dummy 2");
+  await expectPhase(page, "PLANNING");
+  const [trail, ...others] = await drawnTrails(page);
+  // Dummy 1 stands still, which hides it.
+  expect(others).toEqual([]);
+  expect(trail).toMatchObject({ player: 2, died: true });
+  const metres = between(trail.start, trail.end);
+  expect(metres).toBeGreaterThan(0.5);
+  expect(metres).toBeLessThan(5);
+  await page.screenshot({
+    path: `test-results/sandbox-trail-death-${testInfo.project.name}.png`,
+  });
+});
 
 test("the view is on the target before the first shot, and back after", async ({
   page,

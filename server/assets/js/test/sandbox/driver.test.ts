@@ -385,8 +385,8 @@ test("a zoned dummy is shot, dies and respawns", () => {
   session.commit();
   expect(session.bodies[2]?.health).toBe(100);
   expect(session.zone?.live).toBe(true);
-  // 35 ticks in: 15 to react, one hit, and later bullets still on their way.
-  session.update(70 / TICK_RATE, () => IDLE);
+  // 24 ticks in: 6 to aim, one hit, and later bullets still on their way.
+  session.update(48 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
   expect(session.tracers.length).toBeGreaterThan(0);
   expect(session.slice.start.players[0].frags).toBe(0);
@@ -422,18 +422,32 @@ test("in playback the view turns onto the target and back", () => {
     return session.pose;
   };
   expect(viewAt(0)).toEqual(path[0]);
-  // The barrel is on it before the first shot, on tick 15.
-  const onTarget = viewAt(12);
-  expect(session.zone).toMatchObject({ live: true, isAcquiring: true });
-  expect(Math.abs(onTarget.yaw)).toBeLessThan(10);
-  expect(onTarget.pitch).toBeCloseTo(DOWN_TO_BODY, -1);
+  // The barrel is on it before the first shot, and the meter fills up to that.
+  const aimed: number[] = [];
+  for (const tick of [1, 2, 3, 4, 5]) {
+    viewAt(tick);
+    aimed.push(session.zone?.aimed ?? 0);
+  }
+  expect(aimed).toEqual(aimed.toSorted((a, b) => a - b));
+  expect(aimed[0]).toBeGreaterThan(0);
+  const onTarget = viewAt(6);
+  expect(session.zone?.live).toBe(true);
+  expect(session.zone?.aimed).toBeGreaterThan(aimed[4]);
+  expect(session.zone?.aimed).toBeLessThan(1);
+  expect(session.events).toEqual([]);
+  // Less than a degree of the turn is left.
+  expect(Math.abs(onTarget.yaw)).toBeLessThan(100);
+  expect(Math.abs(onTarget.pitch - DOWN_TO_BODY)).toBeLessThan(20);
   expect(session.bodies[0]?.pose).toEqual(onTarget);
   // Where the user stands and what was planned is not touched.
   expect(onTarget).toMatchObject({ x: planned.x, z: planned.z });
-  expect(session.slice.path[12].yaw).toBe(2000);
-  expect(viewAt(17).yaw).toBeCloseTo(onTarget.yaw);
-  expect(session.zone).toMatchObject({ live: true, isAcquiring: false });
+  expect(session.slice.path[6].yaw).toBe(2000);
+  expect(Math.abs(viewAt(17).yaw)).toBeLessThan(10);
+  expect(session.zone).toMatchObject({ live: true, aimed: 1 });
+  expect(session.events[0].event).toMatchObject({ kind: "shot", owner: 0 });
+  // The dummy is dead by now, and there is nothing to aim at.
   expect(viewAt(55)).toMatchObject({ yaw: 2000, pitch: DOWN_TO_BODY });
+  expect(session.zone).toMatchObject({ live: true, aimed: 0 });
 
   finishPlayback();
   expect(session.pose).toEqual(planned);

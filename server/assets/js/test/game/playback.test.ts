@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  acquiringTicks,
+  aimedAt,
   bodiesAt,
   easeAims,
   eventsUntil,
@@ -11,7 +11,6 @@ import {
   poseAt,
   shotAge,
   tracersAt,
-  trailsOf,
 } from "../../src/game/playback";
 import { feedLines } from "../../src/sandbox/dummies";
 import type { Pose, Tick, TraceEvent } from "../../src/wire";
@@ -50,6 +49,7 @@ function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
       {
         pose: pose(0),
         aim: { yaw: 0, pitch: 0 },
+        aimProgress: 0,
         health: 100,
         alive: true,
         zoneLive: false,
@@ -200,27 +200,6 @@ test("the last tick shows how fast the living were moving", () => {
   ]);
 });
 
-test("trails end at a death, and leave out who stays in place", () => {
-  const body = (x: number, alive = true) => ({
-    pose: pose(x),
-    health: 100,
-    alive,
-  });
-  const snapshots = [
-    // The user, one who dies, one who is back at the start, one who hardly
-    // moves, one who is out of view from the second tick on, and an unknown one.
-    [body(0), body(0), body(5), body(7), body(1), undefined],
-    [body(1), body(1), body(6), body(7.01), body(2), undefined],
-    [body(2), body(2, false), body(5), body(7.02), undefined, undefined],
-    [body(3), body(2, false), body(5), body(7.02), body(9), undefined],
-  ].map((players) => ({ players, bullets: [], grenades: [] }));
-  expect(trailsOf(snapshots, 0)).toEqual([
-    { player: 1, path: [pose(0), pose(1), pose(2)] },
-    { player: 2, path: [pose(5), pose(6), pose(5), pose(5)] },
-    { player: 4, path: [pose(1), pose(2)] },
-  ]);
-});
-
 test("the age of the latest shot of a player", () => {
   const shot = (owner: number): TraceEvent => ({
     kind: "shot",
@@ -311,35 +290,22 @@ describe("easeAims", () => {
   });
 });
 
-test("a target is being acquired until the first shot at it", () => {
-  const shot = (owner: number): TraceEvent => ({
-    kind: "shot",
-    bullet: 1,
-    owner,
-    point: at(0),
-    direction: at(1),
+test("the meter grows evenly to the first shot, and starts again", () => {
+  const ticks = [0, 85, 170, 255, 255, 0, 51, 204, 34].map((aimProgress) => {
+    const base = tick([]);
+    return { ...base, players: [{ ...base.players[0], aimProgress }] };
   });
-  const aiming = (yaw: number, events: TraceEvent[] = []): Tick => {
-    const base = tick([], events);
-    const player = { ...base.players[0], aim: { yaw, pitch: 0 } };
-    return { ...base, players: [player] };
-  };
-  const ticks = [
-    aiming(0),
-    aiming(300),
-    aiming(300, [shot(1)]),
-    aiming(300, [shot(0)]),
-    aiming(300),
-    aiming(0),
-    aiming(400),
-  ];
-  expect(acquiringTicks(ticks, 0)).toEqual([
-    false,
-    true,
-    true,
-    false,
-    false,
-    false,
-    true,
-  ]);
+  const aimed = (tick: number) => aimedAt(ticks, 0, tick);
+  expect([0, 0.9, 1].map(aimed)).toEqual([0, 0, 0]);
+  expect(aimed(1.5)).toBeCloseTo(0.5 / 3);
+  expect(aimed(2)).toBeCloseTo(1 / 3);
+  expect(aimed(3.5)).toBeCloseTo(2.5 / 3);
+  expect([4, 4.5, 4.99].map(aimed)).toEqual([1, 1, 1]);
+  // The target is gone.
+  expect([5, 5.5, 6].map(aimed)).toEqual([0, 0, 0]);
+  expect(aimed(7.5)).toBeCloseTo(0.5);
+  // Another one, for which the aim starts again.
+  expect(aimed(8)).toBeCloseTo(34 / 255);
+  // In the first tick, what was before is not known.
+  expect(aimedAt(ticks.slice(1), 0, 0.5)).toBeCloseTo(1 / 3);
 });

@@ -5,6 +5,7 @@ import {
   drawnArc,
   drawnTrails,
   expectNoOverlaps,
+  expectPhase,
   FUSE_TICKS,
   holdUntil,
   look,
@@ -221,7 +222,7 @@ test("a player in a zone is shot, and both see it", async ({ matchOf }) => {
   await look(cid, 0, 1.18);
   await placeZone(cid);
 
-  // A shot can miss, but hardly all of them.
+  // The first shot can come late in the slice, with its hit in the next one.
   for (let slice = 1; slice < 4; slice++) {
     await playSlice(pages, slice);
     if ((await seenByCid()) < fullHealth) break;
@@ -430,7 +431,8 @@ test("a trail shows where a bot went in the last slice", async ({
   expect(trails).toHaveLength(1);
   const [{ player, start, end }] = trails;
   expect(player).toBe(1);
-  expect(between(start, [17, 0, 17.5])).toBeLessThan(0.05);
+  // It begins where the first tick led, 0.175 m on.
+  expect(between(start, [17, 0, 17.5])).toBeLessThan(0.2);
   expect(between(start, end)).toBeGreaterThan(1);
   await ann.screenshot({
     path: `test-results/room-trail-${testInfo.project.name}.png`,
@@ -440,10 +442,35 @@ test("a trail shows where a bot went in the last slice", async ({
   expect(await drawnTrails(ann)).toEqual([]);
   await ann.keyboard.press("t");
   expect(await drawnTrails(ann)).toEqual(trails);
-  // The next one begins where this one ends.
+  // The next one begins a tick after this one ends, which can be in a burst.
   await playSlice(pages, 1);
   const [next] = await drawnTrails(ann);
-  expect(between(next.start, end)).toBeLessThan(0.01);
+  expect(between(next.start, end)).toBeLessThan(0.3);
+});
+
+test("the planning timer runs on during a replay", async ({ matchOf }) => {
+  const pages = await matchOf("Ann", "Bob");
+  const [ann] = pages;
+  await playSlice(pages, 0);
+  await tapFor(ann, "KeyW", 10);
+  await waitForFrames(ann, 5);
+  const planned = await position(ann);
+  const countdown = ann.getByTestId("countdown");
+  const before = Number(await countdown.textContent());
+  // It has a decimal point only while the clock runs.
+  const replay = seeFrame(ann, {
+    [PHASE]: "REPLAY",
+    '[data-testid="countdown"]': ".",
+  });
+  await ann.keyboard.press("v");
+  await replay;
+  await expectPhase(ann, "PLANNING");
+  // The replay takes two seconds.
+  expect(Number(await countdown.textContent())).toBeLessThan(before - 1.9);
+  await expect(ann.getByTestId("ticks-used")).toHaveText("10");
+  expect(await position(ann)).toEqual(planned);
+  await playSlice(pages, 1);
+  expect(await distanceTo(ann, planned)).toBeLessThan(0.02);
 });
 
 test.describe("when the clocks run out", () => {

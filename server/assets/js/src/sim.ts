@@ -19,6 +19,7 @@ const ERROR_NAMES: Record<number, string> = {
   13: "plan_over_budget",
   14: "plan_bad_throw",
   15: "bad_bot_style",
+  16: "bad_trace",
 };
 
 /** How a bot can play. The simulation knows them by these positions. */
@@ -39,6 +40,7 @@ const STATE_LEN_BYTES = 4;
 const BOT_PLAN_LEN_BYTES = 4;
 const PATH_HEADER_BYTES = 4;
 const PATH_POINT_BYTES = 12;
+const TRAIL_HEADER_BYTES = 4;
 
 /** A function about the plan of one player for a state. */
 type PlanCall = (
@@ -63,6 +65,8 @@ interface SimExports {
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
   sim_zone_reserved_ticks(radius: number): number;
+  sim_aim_ticks(radius: number): number;
+  sim_trails(tracePtr: number, traceLen: number, player: number): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
     statePtr: number,
@@ -75,6 +79,8 @@ interface SimExports {
   sim_bot_plan(
     statePtr: number,
     stateLen: number,
+    tracePtr: number,
+    traceLen: number,
     player: number,
     style: number,
     memoryPtr: number,
@@ -101,6 +107,23 @@ export interface Burst {
   turnCap: number;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
+}
+
+/** Ticks that a zone has to be on a target before it fires at it. */
+export interface AimTicks {
+  /** For a shooter who stands still, with the target in the centre of the view. */
+  least: number;
+  /** For the largest zone in the worst case, so the same for every radius. */
+  worst: number;
+}
+
+/** Where a player went in a slice, as far as another one is shown that. */
+export interface Trail {
+  player: number;
+  /** Whether it died, which was at the end of the path. */
+  died: boolean;
+  /** The feet after each tick. */
+  path: readonly Vec3[];
 }
 
 /** What a bot does, and what it wants to be told with the next state. */
@@ -186,6 +209,39 @@ export class Sim {
     return dataView(this.#outputView()).getUint32(0, true);
   }
 
+  /** How long a zone of `radius` metres takes to aim. */
+  aimTicks(radius: number): AimTicks {
+    check(this.#exports.sim_aim_ticks(radius));
+    const view = dataView(this.#outputView());
+    return { least: view.getUint32(0, true), worst: view.getUint32(4, true) };
+  }
+
+  /**
+   * Where the others went in the slice of `trace`, as far as the player at index
+   * `player` is shown that while planning the next one.
+   */
+  trails(trace: Uint8Array, player: number): Trail[] {
+    const ptr = this.#copyIn(trace);
+    const code = this.#exports.sim_trails(ptr, trace.length, player);
+    this.#exports.sim_free(ptr, trace.length);
+    check(code);
+    const view = dataView(this.#outputView());
+    let offset = 1;
+    return Array.from({ length: view.getUint8(0) }, () => {
+      const start = offset + TRAIL_HEADER_BYTES;
+      const count = view.getUint16(offset + 2, true);
+      const trail = {
+        player: view.getUint8(offset),
+        died: view.getUint8(offset + 1) === 1,
+        path: Array.from({ length: count }, (_, i) =>
+          readVec3(view, start + PATH_POINT_BYTES * i),
+        ),
+      };
+      offset = start + PATH_POINT_BYTES * count;
+      return trail;
+    });
+  }
+
   /**
    * The state at match start, with player `i` standing at spawn `i`. All
    * randomness of the match follows from `seed`, an unsigned 64-bit integer.
@@ -233,26 +289,32 @@ export class Sim {
   }
 
   /**
-   * What a bot does that plays the player at index `player`. `memory` is what
-   * its last answer said, or empty at first.
+   * What a bot does that plays the player at index `player`. `trace` is that of the
+   * slice that ended with `state`, or empty in the first one of a match. `memory` is
+   * what its last answer said, or empty at first.
    */
   botPlan(
     state: Uint8Array,
+    trace: Uint8Array,
     player: number,
     style: BotStyle,
     memory = new Uint8Array(),
   ): BotPlan {
     const statePtr = this.#copyIn(state);
+    const tracePtr = this.#copyIn(trace);
     const memoryPtr = this.#copyIn(memory);
     const code = this.#exports.sim_bot_plan(
       statePtr,
       state.length,
+      tracePtr,
+      trace.length,
       player,
       BOT_STYLES.indexOf(style),
       memoryPtr,
       memory.length,
     );
     this.#exports.sim_free(statePtr, state.length);
+    this.#exports.sim_free(tracePtr, trace.length);
     this.#exports.sim_free(memoryPtr, memory.length);
     check(code);
     const output = this.#outputView();

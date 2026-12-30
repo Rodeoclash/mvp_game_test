@@ -9,6 +9,9 @@ const RIGHT_BUTTON = 2;
 
 const CONTROL_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyF"]);
 
+// They change nothing about a plan, so a replay goes on.
+const WATCHING_KEYS = new Set(["KeyV", "KeyT", "KeyH"]);
+
 /** The control keys, by position on the keyboard rather than by letter. */
 export class Keyboard {
   readonly #held = new Set<string>();
@@ -105,9 +108,19 @@ export function listen(
     },
   };
 
+  // The first input in a replay only ends it, so that nobody changes a plan that
+  // is not on screen.
+  const isPlanningKey = (code: string) =>
+    !WATCHING_KEYS.has(code) &&
+    (CONTROL_KEYS.has(code) || code in actions || code in commands);
+
   window.addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (options.isPaused()) return;
+    if (!event.repeat && isPlanningKey(event.code) && session()?.endReplay()) {
+      event.preventDefault();
+      return;
+    }
     const action = actions[event.code];
     if (action) {
       event.preventDefault();
@@ -136,6 +149,7 @@ export function listen(
   // The press that takes the lock comes before it, so it places nothing.
   canvas.addEventListener("mousedown", (event) => {
     if (!isPointerLocked(canvas)) return;
+    if (session()?.endReplay()) return;
     if (event.button === LEFT_BUTTON) report(session()?.place());
     else if (event.button === RIGHT_BUTTON) session()?.removeAction();
   });
@@ -149,6 +163,7 @@ export function listen(
       if (event.deltaY === 0) return;
       if (event.timeStamp - lastWheelStep < WHEEL_STEP_MS) return;
       lastWheelStep = event.timeStamp;
+      if (session()?.endReplay()) return;
       report(session()?.resizeZone(event.deltaY < 0 ? 1 : -1));
     },
     { passive: false },

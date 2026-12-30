@@ -13,7 +13,7 @@ const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
 const TRACE_HEADER_BYTES = 3;
-const TRACE_PLAYER_BYTES = 33;
+const TRACE_PLAYER_BYTES = 34;
 const TRACE_BULLET_BYTES = 17;
 const TRACE_GRENADE_BYTES = 17;
 const EVENT_HEADER_BYTES = 14;
@@ -30,6 +30,9 @@ const HIT = 2;
 const IMPACT = 3;
 const BLAST = 4;
 const BLAST_HIT = 5;
+
+/** The `aimProgress` of a player who fires at its target, or has done so. */
+export const FULL_AIM = 0xff;
 
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
@@ -138,6 +141,8 @@ export interface TracePlayer {
    * there is none.
    */
   aim: Turn;
+  /** How far the aim at the target is, up to `FULL_AIM`. 0 without a target. */
+  aimProgress: number;
   health: number;
   alive: boolean;
   zoneLive: boolean;
@@ -253,14 +258,15 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
     return count;
   };
   const readPlayer = (): TracePlayer => {
-    const flags = view.getUint8(offset + 32);
+    const flags = view.getUint8(offset + 33);
     const player = {
       pose: readPose(view, offset, offset + 12, flags),
       aim: {
         yaw: view.getInt32(offset + 20, true),
         pitch: view.getInt32(offset + 24, true),
       },
-      health: view.getUint32(offset + 28, true),
+      aimProgress: view.getUint8(offset + 28),
+      health: view.getUint32(offset + 29, true),
       alive: (flags & ALIVE_FLAG) !== 0,
       zoneLive: (flags & ZONE_LIVE_FLAG) !== 0,
       isBurst: (flags & BURST_FLAG) !== 0,

@@ -10,8 +10,10 @@ import {
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import type { Trail } from "../sim";
 import { overlayMaterial } from "./lines";
-import type { Trail } from "./playback";
 import { tintOf } from "./tint";
 
 const WIDTH = 2;
@@ -23,6 +25,9 @@ const LIFT = 0.06;
 const MARK_TICKS = 10;
 const MARK_RADIUS = 0.1;
 const MARK_LENGTH = 0.35;
+// Of the cross where somebody died: half its size in metres, and its width in pixels.
+const CROSS_REACH = 0.3;
+const CROSS_WIDTH = 5;
 
 const FORWARD = new Vector3(0, 0, 1);
 
@@ -33,19 +38,22 @@ export interface TrailOptions {
 
 interface Style {
   line: LineMaterial;
+  cross: LineMaterial;
   mark: Material;
   ghost: Material;
 }
 
 /**
  * Where the others went in the last slice: a thin line with an arrowhead for every
- * few ticks, from a faint body where they started. Shows through walls.
+ * few ticks, from a faint body where they started, and a cross where they died.
+ * Shows through walls.
  */
 export class Trails {
   readonly group = new Group();
   readonly #mark = new ConeGeometry(MARK_RADIUS, MARK_LENGTH, 12).rotateX(
     Math.PI / 2,
   );
+  readonly #cross = crossGeometry();
   // By player index.
   readonly #styles = new Map<number, Style>();
   readonly #direction = new Vector3();
@@ -78,7 +86,7 @@ export class Trails {
     return this.group.visible ? this.#built : [];
   }
 
-  #build({ player, path }: Trail): void {
+  #build({ player, path, died }: Trail): void {
     const style = this.#styleOf(player);
     const ghost = new Mesh(this.#ghost, style.ghost);
     ghost.position.set(path[0].x, path[0].y, path[0].z);
@@ -87,10 +95,16 @@ export class Trails {
     );
     this.#lines.push(line);
     this.group.add(ghost, new Line2(line, style.line));
+    if (died) {
+      const cross = new LineSegments2(this.#cross, style.cross);
+      const { x, y, z } = path[path.length - 1];
+      cross.position.set(x, y + CROSS_REACH, z);
+      this.group.add(cross);
+    }
     // Also at the very end, as walls hide the body that stands there.
-    for (let tick = MARK_TICKS; tick < path.length; tick += MARK_TICKS) {
-      const { x, y, z } = path[tick];
-      const before = path[tick - 1];
+    for (let i = MARK_TICKS - 1; i < path.length; i += MARK_TICKS) {
+      const { x, y, z } = path[i];
+      const before = path[i - 1];
       this.#direction.set(x - before.x, y - before.y, z - before.z);
       // Nowhere to point to for someone who stands.
       if (this.#direction.lengthSq() < 1e-6) continue;
@@ -123,9 +137,27 @@ export class Trails {
           transparent: true,
           depthTest: false,
         });
-      style = { line, mark: solid(LINE_OPACITY), ghost: solid(GHOST_OPACITY) };
+      style = {
+        line,
+        cross: overlayMaterial(color, CROSS_WIDTH),
+        mark: solid(LINE_OPACITY),
+        ghost: solid(GHOST_OPACITY),
+      };
       this.#styles.set(player, style);
     }
     return style;
   }
+}
+
+/** The diagonals of a cube, which are a cross from every side. */
+function crossGeometry(): LineSegmentsGeometry {
+  const diagonals = [
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ].flatMap(([x, z]) => [x, 1, z, -x, -1, -z]);
+  return new LineSegmentsGeometry().setPositions(
+    diagonals.map((value) => value * CROSS_REACH),
+  );
 }

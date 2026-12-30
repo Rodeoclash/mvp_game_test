@@ -56,6 +56,7 @@ export class Hud {
   readonly #zone: HTMLElement;
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
+  readonly #zoneAim: HTMLElement;
   readonly #grenade: HTMLElement;
   readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
@@ -93,6 +94,7 @@ export class Hud {
     this.#zone = byTestId(root, "zone");
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
+    this.#zoneAim = byTestId(root, "zone-aim");
     this.#grenade = byTestId(root, "grenade");
     this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
@@ -135,7 +137,7 @@ export class Hud {
       this.#playhead.style.left = `${(100 * playhead) / ticksPerSlice}%`;
     }
 
-    this.#updateZone(session);
+    this.#updateZone(session, constants.tick_rate);
     this.#updateGrenades(session, constants);
     const { bodies, events } = session;
     const health = bodies[player]?.health ?? 0;
@@ -150,11 +152,13 @@ export class Hud {
     for (const part of this.#options.parts) part.update(session, constants);
   }
 
-  #updateZone({ zone }: Session): void {
+  #updateZone({ zone }: Session, tickRate: number): void {
     const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
     setText(this.#zoneRadius, zone ? `${zone.radius.toFixed(2)} m` : "");
+    const seconds = zone && (zone.aimTicks.least / tickRate).toFixed(2);
+    setText(this.#zoneAim, seconds ? `Aims in ${seconds} s at best` : "");
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
@@ -242,9 +246,9 @@ export class Hud {
   }
 }
 
-function zoneStatus(zone: ShownZone | null): string {
+export function zoneStatus(zone: ShownZone | null): string {
   if (!zone) return "none";
-  if (zone.isAcquiring) return "aiming";
+  if (zone.aimed) return zone.aimed < 1 ? "aiming" : "locked";
   return zone.live ? "live" : "not live";
 }
 

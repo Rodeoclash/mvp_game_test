@@ -25,9 +25,10 @@ type Values = Record<string, number | string>;
 const SIM_SECTIONS: [string, RegExp][] = [
   ["Time and level", /^(action_seconds|tick_rate|arena_scale)$/],
   ["Movement", /^(turn|move|burst|jump|gravity|step|max_slope)/],
-  ["Player and view", /^(player|eye|fov)/],
+  ["Player and view", /^(player|eye|fov|trail)/],
   ["Zone", /^zone/],
-  ["Weapon", /^(spread|fire|bullet)/],
+  ["Aim", /^aim/],
+  ["Weapon", /^(fire|bullet)/],
   ["Grenade", /^grenade/],
 ];
 
