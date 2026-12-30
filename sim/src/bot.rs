@@ -17,7 +17,7 @@ use crate::error::SimError;
 use crate::grenade::{self, Blast};
 use crate::human;
 use crate::memory::{Memory, News};
-use crate::plan::{Frame, Plan, Zone};
+use crate::plan::{Frame, Plan, Zone, ZoneEvent};
 use crate::resolve::Ghost;
 use crate::rng::Rng;
 use crate::skill::Skill;
@@ -115,6 +115,8 @@ const WALK_AHEAD: usize = 2;
 const LOOK_AHEAD: usize = 6;
 /// Share of a grenade's full damage that makes it worth a throw.
 const WORTHWHILE: f32 = 0.4;
+/// How much farther than where it lands a grenade gets at most, in metres.
+const ROLLS: f32 = 10.0;
 /// Where a bot considers throwing at an enemy, as shares of the way there in a
 /// straight line. A grenade rolls on after it lands.
 const THROW_AIMS: [f32; 8] = [1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
@@ -249,6 +251,9 @@ pub type Coming = (usize, Blast);
 
 /// `plan`, with the frames `first` ahead of its own.
 pub fn prefixed(first: &[Frame], mut plan: Plan) -> Plan {
+    if let Some(event) = &mut plan.event {
+        event.tick += first.len() as u16;
+    }
     plan.frames.splice(0..0, first.iter().copied());
     plan
 }
@@ -362,10 +367,30 @@ impl<'a> Bot<'a> {
     /// The same bot once it has played `frames`.
     pub fn after(&self, frames: &[Frame]) -> Bot<'a> {
         let mut ghost = self.ghost();
-        ghost.play(frames, frames.len());
+        for frame in frames {
+            ghost.step(*frame);
+        }
         Bot {
             own: ghost.player,
             ticks: self.ticks - frames.len(),
+            ..*self
+        }
+    }
+
+    /// Itself after the first `ticks` of `plan`.
+    pub fn at(&self, plan: &Plan, ticks: usize) -> Player {
+        let mut ghost = self.ghost();
+        ghost.play(plan, ticks);
+        ghost.player
+    }
+
+    /// The same bot without a zone.
+    pub fn lowered(&self) -> Bot<'a> {
+        Bot {
+            own: Player {
+                watch: None,
+                ..self.own
+            },
             ..*self
         }
     }
@@ -447,8 +472,12 @@ impl<'a> Bot<'a> {
         };
         let mut target = find(self);
         let mut first = Vec::new();
+        let mut rest = *self;
+        let mut flees = false;
         if let Some(escape) = self.flee(&blasts) {
             first = escape;
+            rest = self.lowered();
+            flees = true;
         } else if let Some(target) = target.as_ref().filter(|target| {
             // Whoever looks up to throw takes its zone off an enemy who may shoot first.
             let is_unnoticed =
@@ -464,7 +493,7 @@ impl<'a> Bot<'a> {
             blasts.push((frames.len() + self.fuse(), blast));
             first = frames;
         }
-        let rest = self.after(&first);
+        let rest = rest.after(&first);
         if !first.is_empty() {
             target = find(&rest);
         }
@@ -478,7 +507,23 @@ impl<'a> Bot<'a> {
             (None, _) if memory.looks > 0 => rest.look_around(memory.looks),
             (None, _) => rest.approach(&rest.way_to(memory.goal), style),
         };
-        prefixed(&first, rest.avoid(&blasts, plan))
+        let plan = prefixed(&first, rest.avoid(&blasts, plan));
+        if flees { self.unburdened(plan) } else { plan }
+    }
+
+    /// The `plan` of a bot that runs for its life: without the zone that it has up, which
+    /// would slow it. A plan can do no more than that with a zone.
+    pub fn unburdened(&self, plan: Plan) -> Plan {
+        if self.own.watch.is_none() || self.ticks == 0 {
+            return plan;
+        }
+        Plan {
+            event: Some(ZoneEvent {
+                tick: 0,
+                zone: None,
+            }),
+            ..plan
+        }
     }
 
     fn fuse(&self) -> usize {
@@ -506,14 +551,13 @@ impl<'a> Bot<'a> {
             let Some(left) = tick.checked_sub(self.elapsed()).filter(|left| *left > 0) else {
                 return false;
             };
-            let mut ghost = self.ghost();
-            ghost.play(&plan.frames, left.min(self.ticks));
-            blast.damage(ghost.player.pos.into(), config, level) > 0
+            let end = self.at(&plan, left.min(self.ticks));
+            blast.damage(end.pos.into(), config, level) > 0
         };
         if !blasts.iter().any(is_caught) {
             return plan;
         }
-        plan.zone.map_or_else(Plan::default, |zone| {
+        plan.zone().map_or_else(Plan::default, |zone| {
             self.guard(zone.anchor.into(), zone.radius)
         })
     }
@@ -530,10 +574,8 @@ impl<'a> Bot<'a> {
         burst as f32 * config.stride(true) + (ticks - burst) as f32 * config.stride(false)
     }
 
-    /// Stands, turns to `anchor`, and has a zone there for the rest of the slice. If it has
-    /// about the same one up, it does nothing, which holds that. Without a tick left after
-    /// the turn there is no zone.
-    pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
+    /// The zone that it places, or `None` if it has about the same one up.
+    fn zone(&self, anchor: Vector, radius: f32) -> Option<Zone> {
         let config = &self.sim.config;
         let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
         let is_alike = self.own.watch.is_some_and(|Watch { zone, .. }| {
@@ -541,16 +583,38 @@ impl<'a> Bot<'a> {
                 && zone.radius <= KEPT_SIZE * radius
                 && radius <= KEPT_SIZE * zone.radius
         });
-        if is_alike {
-            return Plan::default();
-        }
-        let frames = self.turns(self.own, self.towards(&self.own, anchor), self.ticks);
         let anchor = anchor.into();
-        let zone = Zone { anchor, radius };
+        (!is_alike).then_some(Zone { anchor, radius })
+    }
+
+    /// Stands, places a zone at `anchor` for the rest of the slice, and turns there. If it
+    /// has about the same one up, it holds that.
+    pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
+        let zone = self.zone(anchor, radius).filter(|_| self.ticks > 0);
+        let zone = zone.map(Some);
         Plan {
-            zone: (frames.len() < self.ticks).then_some(zone),
-            frames,
+            event: zone.map(|zone| ZoneEvent { tick: 0, zone }),
+            frames: self.turns(self.own, self.towards(&self.own, anchor), self.ticks),
         }
+    }
+
+    /// Walks for at most `most` ticks, and then does what `then` says. A zone that is up
+    /// slows it, so if it would not get there it drops that and walks for the whole slice,
+    /// for if it `goes_on` it is not meant to stop.
+    pub fn walks_then(
+        &self,
+        most: usize,
+        goes_on: bool,
+        walk: impl Fn(&Bot, usize) -> Vec<Frame>,
+        then: impl Fn(&Bot) -> Plan,
+    ) -> Plan {
+        let frames = walk(self, most);
+        if goes_on && self.own.watch.is_some() && frames.len() == most {
+            let frames = walk(&self.lowered(), self.ticks);
+            let event = None;
+            return self.unburdened(Plan { event, frames });
+        }
+        prefixed(&frames, then(&self.after(&frames)))
     }
 
     /// The ticks that it walks at most if it is to have a zone up afterwards.
@@ -615,6 +679,8 @@ impl<'a> Bot<'a> {
         look_at: Option<Vector>,
     ) -> (Vec<Frame>, Player) {
         let mut ghost = self.ghost();
+        let is_watching = self.own.watch.is_some();
+        let stride = self.sim.config.speed(false, is_watching) * self.sim.config.dt;
         let mut frames = Vec::with_capacity(ticks);
         let mut reached = 0;
         let ahead = |reached: usize, by: usize| path[(reached + by).min(path.len() - 1)];
@@ -656,7 +722,7 @@ impl<'a> Bot<'a> {
                 ghost.step(frame);
                 let progress = (Vector::from(ghost.player.pos) - pos).dot(way.normalize());
                 let is_safe = ghost.player.grounded || !start.grounded;
-                if is_safe && progress > LEAST_PROGRESS * self.sim.config.stride(false) {
+                if is_safe && progress > LEAST_PROGRESS * stride {
                     taken = Some(frame);
                     break;
                 }
@@ -832,11 +898,11 @@ impl<'a> Bot<'a> {
         }
         let (own_feet, enemy_feet) = (Vector::from(self.own.pos), Vector::from(enemy.pos));
         let direction = enemy_feet - own_feet;
-        // No throw gets farther, but for the last few bounces: at 45 degrees on
-        // level ground, and less than the drop farther from above.
+        // No throw gets farther before it lands: at 45 degrees on level ground, and less
+        // than the drop farther from above. Then it bounces and rolls on.
         let drop = (-direction.y).max(0.0);
         let range = config.grenade_speed * config.grenade_speed / config.gravity + drop;
-        if flat(direction).length() > range + config.grenade_radius {
+        if flat(direction).length() > range + ROLLS + config.grenade_radius {
             return None;
         }
         let path = nav.path(own_feet, enemy_feet);
@@ -912,8 +978,10 @@ impl<'a> Bot<'a> {
         if style == Style::Camper {
             return self.hold(path, radius);
         }
-        let (frames, _) = self.walk(path, self.walk_ticks(), None);
-        prefixed(&frames, self.after(&frames).hold(path, radius))
+        let walk = |bot: &Bot, ticks| bot.walk(path, ticks, None).0;
+        self.walks_then(self.walk_ticks(), true, walk, |there| {
+            there.hold(path, radius)
+        })
     }
 
     /// Stands and watches the last place in view along `path`.
@@ -935,9 +1003,9 @@ impl<'a> Bot<'a> {
     }
 
     /// Against an enemy in sight: faces it, walks as the style demands, and then watches
-    /// it. The less it walks, the sooner it shoots: a camper not at all, a rusher until it
-    /// is there or most of the slice is over, a strafer for half of the slice, and the
-    /// others for a quarter.
+    /// it. The less it walks before, the sooner it shoots: a camper not at all, a rusher
+    /// until it is there or most of the slice is over, and the others for a quarter. A
+    /// strafer watches at once, and walks sideways with its zone up.
     pub fn fight(&self, enemy: &Target, style: Style) -> Plan {
         self.fight_within(enemy, style, style.zone_radius())
     }
@@ -953,10 +1021,23 @@ impl<'a> Bot<'a> {
                 there.guard(there.mark_or_middle(&there.own, feet), radius),
             )
         };
+        let mut walker = *self;
+        let mut placed = None;
+        if style == Style::Strafer
+            && self.ticks > 0
+            && let Some(zone) = self.zone(target, radius)
+        {
+            placed = Some(ZoneEvent {
+                tick: 0,
+                zone: Some(zone),
+            });
+            let dedicated = self.ticks as u16;
+            walker.own.watch = Some(Watch { zone, dedicated });
+        }
         let ticks = match style {
             Style::Camper => 0,
             Style::Rusher => self.walk_ticks(),
-            Style::Strafer => self.ticks / 2,
+            Style::Strafer => self.ticks,
             Style::Peeker | Style::Sieger | Style::Adaptive | Style::Human => self.ticks / 4,
         };
 
@@ -968,7 +1049,7 @@ impl<'a> Bot<'a> {
         }
 
         let comes_closer = i8::from(enemy.distance > PEEK_WITHIN);
-        let mut ghost = self.ghost();
+        let mut ghost = walker.ghost();
         let mut frames = Vec::with_capacity(ticks);
         for tick in 0..ticks {
             let own = ghost.player;
@@ -987,6 +1068,10 @@ impl<'a> Bot<'a> {
             };
             ghost.step(frame);
             frames.push(frame);
+        }
+        if style == Style::Strafer {
+            let event = placed;
+            return Plan { event, frames };
         }
         watches_after(&frames)
     }
@@ -1022,7 +1107,9 @@ mod tests {
                 };
                 // Then it falls.
                 let mut ghost = bot.ghost();
-                ghost.play(&frames, frames.len() + 60);
+                let ticks = frames.len() + 60;
+                let event = None;
+                ghost.play(&Plan { event, frames }, ticks);
                 let landed = Vector::from(ghost.player.pos);
                 let is_off = flat(landed).distance(flat(end.pos.into())) > 0.3;
                 if is_off || (landed.y - to.y).abs() > sim.config.step_height {

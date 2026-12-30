@@ -125,7 +125,7 @@ test("the first input of planning ends a replay, and does nothing else", () => {
   expect(slice.kinds.length).toBeGreaterThan(0);
 
   const endings: [string, () => void][] = [
-    ...["KeyW", "Space", "KeyF", "KeyE", "KeyG", "KeyR", "Enter"].map(
+    ...["KeyW", "Space", "KeyF", "KeyG", "KeyR", "Enter"].map(
       (code): [string, () => void] => [code, () => press(code)],
     ),
     ["left click", () => send(canvas, "mousedown", { button: LEFT })],
@@ -187,32 +187,25 @@ test("the wheel sizes the zone, before and after, and never a throw", () => {
   expect(session.slice.grenade).toEqual(armed);
 });
 
-test("after the zone, whatever would plan on is refused and says why", () => {
-  send(document, "mousemove", { movementX: 0, movementY: 50 });
+test("a zone goes up, moves with a click, and is taken back", () => {
+  const walk = () => {
+    send(page, "keydown", { code: "KeyW" });
+    for (let i = 0; i < 30; i++) {
+      session.update(1 / 60, () => keyboard.poll());
+    }
+    send(page, "keyup", { code: "KeyW" });
+  };
   send(canvas, "mousedown", { button: LEFT });
-  const { plan } = session;
-  const refused: [string, () => void][] = [
-    ...["KeyW", "Space", "KeyF", "KeyG", "KeyE"].map(
-      (code): [string, () => void] => [code, () => press(code)],
-    ),
-    ["left click", () => send(canvas, "mousedown", { button: LEFT })],
-    [
-      "mouse",
-      () => send(document, "mousemove", { movementX: 60, movementY: 0 }),
-    ],
-  ];
-  for (const [name, act] of refused) {
-    act();
-    expect(refusals.splice(0), name).toEqual(["plan_ended"]);
-    session.update(1 / 60, () => keyboard.poll());
-    expect(session.plan, name).toEqual(plan);
-  }
-  // A hand that is not quite still is not told every time.
-  for (const movementX of [20, -20, 20, -20]) {
-    send(document, "mousemove", { movementX, movementY: 1 });
-  }
+  walk();
+  const { length } = session.slice.kinds;
+  expect(length).toBeGreaterThan(0);
+  expect(session.watchedTicks?.start).toBe(0);
+  send(canvas, "mousedown", { button: LEFT });
+  expect(session.watchedTicks?.start).toBe(length);
   send(canvas, "mousedown", { button: RIGHT });
-  press("KeyW");
-  session.update(1 / 60, () => keyboard.poll());
-  expect(session.plan).not.toEqual(plan);
+  expect(session.zone).toBeNull();
+  walk();
+  walk();
+  send(canvas, "mousedown", { button: LEFT });
+  expect(refusals.splice(0)).toEqual(["no_time_for_zone"]);
 });

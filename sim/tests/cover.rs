@@ -13,10 +13,12 @@ use fps_sim::trace::EventKind;
 use serde_json::Value;
 
 /// Zones fire as soon as there is a target.
-const AT_ONCE: [(&str, f64); 7] = [
+const AT_ONCE: [(&str, f64); 9] = [
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_off_centre_ticks", 0.0),
+    ("aim_distance_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
     ("aim_commit_ticks", 0.0),
     ("bullet_speed", 400.0),
     ("bullet_damage", 1.0),

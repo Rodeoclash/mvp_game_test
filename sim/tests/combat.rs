@@ -16,10 +16,12 @@ use fps_sim::{Sim, SimError};
 
 /// Constants under which every zone fires as soon as it can, one tick after there is a
 /// target.
-const AT_ONCE: [(&str, f64); 4] = [
+const AT_ONCE: [(&str, f64); 6] = [
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_off_centre_ticks", 0.0),
+    ("aim_distance_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
     ("aim_commit_ticks", 0.0),
 ];
 /// Ticks that every zone of [`slow_sim`] takes to aim.
@@ -281,9 +283,8 @@ fn bullets_and_cooldown_carry_over_to_the_next_slice() {
     let positions: Vec<_> = frozen.bullets.iter().map(|bullet| bullet.pos).collect();
     assert_eq!(positions, last);
 
-    // They arrive 14 ticks after they were fired, slice boundary or not. Whoever looks up
-    // takes its zone down.
-    let (end, second) = play(&sim, &frozen, &[idle().turn(0, 1), idle()]);
+    // They arrive 14 ticks after they were fired, slice boundary or not.
+    let (end, second) = play(&sim, &frozen, &[idle().lower(), idle()]);
     assert_eq!(hits(&second), [(3, 0, 1, false), (9, 0, 1, false)]);
     assert_eq!(end.players[1].health, 1000 - 10 * 25);
 
@@ -402,14 +403,14 @@ fn no_shot_misses_a_target_that_stands_in_the_open() {
                 let plans = [plan.clone().watch([x, y + 0.9, z], radius), idle()];
                 let (end, ticks) = play(&sim, &state, &plans);
                 let (shots, hits) = (shots(&ticks).len(), hits(&ticks).len());
-                assert!(shots > 5, "{radius} {target:?} {yaw}");
+                assert!(shots > 3, "{radius} {target:?} {yaw}");
                 assert_eq!(hits + end.bullets.len(), shots, "{radius} {target:?} {yaw}");
                 assert_eq!(impacts(&ticks), []);
                 fired += shots;
             }
         }
     }
-    assert!(fired > 300, "{fired}");
+    assert!(fired > 250, "{fired}");
 }
 
 /// Someone at the place of the shooter who looks right at the middle of the target, but
@@ -422,36 +423,88 @@ fn looking(off: i32) -> Player {
 }
 
 #[test]
-fn time_given_to_a_zone_buys_aim_and_size_and_a_target_off_the_centre_cost_some() {
+fn time_given_to_a_zone_buys_aim_and_everything_that_is_hard_costs_some() {
     let sim = sim_with(&[("player_health", 1000.0)]);
     let at_once = quick_sim_of_the_tough();
     for (off, waited, radius, aiming) in [
-        // 14, less 12 for the whole slice.
-        (0, 0, 0.5, 2),
-        (0, 15, 0.5, 5),
-        (0, 30, 0.5, 8),
-        (0, 45, 0.5, 11),
-        // 3 and 6 more.
-        (0, 0, 2.25, 5),
-        (0, 0, 4.0, 8),
+        // 14, and 4 for the 14 m, less 12 for the whole slice.
+        (0, 0, 0.5, 6),
+        (0, 15, 0.5, 9),
+        (0, 30, 0.5, 12),
+        (0, 40, 0.5, 14),
+        // 6 and 12 more.
+        (0, 0, 2.25, 12),
+        (0, 0, 4.0, 18),
         // 2 and 4 more.
-        (2250, 0, 0.5, 4),
-        (4470, 0, 0.5, 6),
-        (4470, 30, 4.0, 18),
+        (2250, 0, 0.5, 8),
+        (4470, 0, 0.5, 10),
+        (4470, 30, 4.0, 28),
     ] {
         let mut state = match_of(&[looking(off), player(TARGET, SOUTH)]);
         state.players[1].health = 1000;
         let plans = [idle().hold(IDLE, waited).watch(AT_TARGET, radius), idle()];
-        let first_shot = |sim: &Sim| shot_ticks(&play(sim, &state, &plans).1)[0];
-        assert_eq!(first_shot(&sim), waited + aiming, "{off} {waited} {radius}");
-        assert_eq!(first_shot(&at_once), waited + 1);
-        let told = sim.aim_ticks(radius, waited as u32).unwrap();
+        let first_shot = |sim: &Sim| shot_ticks(&play(sim, &state, &plans).1).first().copied();
+        let expected = Some(waited + aiming);
+        assert_eq!(first_shot(&sim), expected, "{off} {waited} {radius}");
+        assert_eq!(first_shot(&at_once), Some(waited + 1));
+        let zone = Zone {
+            anchor: AT_TARGET,
+            radius,
+        };
+        let told = sim.aim_ticks(&state.encode(), 0, waited as u32, &zone);
+        let told = told.unwrap();
         assert!(off > 0 || told.now as usize == aiming, "{told:?}");
     }
     // It makes no difference what the time before was spent on.
-    let state = match_of(&[looking(0), player(TARGET, SOUTH)]);
-    let plans = [forward(10).watch(AT_TARGET, 0.5), idle()];
-    assert_eq!(shot_ticks(&play(&sim, &state, &plans).1)[0], 10 + 4);
+    let mut state = match_of(&[looking(0), player(TARGET, SOUTH)]);
+    state.players[1].health = 1000;
+    let first_shot = |sim: &Sim, state: &State, plan: Plan| {
+        let (_, ticks) = play(sim, state, &[plan, idle()]);
+        shot_ticks(&ticks)[0]
+    };
+    let plan = forward(10).watch(AT_TARGET, 0.5);
+    assert_eq!(first_shot(&sim, &state, plan), 10 + 8);
+
+    // Whoever walks takes 3 more at half the speed. Those who stop have aimed all along.
+    let walk = |ticks| idle().watch(AT_TARGET, 0.5).hold(FORWARD, ticks);
+    assert_eq!(first_shot(&sim, &state, walk(60)), 9);
+    assert_eq!(first_shot(&sim, &state, walk(7)), 7);
+    // 6 for as fast as without a zone, and 9 for a burst.
+    let unslowed = sim_with(&[("player_health", 1000.0), ("watch_move_factor", 1.0)]);
+    assert_eq!(first_shot(&unslowed, &state, walk(60)), 12);
+    state.players[0].banked = 60;
+    // By then it is 2 m nearer, which takes 1 off.
+    assert_eq!(first_shot(&unslowed, &state, walk(60)), 14);
+
+    // Farther away it takes longer: 3 for every 10 m.
+    state.players[0].banked = 0;
+    state.players[1].pos = [-16.0, 0.0, 10.0];
+    let near = idle().watch([-16.0, 0.9, 10.0], 0.5);
+    let near = first_shot(&sim, &state, near);
+    assert!((4..=5).contains(&near), "{near}");
+}
+
+#[test]
+fn whoever_walks_with_a_zone_up_fires() {
+    let sim = quick_sim_of_the_tough();
+    // Sideways and towards the target, for a whole slice.
+    for frame in [FORWARD, RIGHT] {
+        let plan = idle().watch(AT_TARGET, 4.0).hold(frame, 60);
+        let (end, ticks) = play(&sim, &tough_duel(), &[plan, idle()]);
+        assert_eq!(shot_ticks(&ticks), [1, 7, 13, 19, 25, 31, 37, 43, 49, 55]);
+        assert!(hits(&ticks).len() >= 7);
+        assert_eq!(impacts(&ticks), []);
+        let start = Vec::from(SHOOTER);
+        let walked = [0, 1, 2].map(|axis| end.players[0].pos[axis] - start[axis]);
+        assert!((length(walked) - 3.5).abs() < 0.03, "{walked:?}");
+        // From the eye where it is then.
+        for (tick, event) in events(&ticks) {
+            if matches!(event.kind, EventKind::Shot { .. }) {
+                let [x, y, z] = ticks[tick].players[0].pos;
+                assert_near(event.point, [x, y + 1.6, z], 1e-3);
+            }
+        }
+    }
 }
 
 /// Whether a zone is up, and whether it is live, tick by tick.
@@ -463,7 +516,7 @@ fn zones(ticks: &[Tick]) -> Vec<(bool, bool)> {
 }
 
 #[test]
-fn nobody_fires_before_the_plan_ends_in_a_zone() {
+fn nobody_fires_before_the_plan_places_a_zone() {
     let sim = quick_sim_of_the_tough();
     let state = tough_duel();
     let (_, ticks) = play(&sim, &state, &[forward(60), idle()]);
@@ -494,7 +547,7 @@ fn nobody_fires_before_the_plan_ends_in_a_zone() {
 }
 
 #[test]
-fn a_zone_lasts_until_its_owner_does_something() {
+fn a_zone_lasts_until_its_owner_drops_it_whatever_else_it_does() {
     // The target is not in the zone before it walks there in the second slice.
     let sim = sim_with(&[("player_health", 1000.0)]);
     let far = Player {
@@ -518,17 +571,18 @@ fn a_zone_lasts_until_its_owner_does_something() {
     assert_eq!(first_shot(idle().hold(IDLE, 60)).1, shot);
     assert_eq!(up, [(true, true); 60]);
     assert_eq!((held.players[0].watch, watch), (watch, watch));
-    // By then it has the whole slice: 14 + 1 - 12.
+    // By then it has the whole slice: 14, 2 for the size and 4 for the 14 m, less 12.
     let comes = comes.unwrap();
-    assert!((comes + 3..=comes + 4).contains(&shot.unwrap()));
+    assert!((comes + 8..=comes + 9).contains(&shot.unwrap()));
 
-    // It is gone with the first tick in which its owner does something.
-    let (.., watch, up) = first_shot(idle().hold(IDLE, 10).hold(FORWARD, 1));
-    let expected = [vec![(true, true); 10], vec![(false, false); 50]].concat();
-    assert_eq!((watch, up), (None, expected));
-    for frame in [JUMP, common::THROW, common::turn(1, 0)] {
-        assert_eq!(first_shot(idle().hold(frame, 1)).2, None);
+    // It stays whatever its owner does, and is gone from the tick in which that drops it.
+    for frame in [FORWARD, JUMP, common::THROW, common::turn(1, 0)] {
+        let (.., kept, up) = first_shot(idle().hold(IDLE, 10).hold(frame, 1));
+        assert_eq!((kept, up), (watch, vec![(true, true); 60]));
     }
+    let (_, shot, watch, up) = first_shot(idle().hold(IDLE, 10).lower().hold(FORWARD, 1));
+    let expected = [vec![(true, true); 10], vec![(false, false); 50]].concat();
+    assert_eq!((shot, watch, up), (None, None, expected));
 
     // Another one takes over without a gap, and has what is left.
     let other = [-16.0, 0.9, 3.0];
@@ -935,10 +989,12 @@ fn the_aim_leads_a_target_that_moves_and_shots_go_there() {
 
 /// Constants under which all zones take the same time to aim, at players who survive the
 /// shots.
-const SLOW: [(&str, f64); 5] = [
+const SLOW: [(&str, f64); 7] = [
     ("aim_base_ticks", AIMING as f64),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_off_centre_ticks", 0.0),
+    ("aim_distance_ticks", 0.0),
+    ("aim_self_speed_ticks", 0.0),
     ("aim_commit_ticks", 0.0),
     ("player_health", 1000.0),
 ];

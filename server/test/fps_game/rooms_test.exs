@@ -1011,7 +1011,7 @@ defmodule FpsGame.RoomsTest do
   defp turn_and_walk(ticks), do: encode_plan(List.duplicate(frame(1, 5 * ticks), ticks))
 
   defp watch_spawn_2 do
-    <<0::16, 1, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, 1.0::little-float-32>>
+    <<0::16, 1, 0::16, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, 1.0::little-float-32>>
   end
 
   defp plan do

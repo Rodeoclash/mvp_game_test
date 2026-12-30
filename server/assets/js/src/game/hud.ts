@@ -1,9 +1,9 @@
 import type { AimTicks } from "../sim";
-import type { Vec3 } from "../wire";
+import type { Vec3, ZoneEvent } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
 import type { PastEvent } from "./playback";
-import type { Refusal, Session, ShownZone } from "./session";
+import type { NextZone, Refusal, Session, ShownZone } from "./session";
 import type { Constants } from "./settings";
 import { tintOf } from "./tint";
 
@@ -13,11 +13,8 @@ const HIT_MARKER_TICKS = 8;
 const FEED_LINES = 5;
 
 const REFUSALS: Record<Refusal, string> = {
-  plan_ended: "The zone ends the plan: right click takes it back",
-  zone_holds: "The last zone holds until you move, turn or throw",
   no_time_for_zone: "No time left for a zone",
-  no_previous: "The last slice had no zone",
-  not_visible: "The last zone is out of sight from here",
+  no_time_to_drop: "No time left to drop the zone",
   no_grenade: "Your next grenade is not ready yet",
   no_throw_budget: "No time left to throw a grenade",
 };
@@ -57,6 +54,8 @@ export class Hud {
   readonly #zoneRadius: HTMLElement;
   readonly #zoneAim: HTMLElement;
   readonly #zoneNext: HTMLElement;
+  readonly #zoneNextAim: HTMLElement;
+  readonly #walkSpeed: HTMLElement;
   readonly #grenade: HTMLElement;
   readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
@@ -71,7 +70,7 @@ export class Hud {
   readonly #events: HTMLElement;
   #drawnKinds: readonly TickKind[] | null = null;
   #drawnCount = 0;
-  #drawnZone = false;
+  #drawnEvent: ZoneEvent | null = null;
   #noticeTimer = 0;
 
   constructor(root: HTMLElement, options: HudOptions) {
@@ -94,6 +93,8 @@ export class Hud {
     this.#zoneRadius = byTestId(root, "zone-radius");
     this.#zoneAim = byTestId(root, "zone-aim");
     this.#zoneNext = byTestId(root, "zone-next");
+    this.#zoneNextAim = byTestId(root, "zone-next-aim");
+    this.#walkSpeed = byTestId(root, "walk-speed");
     this.#grenade = byTestId(root, "grenade");
     this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
@@ -136,7 +137,7 @@ export class Hud {
       this.#playhead.style.left = `${(100 * playhead) / ticksPerSlice}%`;
     }
 
-    this.#updateZone(session, constants.tick_rate);
+    this.#updateZone(session, constants);
     this.#updateGrenades(session, constants);
     const { bodies, events } = session;
     const health = bodies[player]?.health ?? 0;
@@ -151,27 +152,29 @@ export class Hud {
     for (const part of this.#options.parts) part.update(session, constants);
   }
 
-  #updateZone(session: Session, tickRate: number): void {
-    const { zone, nextZone, phase } = session;
+  #updateZone(session: Session, constants: Constants): void {
+    const { zone, nextZone, phase, slice } = session;
     const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
-    const metres = (radius: number) => `${radius.toFixed(2)} m`;
-    const aims = ({ now }: AimTicks) =>
-      `aims in ${(now / tickRate).toFixed(2)} s`;
-    const radius = zone?.radius ?? nextZone?.radius;
-    setText(this.#zoneRadius, radius === undefined ? "" : metres(radius));
-    setText(this.#zoneAim, zone ? aims(zone.aimTicks) : "");
-    const isHolding = phase === "planning" && zone?.isHeld;
-    this.#zone.dataset.held = String(isHolding ?? false);
-    // What a click would give, with its size if that of another zone is on show.
-    const next =
-      nextZone &&
-      (isHolding
-        ? `New: ${metres(nextZone.radius)}, ${aims(nextZone.aimTicks)}`
-        : `Zone now: ${aims(nextZone.aimTicks)}`);
-    setText(this.#zoneNext, next ?? "");
-    this.#zoneNext.hidden = !next;
+    const aims = ({ now, walking }: AimTicks) => {
+      const [still, moving] = [now, walking].map((ticks) =>
+        (ticks / constants.tick_rate).toFixed(2),
+      );
+      return `Aims ${still} s, walking ${moving} s`;
+    };
+    setText(this.#zoneRadius, zone ? zoneSize(zone) : "");
+    setText(this.#zoneAim, zone?.aimTicks ? aims(zone.aimTicks) : "");
+    const isPlanning = phase === "planning";
+    this.#zone.dataset.held = String(isPlanning && zone?.isHeld === true);
+    // What a click would give.
+    setText(this.#zoneNext, nextZone ? `Click: ${zoneSize(nextZone)}` : "");
+    setText(this.#zoneNextAim, nextZone ? aims(nextZone.aimTicks) : "");
+    const share = Math.round(100 * constants.watch_move_factor);
+    const slowed = zone ? ` at ${share}%` : "";
+    const speed = `Walk${slowed}: ${slice.burst.walkSpeed.toFixed(1)} m/s`;
+    setText(this.#walkSpeed, isPlanning ? speed : "");
+    this.#walkSpeed.dataset.slowed = String(zone !== null);
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
@@ -218,37 +221,39 @@ export class Hud {
     }
   }
 
-  #updateBudget({ slice, ticksPerSlice }: Session, tickRate: number): void {
+  #updateBudget(session: Session, tickRate: number): void {
     // The session only ever appends to `kinds` or replaces it, and all the rest
-    // follows from it and whether there is a zone.
-    const { kinds, bursts, burst } = slice;
-    const hasZone = slice.zone !== null || slice.held !== null;
+    // follows from it and what the plan does about the zone.
+    const { slice, ticksPerSlice } = session;
+    const { kinds, bursts, burst, event } = slice;
     if (
       kinds === this.#drawnKinds &&
       kinds.length === this.#drawnCount &&
-      hasZone === this.#drawnZone
+      event === this.#drawnEvent
     ) {
       return;
     }
     this.#drawnKinds = kinds;
     this.#drawnCount = kinds.length;
-    this.#drawnZone = hasZone;
+    this.#drawnEvent = event;
+    const watched = session.watchedTicks;
     setText(this.#ticksUsed, String(kinds.length));
     setText(this.#ticksPerSlice, String(ticksPerSlice));
     setText(this.#secondsUsed, (kinds.length / tickRate).toFixed(2));
     setText(this.#secondsPerSlice, (ticksPerSlice / tickRate).toFixed(2));
-    const rest = ((ticksPerSlice - kinds.length) / tickRate).toFixed(2);
-    setText(this.#secondsForZone, hasZone ? `${rest} s for the zone` : "");
+    const up = watched ? (watched.end - watched.start) / tickRate : 0;
+    setText(this.#secondsForZone, up > 0 ? `${up.toFixed(2)} s zone up` : "");
     setText(this.#burstLeft, (burst.left / tickRate).toFixed(2));
     setText(this.#burstBanks, (burst.banks / tickRate).toFixed(2));
-    const spending = { kinds, bursts, burstLeft: burst.left, hasZone };
+    const spending = { kinds, bursts, burstLeft: burst.left, watched };
     this.#segments.replaceChildren(
       ...buildTimeline(spending, ticksPerSlice).map(
-        ({ kind, ticks, isBurst }) => {
+        ({ kind, ticks, isWatched, isBurst }) => {
           const segment = document.createElement("div");
           segment.dataset.testid = "timeline-segment";
           segment.dataset.kind = kind;
           segment.dataset.ticks = String(ticks);
+          segment.dataset.watched = String(isWatched);
           segment.dataset.burst = String(isBurst);
           segment.style.width = `${(100 * ticks) / ticksPerSlice}%`;
           return segment;
@@ -256,6 +261,12 @@ export class Hud {
       ),
     );
   }
+}
+
+/** How large a zone is, and how far away if that is known. */
+function zoneSize({ radius, aimTicks }: ShownZone | NextZone): string {
+  const size = `${radius.toFixed(2)} m`;
+  return aimTicks ? `${size}, ${aimTicks.distance.toFixed(0)} m away` : size;
 }
 
 export function zoneStatus(zone: ShownZone | null): string {

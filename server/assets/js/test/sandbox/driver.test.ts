@@ -114,7 +114,8 @@ test("the view leads a flick by no more than one tick", () => {
 
 test.each([
   ["moving", FORWARD],
-  ["waiting", WAIT],
+  // Nothing of it is banked, so it does not count as waiting.
+  ["turning", WAIT],
   ["airborne", JUMP],
 ])("a tick spent %s carries the pending turn for free", (kind, controls) => {
   session.turn(500, 0);
@@ -275,8 +276,8 @@ test("the first zone is the smallest, and is live", () => {
   // The ramp behind the dummy.
   expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
   expect(session.zone).toMatchObject({ radius: 0.5, live: true });
-  // To look down.
-  expect(session.slice.kinds).toEqual(["turning"]);
+  // Looking down there waits for a tick.
+  expect(session.slice.kinds).toEqual([]);
 });
 
 test("a zone can be up in the sky", () => {
@@ -293,30 +294,14 @@ test("a zone can be up in the sky", () => {
   expect(session.zone).toMatchObject({ anchor, isHeld: true });
 });
 
-test("the zone of the last slice can be used again after a step", () => {
-  session = new Session(sim, OPTIONS);
-  expect(session.reuseZone()).toBe("no_previous");
+test("a zone that the player turns away from is up, but not live", () => {
   watchDummy();
-  session.resizeZone(4);
-  const { anchor, radius } = session.zone ?? {};
-  session.commit();
-  finishPlayback();
-  // It holds anyway.
-  expect(session.reuseZone()).toBeNull();
-  expect(session.zone?.isHeld).toBe(true);
-
   session.turn(9000, 0);
   plan(20, IDLE);
-  expect(session.zone).toBeNull();
-  expect(session.reuseZone()).toBe("not_visible");
-  session.rewind();
-  plan(100, FORWARD);
-  expect(session.reuseZone()).toBe("no_time_for_zone");
-  session.rewind();
-  plan(10, FORWARD);
-  expect(session.reuseZone()).toBeNull();
-  expect(session.zone).toMatchObject({ anchor, radius, isHeld: false });
-  expect(session.reuseZone()).toBe("plan_ended");
+  expect(session.zone).toMatchObject({ live: false, isHeld: false });
+  session.commit();
+  finishPlayback();
+  expect(session.zone).toMatchObject({ live: false, isHeld: true });
 });
 
 test("a zoned dummy is shot, dies and respawns", () => {
@@ -324,9 +309,8 @@ test("a zoned dummy is shot, dies and respawns", () => {
   const spawn = session.bodies[2]?.pose;
   session.commit();
   expect(session.bodies[2]?.health).toBe(100);
-  // 20 ticks in: one to turn, 2 to aim, 14 to fly, and later bullets still on their
-  // way.
-  session.update(40 / TICK_RATE, () => IDLE);
+  // 26 ticks in: less than 10 to aim, 14 to fly, and later bullets still on their way.
+  session.update(52 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
   expect(session.zone?.live).toBe(true);
   expect(session.tracers.length).toBeGreaterThan(0);
@@ -347,16 +331,16 @@ test("a zoned dummy is shot, dies and respawns", () => {
 test("in playback the view turns onto the target and back", () => {
   // Dummy 2 is 14 m ahead, well off the middle of the view and of the zone.
   session = new Session(sim, { ...OPTIONS, dummies: ["still", "still"] });
-  session.turn(600, DOWN_TO_BODY);
+  session.turn(300, DOWN_TO_BODY);
   plan(5, IDLE);
-  session.resizeZone(100);
+  session.resizeZone(4);
   expect(session.place()).toBeNull();
   session.commit();
   finishPlayback();
   session.replay();
   const { path } = session.slice;
   const planned = path[path.length - 1];
-  expect(planned).toMatchObject({ yaw: 600, pitch: DOWN_TO_BODY });
+  expect(planned).toMatchObject({ yaw: 300, pitch: DOWN_TO_BODY });
 
   /** Goes on to `tick`, and returns the view there. */
   const viewAt = (tick: number) => {
@@ -384,12 +368,12 @@ test("in playback the view turns onto the target and back", () => {
   expect(session.bodies[0]?.pose).toEqual(onTarget);
   // Where the user stands and what was planned is not touched.
   expect(onTarget).toMatchObject({ x: planned.x, z: planned.z });
-  expect(session.slice.path[9].yaw).toBe(600);
-  expect(Math.abs(viewAt(17).yaw)).toBeLessThan(10);
+  expect(session.slice.path[9].yaw).toBe(300);
+  expect(Math.abs(viewAt(24).yaw)).toBeLessThan(10);
   expect(session.zone).toMatchObject({ live: true, aimed: 1 });
   expect(session.events[0].event).toMatchObject({ kind: "shot", owner: 0 });
   // The dummy is dead by now, and there is nothing to aim at.
-  expect(viewAt(55)).toMatchObject({ yaw: 600, pitch: DOWN_TO_BODY });
+  expect(viewAt(55)).toMatchObject({ yaw: 300, pitch: DOWN_TO_BODY });
   expect(session.zone).toMatchObject({ live: true, aimed: 0 });
 
   finishPlayback();

@@ -64,8 +64,8 @@ defmodule FpsGame.Sim do
 
   @typedoc """
   The outcome of a preview. `trace` covers only the previewed player. `zone_live` tells whether the
-  zone that the plan places, or else the one that it holds from the slice before, could fire from
-  where the player ends up.
+  zone that would be up in the tick after the plan's frames, if any, could fire from where the
+  player ends up.
   """
   @type previewed :: %{state: binary(), trace: binary(), zone_live: boolean()}
 
@@ -87,16 +87,18 @@ defmodule FpsGame.Sim do
   @type bot_memory :: binary()
 
   @typedoc """
-  What a plan so far makes of the time that its player has banked.
+  What a plan so far makes of the time that its player has banked, and of its walk.
 
     * `left`, the banked ticks that it has not spent
     * `turn_cap`, how far the next frame may turn
     * `banks`, the ticks it would bank for the next slice if nothing were added
+    * `speed`, how fast the next frame would walk, in metres per second
   """
   @type burst :: %{
           left: non_neg_integer(),
           turn_cap: non_neg_integer(),
-          banks: non_neg_integer()
+          banks: non_neg_integer(),
+          speed: float()
         }
 
   @doc "Path of the compiled simulation module, the same file the browser loads."
@@ -193,8 +195,8 @@ defmodule FpsGame.Sim do
           {:ok, burst()} | {:error, error()}
   def burst(%__MODULE__{} = sim, state, player, plan) when is_binary(state) and is_integer(player) and is_binary(plan) do
     with :ok <- call_with_inputs(sim, "sim_burst", [state, player, plan]) do
-      <<left::little-32, turn_cap::little-32, banks::little-32>> = read_output(sim)
-      {:ok, %{left: left, turn_cap: turn_cap, banks: banks}}
+      <<left::little-32, turn_cap::little-32, banks::little-32, speed::little-float-32>> = read_output(sim)
+      {:ok, %{left: left, turn_cap: turn_cap, banks: banks, speed: speed}}
     end
   end
 
@@ -289,8 +291,8 @@ defmodule FpsGame.Sim do
   Advances one player by exactly the frames in its encoded plan, without ending the slice.
 
   `player` is the player's index. Everyone else stays as they are and blocks the way, and nobody
-  fires. Previewing two plans in turn equals previewing their concatenation, if only the second
-  places a zone. Only the length of each plan is limited, not the total.
+  fires. The new state has the zone that is up after the frames, so a plan that goes on from there
+  does not place it again. Only the length of each plan is limited, not the total.
   """
   @spec preview(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           {:ok, previewed()} | {:error, error()}

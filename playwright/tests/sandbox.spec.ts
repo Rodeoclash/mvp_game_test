@@ -221,7 +221,8 @@ async function zoneDummy(page: Page): Promise<void> {
 
 /** Turns the wheel until the zone has this radius. */
 async function resizeTo(page: Page, radius: string, direction: "up" | "down") {
-  await wheelTo(page, "zone-radius", radius, direction);
+  const text = new RegExp(`^${radius.replace(".", "\\.")}`);
+  await wheelTo(page, "zone-radius", text, direction);
 }
 
 test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
@@ -248,57 +249,67 @@ test("a zoned dummy loses health, dies and respawns", async ({ page }) => {
   expect(await health()).toBe(fullHealth);
 });
 
-test("a zone ends the plan, and a right click plans on from there", async ({
+test("the plan goes on under a zone, which a click moves", async ({
   page,
 }, testInfo) => {
-  const shoot = (name: string) =>
-    page.screenshot({
+  const shoot = async (name: string) => {
+    await waitForFrames(page, 5);
+    await page.screenshot({
       path: `test-results/sandbox-zone-${name}-${testInfo.project.name}.png`,
     });
+  };
   const { sim } = await getTuning(page);
-  const aims = (ticks: number) =>
-    `aims in ${(ticks / sim.tick_rate).toFixed(2)} s`;
   const status = page.getByTestId("zone-status");
-  const next = page.getByTestId("zone-next");
-  const notice = page.getByTestId("zone-notice");
-  const last = page.getByTestId("timeline-segment").last();
+  const speed = page.getByTestId("walk-speed");
+  const segments = page.getByTestId("timeline-segment");
+  const metresPerSecond = (value: number) => `${value.toFixed(1)} m/s`;
+  const slowed = sim.move_speed * sim.watch_move_factor;
   // Nobody in the way.
   await retune(page, { dummies: [], presentation: { playback_speed: 0.1 } });
   await expect(status).toHaveText("not placed");
-  // The whole slice buys the most aim, and walking spends it.
-  const best = sim.aim_base_ticks - sim.aim_commit_ticks;
-  await expect(next).toHaveText(`Zone now: ${aims(best)}`);
-  // This turns less than a tick can, which comes with the walk.
-  await look(page, 0, 3);
-  await tapFor(page, "KeyW", 45);
-  const half = sim.aim_base_ticks - sim.aim_commit_ticks / 2;
-  await expect(next).toHaveText(`Zone now: ${aims(half)}`);
-  await waitForFrames(page, 5);
+  await expect(page.getByTestId("zone-next")).toHaveText(
+    /^Click: 0\.50 m, \d+ m away$/,
+  );
+  await expect(speed).toHaveText(`Walk: ${metresPerSecond(sim.move_speed)}`);
+  await tapFor(page, "KeyW", 30);
   await shoot("before");
 
   await placeZone(page);
-  await expect(page.getByTestId("zone-aim")).toHaveText(aims(half));
-  await expect(next).toBeHidden();
-  await expect(last).toHaveAttribute("data-kind", "zone");
-  await expect(last).toHaveAttribute("data-ticks", "45");
-  await expect(page.getByTestId("seconds-for-zone")).toHaveText(
-    "0.75 s for the zone",
-  );
-  await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
-  const planned = await position(page);
-  await page.keyboard.press("w");
-  await expect(notice).toHaveText(
-    "The zone ends the plan: right click takes it back",
-  );
+  await expect(speed).toHaveText(`Walk at 50%: ${metresPerSecond(slowed)}`);
   await waitForFrames(page, 5);
-  await expect(page.getByTestId("ticks-used")).toHaveText("45");
-  expect(await position(page)).toEqual(planned);
-  await shoot("placed");
+  const [, , placedZ] = await position(page);
+  await tapFor(page, "KeyW", 20);
+  await waitForFrames(page, 5);
+  const [, , slowZ] = await position(page);
+  expect(placedZ - slowZ).toBeCloseTo((20 * slowed) / sim.tick_rate, 1);
+  await expect(page.getByTestId("seconds-for-zone")).toHaveText(
+    "1.00 s zone up",
+  );
+  const shown = () =>
+    segments.evaluateAll((elements) =>
+      elements.map((element) => {
+        const { kind, ticks, watched } = (element as HTMLElement).dataset;
+        return [kind, Number(ticks), watched === "true"];
+      }),
+    );
+  expect(await shown()).toEqual([
+    ["moving", 30, false],
+    ["moving", 20, true],
+    ["unspent", 40, true],
+  ]);
+  await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
+  await shoot("walking");
 
+  await placeZone(page);
+  await expect(page.getByTestId("seconds-for-zone")).toHaveText(
+    "0.67 s zone up",
+  );
+  expect(await shown()).toEqual([
+    ["moving", 50, false],
+    ["unspent", 40, true],
+  ]);
+  await shoot("moved");
   await takeBackZone(page);
-  await expect(last).toHaveAttribute("data-kind", "unspent");
-  await tapFor(page, "KeyW", 5);
-  await expect(page.getByTestId("ticks-used")).toHaveText("50");
   await placeZone(page);
 
   const walking = seeFrame(page, {
@@ -315,13 +326,12 @@ test("a zone ends the plan, and a right click plans on from there", async ({
   await expectPhase(page, "PLANNING");
 });
 
-test("a zone holds until its owner moves, and can be used again", async ({
+test("a zone holds until a right click drops it", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 960, height: 540 });
   await retune(page, { dummies: [], presentation: { playback_speed: 2 } });
   const status = page.getByTestId("zone-status");
-  const radius = page.getByTestId("zone-radius");
   const playOut = async (slice: number) => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("slice-index")).toHaveText(
@@ -334,31 +344,29 @@ test("a zone holds until its owner moves, and can be used again", async ({
   await resizeTo(page, "1.00 m", "up");
   await playOut(0);
   await expect(status).toHaveText("holds");
-  await expect(page.getByText("Moving drops it")).toBeVisible();
-  await expect(radius).toHaveText("1.00 m");
+  await expect(page.getByText("Right click drops it")).toBeVisible();
+  await expect(page.getByTestId("walk-speed")).toContainText("at 50%");
   await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
   await expectNoOverlaps(page);
   await page.screenshot({
     path: `test-results/sandbox-zone-holds-${testInfo.project.name}.png`,
   });
-  // Without any input at all.
+  // Walking does not drop it.
+  await tapFor(page, "KeyW", 5);
   await playOut(1);
   await expect(status).toHaveText("holds");
+  await expect(page.getByTestId("zone-radius")).toHaveText(/^1\.00 m/);
 
   await tapFor(page, "KeyW", 5);
-  await expect(status).toHaveText("not placed");
-  await page.keyboard.press("e");
-  await expect(status).toHaveText("live");
-  await expect(radius).toHaveText("1.00 m");
-  await page.keyboard.press("r");
+  await takeBackZone(page);
+  await expect(page.getByTestId("burst-banks")).toHaveText("1.42");
+  // Another one takes that back.
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
   await expect(status).toHaveText("holds");
-  const { sim } = await getTuning(page);
-  await look(page, sim.fov_deg / 2 + 10, 0);
+  await takeBackZone(page);
+  await playOut(2);
   await expect(status).toHaveText("not placed");
-  await page.keyboard.press("e");
-  await expect(page.getByTestId("zone-notice")).toHaveText(
-    "The last zone is out of sight from here",
-  );
 });
 
 test("a zone can be placed in the sky", async ({ page }, testInfo) => {
@@ -399,6 +407,7 @@ const SLOW_SHOTS = {
     aim_zone_radius_ticks: 0,
     aim_off_centre_ticks: 0,
     aim_commit_ticks: 0,
+    aim_distance_ticks: 0,
     fire_interval_ticks: 6,
   },
   presentation: { playback_speed: 0.06 },
@@ -461,32 +470,33 @@ test("while planning, a smaller zone takes less time to aim", async ({
       path: `test-results/sandbox-aim-time-${name}-${testInfo.project.name}.png`,
     });
   const { sim } = await getTuning(page);
-  const text = (ticks: number) =>
-    `aims in ${(ticks / sim.tick_rate).toFixed(2)} s`;
   const metres = (radius: number) => `${radius.toFixed(2)} m`;
   const time = page.getByTestId("zone-aim");
   expect(await aimMeter(page)).toBeNull();
 
   await zoneDummy(page);
-  await expect(page.getByTestId("zone-radius")).toHaveText(
+  await expect(page.getByTestId("zone-radius")).toContainText(
     metres(sim.zone_min_radius),
   );
-  // It has the whole slice, but for the tick in which the view turned.
-  const least = sim.aim_base_ticks - sim.aim_commit_ticks;
-  await expect(time).toHaveText(text(least));
+  /** The ticks that it takes, standing and walking. */
+  const ticks = async () => {
+    const text = (await time.textContent()) ?? "";
+    const [, ...seconds] = /^Aims (.*) s, walking (.*) s$/.exec(text) ?? [];
+    return seconds.map((value) => Math.round(Number(value) * sim.tick_rate));
+  };
+  const [least, walking] = await ticks();
+  expect(walking).toBeGreaterThan(least);
   const shortest = (await aimMeter(page)) ?? 0;
   await shoot("smallest");
   await resizeTo(page, metres(sim.zone_max_radius), "up");
-  await expect(time).toHaveText(text(least + sim.aim_zone_radius_ticks));
+  const [most] = await ticks();
+  expect(most).toBe(least + sim.aim_zone_radius_ticks);
   const longest = (await aimMeter(page)) ?? 0;
   await shoot("largest");
   expect(shortest).toBeGreaterThan(0);
   expect(longest).toBeGreaterThan(shortest);
   expect(longest).toBeLessThan(1);
-  expect(longest / shortest).toBeCloseTo(
-    (least + sim.aim_zone_radius_ticks) / least,
-    1,
-  );
+  expect(longest / shortest).toBeCloseTo(most / least, 1);
   await resizeTo(page, metres(sim.zone_min_radius), "down");
   expect(await aimMeter(page)).toBe(shortest);
 });
@@ -537,7 +547,8 @@ test("the trail of a dummy that is shot ends in a cross", async ({
   page,
 }, testInfo) => {
   await retune(page, {
-    sim: { bullet_damage: 100 },
+    // It would be out of the zone before a slower aim is done.
+    sim: { bullet_damage: 100, aim_zone_radius_ticks: 0, aim_distance_ticks: 0 },
     dummies: ["still", "strafe"],
   });
   await zoneDummy(page);
@@ -883,10 +894,9 @@ test("a zone and a throw in one slice both count", async ({ page }) => {
   await armThrow(page, 10);
   const armed = await drawnArc(page);
   // The wheel is for the zone, also while a throw is armed.
-  await resizeTo(page, "1.00 m", "up");
+  await wheelTo(page, "zone-next", /1\.00 m/, "up");
   expect(await drawnArc(page)).toEqual(armed);
   await makeThrow(page);
-  // The throw comes before the zone, which ends the plan.
   await look(page, 0, 10 + DEGREES_DOWN_TO_DUMMY);
   await placeZone(page);
   await resizeTo(page, "1.50 m", "up");

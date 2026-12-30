@@ -2,8 +2,11 @@
 // together.
 
 const PLAN_HEADER_BYTES = 3;
-const ZONE_VALUES = 4;
+const EVENT_TICK_BYTES = 2;
+const ZONE_BYTES = 16;
 const FRAME_BYTES = 7;
+const PLACE_EVENT = 1;
+const DROP_EVENT = 2;
 const JUMP_FLAG = 1;
 const THROW_FLAG = 2;
 
@@ -92,6 +95,15 @@ export interface Zone {
   radius: number;
 }
 
+/**
+ * What a plan does about the zone, once and as the tick `tick` begins: puts up `zone`, or
+ * drops the one that is up if that is `null`.
+ */
+export interface ZoneEvent {
+  tick: number;
+  zone: Zone | null;
+}
+
 export interface Player {
   pose: Pose;
   health: number;
@@ -104,10 +116,7 @@ export interface Player {
    * previewed state, those that the plan has not spent.
    */
   banked: number;
-  /**
-   * The zone that is up, if one is. It holds in the next slice until the player does
-   * something.
-   */
+  /** The zone that is up, if one is. It stays up until a plan drops or replaces it. */
   zone: Zone | null;
 }
 
@@ -184,17 +193,21 @@ export interface Tick {
 
 export function encodePlan(
   frames: readonly Frame[],
-  zone: Zone | null = null,
+  event: ZoneEvent | null = null,
 ): Uint8Array {
-  const framesStart = PLAN_HEADER_BYTES + (zone ? 4 * ZONE_VALUES : 0);
+  const zoneStart = PLAN_HEADER_BYTES + (event ? EVENT_TICK_BYTES : 0);
+  const framesStart = zoneStart + (event?.zone ? ZONE_BYTES : 0);
   const bytes = new Uint8Array(framesStart + FRAME_BYTES * frames.length);
   const view = dataView(bytes);
   view.setUint16(0, frames.length, true);
-  if (zone) {
-    const { anchor, radius } = zone;
-    view.setUint8(2, 1);
+  if (event) {
+    view.setUint8(2, event.zone ? PLACE_EVENT : DROP_EVENT);
+    view.setUint16(PLAN_HEADER_BYTES, event.tick, true);
+  }
+  if (event?.zone) {
+    const { anchor, radius } = event.zone;
     for (const [i, value] of [anchor.x, anchor.y, anchor.z, radius].entries()) {
-      view.setFloat32(PLAN_HEADER_BYTES + 4 * i, value, true);
+      view.setFloat32(zoneStart + 4 * i, value, true);
     }
   }
   let offset = framesStart;

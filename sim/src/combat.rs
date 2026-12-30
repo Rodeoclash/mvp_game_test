@@ -4,7 +4,7 @@ use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::RayCast;
 use rapier3d::prelude::{Capsule, Ray, Vector};
 
-use crate::config::Config;
+use crate::config::{Aiming, Config};
 use crate::level::Level;
 use crate::state::{Bullet, Focus, Player, State};
 use crate::trace::{Aim, Event, EventKind, FULL_AIM};
@@ -85,9 +85,9 @@ fn find_target(
 
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires
 /// if it is over and the target in `cone`, that of its zone if that is live, has been the
-/// same for as many ticks before this one as aiming takes with the zone and the view of
-/// this tick, or has been fired at before. `velocities` are this tick's. Returns what it
-/// aims at, from the first tick in which there is a target.
+/// same for as many ticks before this one as aiming takes with the zone, the speed and
+/// the view of this tick, or has been fired at before. `velocities` are this tick's.
+/// Returns what it aims at, from the first tick in which there is a target.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -116,7 +116,13 @@ pub fn shoot(
     let dedicated = state.players[shooter]
         .watch
         .map_or(0, |watch| watch.dedicated);
-    let needed = config.aim_ticks(cone.radius, dedicated, off_centre);
+    let needed = config.aim_ticks(Aiming {
+        radius: cone.radius,
+        distance: cone.length,
+        dedicated,
+        speed: velocities[shooter].length(),
+        off_centre,
+    });
     let fires = has_reloaded && (focus.has_fired || focus.ticks >= needed);
     focus.has_fired |= fires;
     let progress = if focus.has_fired {

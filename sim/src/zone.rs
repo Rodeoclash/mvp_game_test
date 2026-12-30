@@ -99,12 +99,24 @@ impl Cone {
     /// Whether `point` is inside the cone, which goes on past the anchor for the
     /// length of the radius.
     pub fn contains(&self, point: Vector) -> bool {
-        let offset = point - self.eye;
-        let along = offset.dot(self.axis);
-        let across = (offset - self.axis * along).length();
+        let along = self.along(point);
         along > 0.0
             && along <= self.length + self.radius
-            && across * self.length <= along * self.radius
+            && self.aside(point) * self.length <= along * self.radius
+    }
+
+    fn along(&self, point: Vector) -> f32 {
+        (point - self.eye).dot(self.axis)
+    }
+
+    /// How far `point` is from the axis.
+    pub fn aside(&self, point: Vector) -> f32 {
+        (point - self.eye - self.axis * self.along(point)).length()
+    }
+
+    /// How wide the cone is where `point` is, from the axis to its edge.
+    pub fn radius_at(&self, point: Vector) -> f32 {
+        self.radius * self.along(point) / self.length
     }
 }
 

@@ -137,7 +137,7 @@ export class ZoneCone {
   }
 
   #updateMeter({ radius, aimed, aimTicks }: ShownZone, distance: number): void {
-    const share = aimed ?? aimTicks.now / aimTicks.worst;
+    const share = aimed ?? (aimTicks ? aimTicks.now / aimTicks.worst : 0);
     this.#meterShare = share;
     this.#meter.visible = share > 0;
     this.#meterArc.instanceCount = Math.ceil(share * METER_SIDES);

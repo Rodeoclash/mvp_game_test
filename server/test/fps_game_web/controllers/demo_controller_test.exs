@@ -17,7 +17,7 @@ defmodule FpsGameWeb.DemoControllerTest do
     :ok =
       Demos.record(dir, %{
         id: @id,
-        abi_version: 15,
+        abi_version: 16,
         map: "office01",
         config_json: "{}",
         seed: 7,

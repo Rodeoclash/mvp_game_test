@@ -34,13 +34,13 @@ mod trail;
 mod zone;
 
 use crate::bot::Style;
-use crate::config::Config;
+use crate::config::{Aiming, Config};
 pub use crate::error::SimError;
 use crate::level::Level;
 use crate::map::{Map, Spawn};
 use crate::movement::Mover;
 use crate::nav::Nav;
-use crate::plan::Plan;
+use crate::plan::{Plan, Zone};
 pub use crate::resolve::{Preview, Resolved};
 use crate::rng::Rng;
 use crate::skill::Skill;
@@ -49,21 +49,29 @@ pub use crate::trail::Trail;
 
 /// For how many ticks a zone has to be on the same target before it fires. See
 /// [`Sim::aim_ticks`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AimTicks {
-    /// For a zone that goes up now, and a target in the middle of the view.
+    /// For a zone that goes up now, a shooter who stands, and a target in the middle of
+    /// the view.
     pub now: u32,
-    /// The same for one that the whole slice is given to.
+    /// The same for a shooter who walks, slowed by the zone.
+    pub walking: u32,
+    /// The same as `now` for a zone that the whole slice is given to.
     pub whole: u32,
-    /// For the largest zone, put up in the last tick, and a target at the edge of the
-    /// view.
+    /// For the largest zone, far away and put up in the last tick, a shooter who walks, and
+    /// a target at the edge of the view. Not less than `walking`.
     pub worst: u32,
     /// The ticks of the slice that are left to a zone that goes up now.
     pub dedicated: u32,
+    /// From the eye to the anchor, in metres.
+    pub distance: f32,
 }
 
+/// How far away the zone is that takes longest to aim, for a scale, in metres.
+const WORST_DISTANCE: f32 = 50.0;
+
 /// What a plan so far makes of a player's banked time. See [`Sim::burst`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Burst {
     /// Banked ticks that the plan has not spent.
     pub left: u32,
@@ -71,6 +79,8 @@ pub struct Burst {
     pub turn_cap: u32,
     /// Ticks that the plan would bank for the next slice if nothing were added.
     pub banks: u32,
+    /// How fast the plan's next frame walks, in metres per second.
+    pub speed: f32,
 }
 
 /// A bot's answer to a state. See [`Sim::bot_plan`].
@@ -120,7 +130,8 @@ impl Sim {
     }
 
     /// What the encoded `plan` so far makes of the time that the player at index
-    /// `player` has banked in `state`, and how far its next frame may turn.
+    /// `player` has banked in `state`, how far its next frame may turn, and how fast it
+    /// walks.
     pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
         let player = *State::decode(state)?.player_mut(player)?;
         let mut left = player.banked;
@@ -128,19 +139,31 @@ impl Sim {
         for frame in &plan.frames {
             frame.spend(&mut left);
         }
+        let is_watching = match plan.event {
+            Some(event) if usize::from(event.tick) <= plan.frames.len() => event.zone.is_some(),
+            _ => player.watch.is_some(),
+        };
         Ok(Burst {
+            speed: self.config.speed(left > 0, is_watching),
             left: left.into(),
             turn_cap: saturated(self.config.next_turn_cap(left)),
             banks: plan.banks(player.watch.is_some(), &self.config).into(),
         })
     }
 
-    /// How long a zone of `radius` takes to aim if it goes up after so many `frames` of a
-    /// plan, and how long at best and at worst. One that is carried over from the slice
-    /// before is like one after no frames.
-    pub fn aim_ticks(&self, radius: f32, frames: u32) -> Result<AimTicks, SimError> {
+    /// How long `zone` takes to aim for the player at index `player` from where it is in
+    /// `state`, if it goes up after so many `frames` of a plan, and how long at best and at
+    /// worst. One that is carried over from the slice before is like one after no frames.
+    pub fn aim_ticks(
+        &self,
+        state: &[u8],
+        player: u32,
+        frames: u32,
+        zone: &Zone,
+    ) -> Result<AimTicks, SimError> {
         let config = &self.config;
-        if !config.is_zone_radius(radius) {
+        let player = *State::decode(state)?.player_mut(player)?;
+        if !zone.is_valid(config) {
             return Err(SimError::PlanBadZone);
         }
         let whole = config.ticks_per_slice;
@@ -148,12 +171,34 @@ impl Sim {
             .checked_sub(frames)
             .filter(|dedicated| *dedicated > 0)
             .ok_or(SimError::PlanNoTimeForZone)?;
-        let worst = config.aim_ticks(config.zone_max_radius, 1, config.half_fov());
+        let distance = zone::eye(&player, config).distance(zone.anchor.into());
+        let speed = config.speed(false, true);
+        let now = Aiming {
+            radius: zone.radius,
+            distance,
+            dedicated: dedicated as u16,
+            speed: 0.0,
+            off_centre: 0.0,
+        };
+        let walking = config.aim_ticks(Aiming { speed, ..now });
+        let worst = config.aim_ticks(Aiming {
+            radius: config.zone_max_radius,
+            distance: WORST_DISTANCE,
+            dedicated: 1,
+            speed,
+            off_centre: config.half_fov(),
+        });
+        let whole = Aiming {
+            dedicated: whole,
+            ..now
+        };
         Ok(AimTicks {
-            now: config.aim_ticks(radius, dedicated as u16, 0.0).into(),
-            whole: config.aim_ticks(radius, whole, 0.0).into(),
-            worst: worst.into(),
+            now: config.aim_ticks(now).into(),
+            walking: walking.into(),
+            whole: config.aim_ticks(whole).into(),
+            worst: worst.max(walking).into(),
             dedicated,
+            distance,
         })
     }
 
@@ -286,10 +331,9 @@ impl Sim {
 
     /// Advances only the player at index `player` by exactly the frames in its
     /// encoded `plan`, without ending the slice. Previewing two plans in turn
-    /// equals previewing their concatenation. A zone belongs to the last of them, as it
-    /// goes up after the frames, and the state only has one from the slice before, for as
-    /// long as that stays up. Each plan has to respect the budget by itself; the caller
-    /// limits the total. The state that
+    /// equals previewing their concatenation, if the second has no event of its own: the
+    /// zone that is up is in the state. Each plan has to respect the budget by itself; the
+    /// caller limits the total. The state that
     /// comes back holds what is left of the banked time. The others block the way
     /// from where they are in `state`. A throw is only checked; see
     /// [`Sim::grenade_path`].

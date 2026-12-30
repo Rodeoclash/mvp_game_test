@@ -10,12 +10,9 @@ use fps_sim::SimError;
 use fps_sim::plan::Frame;
 use fps_sim::state::{Bullet, HEADER_LEN, PLAYER_LEN, Player, State};
 
-/// Adds the idle frames that resolving plays after a short plan. Leaves out the
-/// zone, which would go up while those are played.
+/// Adds the idle frames that resolving plays after a short plan.
 fn pad(plan: &Plan) -> Plan {
-    let mut plan = plan.clone().hold(IDLE, TICKS - plan.frames.len());
-    plan.zone = None;
-    plan
+    plan.clone().hold(IDLE, TICKS - plan.frames.len())
 }
 
 #[test]
@@ -50,6 +47,12 @@ fn preview_equals_resolve_for_a_lone_player() {
                 assert_eq!(u32::from(ghost.banked), burst.left);
                 assert_eq!(u32::from(end.banked), burst.banks);
                 end.banked = ghost.banked;
+                // The zone gets the whole slice only as the next one begins.
+                assert_eq!(ghost.watch.is_some(), end.watch.is_some());
+                if let (Some(ghost), Some(end)) = (&ghost.watch, &mut end.watch) {
+                    assert_eq!(end.dedicated, 60);
+                    end.dedicated = ghost.dedicated;
+                }
                 assert_eq!(ghost, end);
                 let players = |trace: &[u8]| {
                     let ticks = decode_trace(trace).into_iter();
@@ -150,10 +153,25 @@ fn preview_reports_when_the_zone_is_live() {
     assert!(preview.zone_live);
     let without = idle().turn(9000, 0).encode();
     assert!(!sim.preview(&state, 0, &without).unwrap().zone_live);
+
+    // One that goes up before the turn is live as soon as it is in the view, which reaches
+    // 45 degrees to each side: after 8 ticks of 6.
+    let plan = idle().watch(WEST, 1.0).turn(9000, 0);
+    let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
+    let points = decode_trace(&preview.trace);
+    let live = points.iter().map(|tick| tick.players[0].zone_live);
+    assert_eq!(
+        live.collect::<Vec<_>>(),
+        [[false; 7].as_slice(), &[true; 8]].concat()
+    );
+    assert!(points.iter().all(|tick| tick.players[0].zone_up));
+    assert!(preview.zone_live);
+    let watch = State::decode(&preview.state).unwrap().players[0].watch;
+    assert_eq!(watch.unwrap().dedicated, 60);
 }
 
 #[test]
-fn a_zone_that_is_held_stays_in_the_preview_until_the_ghost_moves() {
+fn a_zone_that_is_held_stays_in_the_preview_until_the_plan_drops_it() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
     let watching = idle().watch([-16.0, 1.6, 2.0], 1.0);
@@ -171,8 +189,20 @@ fn a_zone_that_is_held_stays_in_the_preview_until_the_ghost_moves() {
     assert_eq!((is_live, up), (true, vec![true]));
     assert_eq!(State::decode(&waited).unwrap().players[0].watch, watch);
     let (walked, is_live, up) = preview(&waited, forward(1));
-    assert_eq!((is_live, up), (false, vec![false]));
-    assert_eq!(State::decode(&walked).unwrap().players[0].watch, None);
+    assert_eq!((is_live, up), (true, vec![true]));
+    assert_eq!(State::decode(&walked).unwrap().players[0].watch, watch);
+    let (dropped, is_live, up) = preview(&walked, forward(2).lower().hold(FORWARD, 1));
+    assert_eq!((is_live, up), (false, vec![true, true, false]));
+    assert_eq!(State::decode(&dropped).unwrap().players[0].watch, None);
+    // It has happened when the plan ends right before it, and not when that is earlier.
+    let (dropped, is_live, up) = preview(&walked, forward(2).lower());
+    assert_eq!((is_live, up), (false, vec![true, true]));
+    assert_eq!(State::decode(&dropped).unwrap().players[0].watch, None);
+    let mut later = forward(2);
+    later.event = Some((3, None));
+    let (kept, is_live, _) = preview(&walked, later);
+    assert!(is_live);
+    assert_eq!(State::decode(&kept).unwrap().players[0].watch, watch);
     // That of the plan comes first.
     let (_, is_live, _) = preview(&waited, idle().watch(WEST, 1.0));
     assert!(!is_live);
@@ -185,7 +215,10 @@ fn a_plan_without_frames_reports_the_zone_right_now() {
     let zone_live = |state: &[u8], anchor| {
         let plan = idle().watch(anchor, 4.0).encode();
         let preview = sim.preview(state, 0, &plan).unwrap();
-        assert_eq!(preview.state, state);
+        // It is up there, and nothing else has changed.
+        let mut after = State::decode(&preview.state).unwrap();
+        assert_eq!(after.players[0].watch.take().unwrap().zone.anchor, anchor);
+        assert_eq!(after.encode(), state);
         preview.zone_live
     };
     assert!(!zone_live(&state, WEST));
@@ -214,7 +247,7 @@ fn previews_never_fire_or_move_bullets() {
     state.players[2].pos = [-16.0, 0.0, 2.0];
     state.players[0].cooldown = 0;
 
-    let plan = plans[0].clone().hold(IDLE, 30).encode();
+    let plan = idle().hold(IDLE, 30).encode();
     let preview = sim.preview(&state.encode(), 0, &plan).unwrap();
     let mut after = State::decode(&preview.state).unwrap();
     // Standing still wobbles by the 1e-4 of the character controller.

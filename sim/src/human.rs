@@ -40,6 +40,7 @@
 //! The record of its own seat means nothing. Then follow the lessons of an adaptive bot.
 
 use std::collections::BTreeMap;
+use std::f32::consts::PI;
 
 use rapier3d::prelude::Vector;
 
@@ -50,10 +51,11 @@ use crate::adaptive::{
 };
 use crate::belief::{Belief, SHARE_LEN};
 use crate::bot::{Bot, Coming, Style, Target, flat, is_body_in_view, prefixed};
+use crate::config::Aiming;
 use crate::grenade::Blast;
 use crate::memory::Memory;
 use crate::nav::Ways;
-use crate::plan::{Frame, Plan, Zone};
+use crate::plan::{Frame, Plan, Zone, ZoneEvent};
 use crate::resolve;
 use crate::rng::Rng;
 use crate::skill::Skill;
@@ -82,6 +84,8 @@ const DETOUR_RADIUS: f32 = 5.0;
 const LONGEST_DETOUR: usize = 3;
 /// How sure it has to be that somebody is close to a place to throw there.
 const WORTH_A_GRENADE: f32 = 0.35;
+/// How much less of that is enough for one who always stands still.
+const HOLDER_WORTH: f32 = 0.5;
 /// How sure to fight an enemy out of view as if it were there.
 const SURE: f32 = 0.5;
 
@@ -121,10 +125,26 @@ const SHOWS: f32 = 0.7;
 /// Somebody this many metres away matters half as much as next to it.
 const NEARNESS: f32 = 20.0;
 /// The zones it thinks of, in metres, before the limits of the config.
-const RADII: [f32; 4] = [0.5, 1.0, 1.75, 3.0];
-/// How much every tick that a zone takes to aim takes off its worth: after four of them,
-/// half is left. So a zone is only as large as it is unsure where somebody shows.
+const RADII: [f32; 6] = [0.5, 1.0, 1.75, 2.5, 3.25, 4.0];
+/// Against somebody who stands, every tick that a zone takes to aim takes off its worth:
+/// after four of them, half is left.
 const LATE: f32 = 0.25;
+/// Share of the places, seen from where it stands, that have to be in sight for it to
+/// expect somebody.
+const EXPECTS: f32 = 0.35;
+/// From how far to how far away it likes to watch a long line, in metres, and how far it
+/// walks for that, in slices.
+const LINE: [f32; 2] = [22.0, 48.0];
+const LINE_WALK: f32 = 2.0;
+/// It looks at the ways from where they may be at so many points, that many metres apart.
+const LINE_POINTS: usize = 5;
+const LINE_STEP: f32 = 6.0;
+/// What a place to watch all of them from is worth, in percent of a life, and for how many
+/// slices more than any other place it holds one.
+const LINE_WORTH: f32 = 60.0;
+const LINE_HOLD: u8 = 2;
+/// In how many directions it looks for a long line, over half a turn.
+const LINES: usize = 13;
 /// What a whole slice of turning costs of all that there is to watch.
 const TURNING: f32 = 0.8;
 /// Its zones are at least this many times as large as they are usually off.
@@ -162,14 +182,17 @@ enum Kind {
     Recover = 3,
     /// Throws a grenade at where the enemy most likely is, and waits.
     Deny = 4,
+    /// Watches a long line from afar onto where they are or have to come through.
+    Watch = 5,
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind::Hunt,
     Kind::Flank,
     Kind::Hold,
     Kind::Recover,
     Kind::Deny,
+    Kind::Watch,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -809,6 +832,8 @@ struct Way {
     route: Vec<Vector>,
     /// The frames of the throw and its blast, for [`Kind::Deny`].
     throw: Option<(Vec<Frame>, Blast)>,
+    /// What it is worth beside what playing it through shows, in percent of a life.
+    bonus: f32,
 }
 
 /// The bot in front of its slice, with all that it knows.
@@ -919,15 +944,18 @@ impl<'a> Thinker<'a> {
             let ticks = self.skill.hesitation * bot.ticks as f32;
             first.resize((ticks as usize).min(bot.ticks), Frame::default());
         }
-        let rest = bot.after(&first);
+        let mut rest = bot.after(&first);
         let waited = first.len();
         let coming: Vec<Coming> = blasts
             .iter()
             .filter_map(|(tick, blast)| Some((tick.checked_sub(waited)?, *blast)))
             .collect();
         let mut throw = None;
+        let mut flees = false;
         if let Some(escape) = rest.flee(&coming) {
+            rest = rest.lowered().after(&escape);
             first.extend(escape);
+            flees = true;
         } else {
             let unaware = rest.target().filter(|target| {
                 target.is_hidden || !is_body_in_view(bot.sim, &target.player, &bot.own)
@@ -960,9 +988,9 @@ impl<'a> Thinker<'a> {
                 first.len() + frames.len() + usize::from(bot.sim.config.grenade_fuse_ticks),
                 blast,
             ));
+            rest = rest.after(&frames);
             first.extend(frames);
         }
-        let rest = bot.after(&first);
 
         let target = rest.target().or_else(|| self.prey(&rest));
         let plan = match target {
@@ -971,10 +999,11 @@ impl<'a> Thinker<'a> {
             None => rest.approach(&rest.way_to(self.memory.goal), Style::Human),
         };
         let plan = self.blunder(&rest, plan);
-        let plan = prefixed(&first, rest.avoid(&blasts, plan));
-        let (first, last) = plan.frames.split_at(plan.frames.len().min(bot.ticks / 2));
-        let middle = bot.after(first);
-        self.mind.went = [middle.own.pos, middle.after(last).own.pos];
+        let mut plan = prefixed(&first, rest.avoid(&blasts, plan));
+        if flees {
+            plan = bot.unburdened(plan);
+        }
+        self.mind.went = [bot.ticks / 2, bot.ticks].map(|ticks| bot.at(&plan, ticks).pos);
         plan
     }
 
@@ -1028,9 +1057,11 @@ impl<'a> Thinker<'a> {
     /// Whether the player is likely enough to be at `place` to throw there. Whoever is on
     /// the move has left before the blast.
     fn is_worth_a_grenade(&self, player: usize, place: Vector) -> bool {
+        let still = share(self.lessons.habits(player).still);
+        let enough = WORTH_A_GRENADE * (1.0 - HOLDER_WORTH * still);
         self.soon(player)
             .near(&self.bot.sim.nav, place, AROUND / 2.0)
-            > WORTH_A_GRENADE
+            > enough
     }
 
     /// Whether it goes on with a goal.
@@ -1048,13 +1079,18 @@ impl<'a> Thinker<'a> {
         let is_likely = left >= DOUBTFUL * share(goal.hope);
         match goal.kind {
             Kind::Hunt | Kind::Flank => is_likely && !is_there && goal.age < PATIENCE,
-            Kind::Hold | Kind::Recover => {
+            Kind::Hold | Kind::Recover | Kind::Watch => {
                 // Not for long in front of somebody who throws, but longer for one who
                 // comes back.
                 let luck = (self.dice(1).unit() * 3.0) as u8;
                 let throws = u8::from(opponent.throws > 60);
                 let returns = u8::from(opponent.returns > 120);
-                let patience = HOLD_FOR + luck + returns - throws;
+                let line = if goal.kind == Kind::Watch {
+                    LINE_HOLD
+                } else {
+                    0
+                };
+                let patience = HOLD_FOR + line + luck + returns - throws;
                 // The way there does not count.
                 let patience = if is_there { patience } else { PATIENCE };
                 is_likely && goal.age < patience
@@ -1089,7 +1125,7 @@ impl<'a> Thinker<'a> {
         };
         let values: Vec<f32> = ways
             .iter()
-            .map(|way| worth(way) + self.skill.whim * dice.unit())
+            .map(|way| worth(way) + way.bonus + self.skill.whim * dice.unit())
             .collect();
         let best = (0..ways.len())
             .rev()
@@ -1116,6 +1152,7 @@ impl<'a> Thinker<'a> {
             route: self.route(&goal),
             goal,
             throw: None,
+            bonus: 0.0,
         };
         let hunt = way(goal(Kind::Hunt, enemy, enemy));
         let target = self.target_at(rest, target, enemy);
@@ -1139,6 +1176,10 @@ impl<'a> Thinker<'a> {
         }
         let [post, shelter] = self.posts(rest, &hunt.route);
         ways.extend(post.map(|place| way(goal(Kind::Hold, place, enemy))));
+        ways.extend(self.lookout(rest).map(|(place, value)| Way {
+            bonus: LINE_WORTH * value,
+            ..way(goal(Kind::Watch, place, enemy))
+        }));
         if rest.own.health < rest.sim.config.player_health || self.mind.since_death < TILTED_FOR {
             ways.extend(shelter.map(|place| way(goal(Kind::Recover, place, enemy))));
         }
@@ -1209,6 +1250,50 @@ impl<'a> Thinker<'a> {
             }
         }
         [post, shelter]
+    }
+
+    /// The best place within some slices to watch from afar where they are or where they
+    /// have to come through, and how good it is, up to 1. A narrow view is best: what is in
+    /// it fits into a zone, and little else sees the bot.
+    fn lookout(&self, rest: &Bot) -> Option<(Vector, f32)> {
+        let nav = &rest.sim.nav;
+        let own = Vector::from(rest.own.pos);
+        let step = (LINE_STEP / nav.cell()).max(1.0) as usize;
+        let mut points: Vec<(Vector, f32)> = Vec::new();
+        for spot in &self.spots {
+            let way = self.ways.from(spot.feet).step_by(step).take(LINE_POINTS);
+            let weight = spot.weight / LINE_POINTS as f32;
+            points.extend(way.map(|(_, feet)| (feet, weight)));
+        }
+        let all: f32 = points.iter().map(|(_, weight)| weight).sum();
+        let walk = LINE_WALK * rest.range(rest.ticks);
+        let near: Vec<Vector> = nav.reachable(own, walk).collect();
+        let value = |feet: Vector| {
+            let viewer = someone_at(feet, &rest.own);
+            let (mut watched, mut close) = (0.0, 0.0);
+            let mut towards = Vector::ZERO;
+            for (point, weight) in &points {
+                let distance = point.distance(feet);
+                if distance > LINE[1] || !rest.is_seen_at(*point, &viewer) {
+                    continue;
+                }
+                if distance < LINE[0] {
+                    close += weight;
+                } else {
+                    watched += weight;
+                    towards += (*point - feet).normalize_or_zero() * *weight;
+                }
+            }
+            // 1 if all of that is in the same direction.
+            let narrow = towards.length() / watched.max(f32::MIN_POSITIVE);
+            let away = feet.distance(own) / walk.max(1.0);
+            (watched * narrow * narrow - close) / all.max(f32::MIN_POSITIVE) - 0.1 * away
+        };
+        near.iter()
+            .step_by(near.len().div_ceil(PLACES).max(1))
+            .map(|feet| (*feet, value(*feet)))
+            .filter(|(_, value)| *value > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The state with those out of view who are close somewhere they may be, the `number`th
@@ -1328,7 +1413,12 @@ impl<'a> Thinker<'a> {
         } else {
             hunted
         };
-        let closed = hunted.distance(rest.own.pos.into()) - hunted.distance(end);
+        let closed = if way.goal.kind == Kind::Watch {
+            // It is not about getting there.
+            0.0
+        } else {
+            hunted.distance(rest.own.pos.into()) - hunted.distance(end)
+        };
         value + impatience(self.lessons.quiet()) * closed
     }
 
@@ -1407,6 +1497,7 @@ impl<'a> Thinker<'a> {
                 Kind::Hunt => matches!(tactic, Tactic::Push | Tactic::Peek),
                 Kind::Flank => *tactic == Tactic::Flank,
                 Kind::Hold | Kind::Deny => *tactic == Tactic::Hold,
+                Kind::Watch => matches!(tactic, Tactic::Hold | Tactic::Climb),
                 Kind::Recover => matches!(tactic, Tactic::FallBack | Tactic::Gather),
             });
             let repeats = if last == Some(*tactic) {
@@ -1442,6 +1533,9 @@ impl<'a> Thinker<'a> {
         drop(forecast);
         let (tactic, mut plan) = all.swap_remove(best);
         plan.frames.drain(..first.len());
+        if let Some(event) = &mut plan.event {
+            event.tick -= first.len() as u16;
+        }
         self.mind.repeats = if last == Some(tactic) {
             self.mind.repeats.saturating_add(1).min(5)
         } else {
@@ -1473,11 +1567,17 @@ impl<'a> Thinker<'a> {
             let tactic = match goal.kind {
                 Kind::Hunt => Tactic::Push,
                 Kind::Flank => Tactic::Flank,
-                Kind::Hold | Kind::Deny => Tactic::Climb,
+                Kind::Hold | Kind::Deny | Kind::Watch => Tactic::Climb,
                 Kind::Recover => Tactic::FallBack,
             };
             let is_there = Vector::from(rest.own.pos).distance(goal.place.into()) < 1.0;
             if !is_there {
+                if goal.kind != Kind::Recover
+                    && let Some(on) = self.march_on(rest, route)
+                {
+                    // With nobody to expect there is nothing to stop for.
+                    return vec![(tactic, on)];
+                }
                 all.push((tactic, self.march(rest, route, 1.0, false)));
                 all.push((tactic, self.march(rest, route, 1.0, true)));
                 all.push((Tactic::Peek, self.march(rest, route, 0.5, false)));
@@ -1497,18 +1597,50 @@ impl<'a> Thinker<'a> {
 
     /// Follows the `route` for a `part` of the time that it walks at most, and then watches
     /// where somebody would show. With its eyes `fixed` it also looks at where somebody
-    /// would show now while it walks.
+    /// would show now while it walks. If it expects nobody on the way, it goes on for the
+    /// whole slice.
     fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
-        let walk = (rest.walk_ticks() as f32 * part) as usize;
-        let frames = if walk == 0 || route.is_empty() {
-            Vec::new()
-        } else {
-            let look_at = fixed.then(|| self.aim(rest, &rest.own, route).0);
-            rest.travel(route, walk, look_at).0
+        let most = (rest.walk_ticks() as f32 * part) as usize;
+        let look_at = (fixed && most > 0).then(|| self.aim(rest, &rest.own, route).0);
+        let walk = |bot: &Bot, ticks| {
+            if route.is_empty() || ticks == 0 {
+                Vec::new()
+            } else {
+                bot.travel(route, ticks, look_at).0
+            }
         };
-        let there = rest.after(&frames);
-        let (anchor, radius) = self.aim(rest, &there.own, route);
-        prefixed(&frames, there.guard(anchor, radius))
+        let goes_on = part == 1.0;
+        if goes_on && let Some(plan) = self.march_on(rest, route) {
+            return plan;
+        }
+        rest.walks_then(most, goes_on, walk, |there| {
+            let (anchor, radius) = self.aim(rest, &there.own, route);
+            there.guard(anchor, radius)
+        })
+    }
+
+    /// Follows the `route` for the whole slice without a zone, if that is longer than the
+    /// slice and it expects nobody on the way.
+    fn march_on(&self, rest: &Bot, route: &[Vector]) -> Option<Plan> {
+        if self.expects(rest, &rest.own) {
+            return None;
+        }
+        let most = rest.walk_ticks();
+        let (frames, end) = rest.lowered().travel(route, rest.ticks, None);
+        if frames.len() < most || self.expects(rest, &end) {
+            return None;
+        }
+        let event = None;
+        Some(rest.unburdened(Plan { event, frames }))
+    }
+
+    /// Whether enough of the places where somebody may be are in sight of `viewer`, or on
+    /// the way to there.
+    fn expects(&self, rest: &Bot, viewer: &Player) -> bool {
+        let all: f32 = self.spots.iter().map(|spot| spot.weight).sum();
+        let shows = self.shows(rest, viewer);
+        let shown: f32 = shows.iter().map(|(_, weight)| weight).sum();
+        shown > EXPECTS * all
     }
 
     /// Where somebody shows, seen from where `viewer` stands, and how much each of that
@@ -1551,6 +1683,10 @@ impl<'a> Thinker<'a> {
         let shows = self.shows(rest, viewer);
         let all: f32 = shows.iter().map(|(_, weight)| weight).sum();
         let own_eye = eye(viewer, config);
+        let along = |mark: Vector| mark.distance(own_eye);
+        let unsure = rest.sim.nav.patch_size() / 2.0;
+        let shots = config.player_health.div_ceil(config.bullet_damage);
+        let to_kill = f32::from(config.fire_interval_ticks) * shots as f32;
         let mut best = None;
         let mut best_value = f32::NEG_INFINITY;
         for (anchor, _) in &shows {
@@ -1569,20 +1705,62 @@ impl<'a> Thinker<'a> {
                     radius,
                     view: axis,
                 };
-                let covered: f32 = shows
-                    .iter()
-                    .filter(|(mark, _)| cone.contains(*mark))
-                    .map(|(_, weight)| weight)
-                    .sum();
-                let aiming = config.aim_ticks(radius, config.ticks_per_slice, 0.0);
-                let aiming = f32::from(aiming);
-                let value = covered / (1.0 + LATE * aiming) - turning;
+                let aiming = f32::from(config.aim_ticks(Aiming {
+                    radius,
+                    distance: offset.length(),
+                    dedicated: config.ticks_per_slice,
+                    ..Aiming::default()
+                }));
+                let against_one_who_stands = 1.0 / (1.0 + LATE * aiming);
+                let worth = |(mark, weight): &(Vector, f32)| {
+                    let wide = cone.radius_at(*mark) - cone.aside(*mark);
+                    // It only knows about where somebody shows.
+                    let is_there = (wide / unsure).clamp(0.0, 1.0);
+                    // Whoever crosses all of it is under fire for what aiming leaves.
+                    let crossing = 2.0 * cone.radius_at(*mark) / config.stride(false);
+                    let against_one_who_runs = ((crossing - aiming) / to_kill).clamp(0.0, 1.0);
+                    // Who shows far away is under fire for longer before it gets here.
+                    let early = 0.5 + 0.5 * (along(*mark) / LINE[0]).min(1.0);
+                    let sure = (against_one_who_stands + against_one_who_runs) / 2.0;
+                    weight * is_there * early * sure
+                };
+                let covered = shows.iter().filter(|(mark, _)| cone.contains(*mark));
+                let value = covered.map(worth).sum::<f32>() - turning;
                 if value > best_value {
                     (best, best_value) = (Some((*anchor, radius)), value);
                 }
             }
         }
-        best.unwrap_or_else(|| (rest.ahead(viewer, route), WALKING_RADIUS))
+        best.or_else(|| self.long_line(rest, viewer))
+            .unwrap_or_else(|| (rest.ahead(viewer, route), WALKING_RADIUS))
+    }
+
+    /// The end of the longest free line from `viewer` in about the direction in which they
+    /// may be, and a zone that is as wide there as it is unsure.
+    fn long_line(&self, rest: &Bot, viewer: &Player) -> Option<(Vector, f32)> {
+        let own_eye = eye(viewer, &rest.sim.config);
+        let towards: Vector = self
+            .spots
+            .iter()
+            .map(|spot| flat(spot.feet - own_eye).normalize_or_zero() * spot.weight)
+            .sum();
+        let towards = towards.try_normalize()?;
+        let ends = (0..LINES).map(|number| {
+            let share = number as f32 / (LINES - 1) as f32 - 0.5;
+            let (sin, cos) = (libm::sinf(PI * share), libm::cosf(PI * share));
+            let level = Vector::new(
+                towards.x * cos - towards.z * sin,
+                0.0,
+                towards.x * sin + towards.z * cos,
+            );
+            let wall = rest.sim.level.cast_ray(own_eye, level, LINE[1]);
+            let length = wall.unwrap_or(LINE[1]);
+            // Straight at them counts twice as much as past them.
+            (length * (1.0 + cos), own_eye + level * length)
+        });
+        let (_, end) = ends.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let is_long = end.distance(own_eye) >= LINE[0];
+        is_long.then_some((end, rest.sim.nav.patch_size()))
     }
 
     /// What may happen in the slice, in a few cases.
@@ -1634,34 +1812,39 @@ impl<'a> Thinker<'a> {
     /// The plan with a zone that is no smaller than it is good at placing one. It knows
     /// that much about itself, and somebody beside a small zone is not shot at at all.
     fn within_its_limits(&self, rest: &Bot, plan: Plan) -> Plan {
-        let Some(zone) = plan.zone else { return plan };
-        let end = eye(&rest.after(&plan.frames).own, &rest.sim.config);
-        let distance = end.distance(zone.anchor.into());
+        let Some((tick, zone)) = placed(&plan) else {
+            return plan;
+        };
+        let there = eye(&rest.at(&plan, tick.into()), &rest.sim.config);
+        let distance = there.distance(zone.anchor.into());
         let radius = zone.radius.max(MARGIN * self.skill.aim_error * distance);
         let radius = radius.min(rest.sim.config.zone_max_radius);
+        let zone = Some(Zone { radius, ..zone });
         Plan {
-            zone: Some(Zone { radius, ..zone }),
+            event: Some(ZoneEvent { tick, zone }),
             ..plan
         }
     }
 
     /// Puts the zone of a plan a little off, and makes it larger than it should be.
     fn blunder(&self, rest: &Bot, plan: Plan) -> Plan {
-        let Some(zone) = plan.zone else { return plan };
+        let Some((tick, zone)) = placed(&plan) else {
+            return plan;
+        };
         let Sim { config, level, .. } = rest.sim;
         let mut dice = self.dice(6);
         // Two dice make small errors likelier than large ones.
         let mut off = || dice.unit() + dice.unit() - 1.0;
-        let end = rest.after(&plan.frames).own;
+        let ends = [tick.into(), rest.ticks].map(|ticks| rest.at(&plan, ticks));
         let meant = Vector::from(zone.anchor);
         let is_clear = |eye: Vector, point: Vector| {
             let wall = level.cast_ray(eye, point - eye, 1.0);
             // Anchors may be on a surface.
             wall.is_none_or(|share| share > 0.99)
         };
-        // It puts the zone there from where it sees the place: in the end, or as it
-        // begins.
-        let eyes = [end, rest.own].map(|viewer| eye(&viewer, config));
+        // It puts the zone there from where it sees the place: as it does that, or in the
+        // end.
+        let eyes = ends.map(|viewer| eye(&viewer, config));
         let from = eyes.into_iter().find(|eye| is_clear(*eye, meant));
         let own_eye = from.unwrap_or(eyes[0]);
         let offset = meant - own_eye;
@@ -1677,18 +1860,25 @@ impl<'a> Thinker<'a> {
             anchor: anchor.into(),
             radius: radius.min(config.zone_max_radius),
         };
+        let zone = Some(zone);
         Plan {
-            zone: Some(zone),
+            event: Some(ZoneEvent { tick, zone }),
             ..plan
         }
     }
+}
+
+/// The zone that a plan places, and when.
+fn placed(plan: &Plan) -> Option<(u16, Zone)> {
+    let event = plan.event?;
+    Some((event.tick, event.zone?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{CAMPUS, CONFIG, OFFICE};
-    use crate::state::Bullet;
+    use crate::state::{Bullet, Watch};
 
     const EAST: i32 = 27000;
     const WEST: i32 = 9000;
@@ -2070,8 +2260,8 @@ mod tests {
                 let (memory, mut lessons) = (Memory::new(&state, 0), Lessons::decode(&[], 2));
                 let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &skill);
                 let plan = bot.fight(&bot.target_at(1), Style::Peeker);
-                let meant = plan.zone.unwrap();
-                let zone = thinker.blunder(&bot, plan).zone.unwrap();
+                let meant = plan.zone().unwrap();
+                let zone = thinker.blunder(&bot, plan).zone().unwrap();
                 off += Vector::from(zone.anchor).distance(meant.anchor.into()) / 40.0;
                 radius += zone.radius / 40.0;
             }
@@ -2083,6 +2273,101 @@ mod tests {
         }
         // An average player is off by half a metre at 12 m, and not by a body.
         assert!((0.1..1.0).contains(&average.0), "{average:?}");
+    }
+
+    /// What the bot makes of a state if it is sure where the enemy is.
+    fn thinking<T>(sim: &Sim, state: &State, think: impl Fn(&Thinker, &Bot) -> T) -> T {
+        let enemy = Vector::from(state.players[1].pos);
+        let seen = crate::bot::view(sim, state, 0);
+        let bot = Bot::new(sim, &seen, 0, 1);
+        let mut mind = Mind::new(sim, &seen);
+        let patch = sim.nav.patch_at(enemy).unwrap();
+        mind.opponents[1].belief = Belief::at(patch, sim.nav.patches().len());
+        let mut lessons = Lessons::decode(&[], 2);
+        let memory = Memory::new(&seen, 0);
+        let thinker = Thinker::new(&bot, &memory, &mut mind, &mut lessons, &Skill::AVERAGE);
+        think(&thinker, &bot)
+    }
+
+    #[test]
+    fn with_nobody_to_expect_it_walks_the_whole_slice_and_drops_its_zone_for_that() {
+        let sim = sim();
+        let watch = Watch {
+            zone: Zone {
+                anchor: [-15.0, 1.0, 13.5],
+                radius: 1.0,
+            },
+            dedicated: 60,
+        };
+        // Whoever is in the far corner cannot be here soon, and the way leads along the
+        // corridor.
+        let far = [16.0, 0.0, -16.5];
+        let march = |watch, enemy| {
+            let mut state = duel(&sim, WEST, enemy);
+            state.players[0].watch = watch;
+            thinking(&sim, &state, |thinker, bot| {
+                let route = bot.way_to(IN_THE_EAST);
+                thinker.march(bot, &route, 1.0, false)
+            })
+        };
+        let plan = march(None, far);
+        assert_eq!((plan.event, plan.frames.len()), (None, 60));
+        let plan = march(Some(watch), far);
+        let dropped = ZoneEvent {
+            tick: 0,
+            zone: None,
+        };
+        assert_eq!((plan.event, plan.frames.len()), (Some(dropped), 60));
+        assert!(plan.frames.iter().all(|frame| !frame.is_idle()));
+        // Towards somebody in the corridor it stops for a zone.
+        assert!(march(None, IN_THE_EAST).zone().is_some());
+    }
+
+    #[test]
+    fn it_finds_places_to_watch_from_afar() {
+        let sim = Sim::new(CONFIG, crate::fixtures::HEADQUARTERS).unwrap();
+        let mut found = 0;
+        // From places all over the map.
+        for patch in sim.nav.patches().iter().step_by(40) {
+            let other = &sim.spawns[0];
+            let enemy = Vector::from(other.pos);
+            let mut state = State::decode(&sim.initial_state(2, 0).unwrap()).unwrap();
+            state.players[0].pos = patch.feet.into();
+            state.players[1].pos = other.pos;
+            found += u32::from(thinking(&sim, &state, |thinker, bot| {
+                let Some((feet, value)) = thinker.lookout(bot) else {
+                    return false;
+                };
+                assert!(value > 0.0 && value <= 1.0, "{value}");
+                // Something on their way shows there from far away.
+                let viewer = someone_at(feet, &bot.own);
+                let way = bot.way_to(other.pos);
+                let is_far_and_seen = |point: &Vector| {
+                    let distance = point.distance(feet);
+                    (LINE[0]..=LINE[1]).contains(&distance) && bot.is_seen_at(*point, &viewer)
+                };
+                let reach = thinker.ways.from(enemy).map(|(_, feet)| feet);
+                assert!(reach.chain(way).any(|point| is_far_and_seen(&point)));
+                true
+            }));
+        }
+        assert!(found > 0);
+    }
+
+    #[test]
+    fn its_zone_makes_up_for_what_it_does_not_know_about_the_place() {
+        let sim = sim();
+        // A point would do for the smallest zone, but it only knows the patch.
+        let state = duel(&sim, WEST, IN_THE_EAST);
+        let sure = thinking(&sim, &state, |thinker, bot| {
+            let viewer = Player {
+                yaw: EAST,
+                ..bot.own
+            };
+            thinker.aim(bot, &viewer, &[]).1
+        });
+        assert!(sure > sim.config.zone_min_radius, "{sure}");
+        assert!(sure <= sim.config.zone_max_radius, "{sure}");
     }
 
     #[test]
@@ -2098,7 +2383,7 @@ mod tests {
             assert_eq!((&a.haunts, a.returns), (&b.haunts, b.returns));
         }
         // No such goal, no such player, no such place, and too short.
-        for (index, value) in [(0, 5), (1, 3), (7, 0x7f), (6, 0xff)] {
+        for (index, value) in [(0, 6), (1, 3), (7, 0x7f), (6, 0xff)] {
             let mut wrong = bytes.clone();
             wrong[index] = value;
             wrong[6] |= if index == 7 { 0x80 } else { 0 };

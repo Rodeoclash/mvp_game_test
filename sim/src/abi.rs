@@ -11,10 +11,11 @@ use std::mem::MaybeUninit;
 use std::{ptr, slice};
 
 use crate::error::SimError;
+use crate::plan::Zone;
 use crate::state::{State, put_vector};
 use crate::{AimTicks, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 15;
+const ABI_VERSION: u32 = 16;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -88,25 +89,54 @@ pub extern "C" fn sim_turn_cap() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
 }
 
-/// Outputs, as `4 x u32`, little-endian, for how many ticks a zone of `radius` has to
-/// be on the same target before it fires at it. First for one that goes up after so many
-/// `frames` of a plan, and a target in the middle of the view. Then the same for one that
-/// the whole slice is given to, like one that is carried over from the slice before. Then
-/// at its worst, whatever the radius: for the largest zone, put up in the last tick, and a
-/// target at the edge of the view. Last how many ticks of the slice are left after the
-/// `frames`, and so given to the zone.
+/// Outputs, as `5 x u32` and then `f32`, little-endian, for how many ticks a zone of
+/// `radius` around the point `x`, `y`, `z` has to be on the same target before it fires at
+/// it, for the player at index `player` from where it is in the state:
+///
+/// - if it goes up after so many `frames` of a plan, for one who stands, and a target in
+///   the middle of the view,
+/// - the same for one who walks, slowed by the zone but not in a burst,
+/// - the same as the first if the whole slice is given to it, like to a zone that is
+///   carried over from the slice before,
+/// - at its worst, for a scale: for the largest zone 50 m away, put up in the last tick,
+///   for one who walks, and a target at the edge of the view, but not less than the second.
+///
+/// Then how many ticks of the slice are left after the `frames`, and so given to the zone,
+/// and how many metres it is from the eye to the point.
+///
+/// # Safety
+///
+/// `state_ptr` must be valid for reads of `state_len` bytes.
 #[unsafe(no_mangle)]
-pub extern "C" fn sim_aim_ticks(radius: f32, frames: u32) -> u32 {
-    status(with_sim(|sim| sim.aim_ticks(radius, frames)).map(|ticks| {
-        let AimTicks {
-            now,
-            whole,
-            worst,
-            dedicated,
-        } = ticks;
-        let ticks = [now, whole, worst, dedicated];
-        OUTPUT.set(ticks.map(u32::to_le_bytes).concat());
-    }))
+#[allow(clippy::too_many_arguments, reason = "C passes no structs here")]
+pub unsafe extern "C" fn sim_aim_ticks(
+    state_ptr: *const u8,
+    state_len: usize,
+    player: u32,
+    frames: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    radius: f32,
+) -> u32 {
+    // SAFETY: the caller guarantees the range is readable.
+    let state = unsafe { slice::from_raw_parts(state_ptr, state_len) };
+    let anchor = [x, y, z];
+    let zone = Zone { anchor, radius };
+    status(
+        with_sim(|sim| sim.aim_ticks(state, player, frames, &zone)).map(|ticks| {
+            let AimTicks {
+                now,
+                walking,
+                whole,
+                worst,
+                dedicated,
+                distance,
+            } = ticks;
+            let ticks = [now, walking, whole, worst, dedicated].map(u32::to_le_bytes);
+            OUTPUT.set([ticks.as_flattened(), &distance.to_le_bytes()].concat());
+        }),
+    )
 }
 
 /// Outputs where the others went in a slice, as far as the player at index `player` is
@@ -212,11 +242,12 @@ pub unsafe extern "C" fn sim_grenade_path(
     )
 }
 
-/// Outputs, as `3 x u32`, little-endian, what a plan so far makes of the time that
-/// the player has banked: the banked ticks that it has not spent, the largest view
-/// delta of its next frame in centidegrees, and the ticks that it would bank for the
-/// next slice if nothing were added. A plan without frames asks about the state
-/// itself, which may also come from [`sim_preview`].
+/// Outputs, as `3 x u32` and then `f32`, little-endian, what a plan so far makes of the
+/// time that the player has banked: the banked ticks that it has not spent, the largest
+/// view delta of its next frame in centidegrees, and the ticks that it would bank for the
+/// next slice if nothing were added. Then how fast the next frame walks, in metres per
+/// second, in a burst or not, with a zone up or not. A plan without frames asks about the
+/// state itself, which may also come from [`sim_preview`].
 ///
 /// # Safety
 ///
@@ -241,8 +272,10 @@ pub unsafe extern "C" fn sim_burst(
             left,
             turn_cap,
             banks,
+            speed,
         } = burst;
-        OUTPUT.set([left, turn_cap, banks].map(u32::to_le_bytes).concat());
+        let ticks = [left, turn_cap, banks].map(u32::to_le_bytes);
+        OUTPUT.set([ticks.as_flattened(), &speed.to_le_bytes()].concat());
     }))
 }
 
@@ -353,8 +386,9 @@ pub unsafe extern "C" fn sim_resolve(
 
 /// Advances one player by exactly the frames in its plan. Outputs,
 /// little-endian: `u32 state_len`, the encoded state, in which the player has
-/// banked what the plan left of it, `u8` 0 or 1 for whether the plan's zone, or else the
-/// one that is still up, is live in that state, then that player's trace.
+/// banked what the plan left of it, `u8` 0 or 1 for whether the zone that is up in that
+/// state is live there, then that player's trace. An event of the plan has happened in the
+/// state if its tick is not past the number of frames.
 ///
 /// # Safety
 ///
@@ -472,7 +506,11 @@ mod tests {
             let bytes = [0u8; 2];
             let (ptr, len) = (bytes.as_ptr(), bytes.len());
             assert_eq!(sim_initial_state(1, 0), 1);
-            assert_eq!(sim_aim_ticks(1.0, 0), 1);
+            // SAFETY: `ptr` is valid for `len` bytes.
+            assert_eq!(
+                unsafe { sim_aim_ticks(ptr, len, 0, 0, 0.0, 0.0, 0.0, 1.0) },
+                1
+            );
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_trails(ptr, len, 0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
@@ -730,20 +768,36 @@ mod tests {
     fn aim_ticks_are_output_for_now_the_whole_slice_and_at_their_worst() {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
-            for (radius, frames, now, whole) in [
-                (0.5, 0, 2u32, 2u32),
-                (0.5, 30, 8, 2),
-                (0.5, 59, 14, 2),
-                (2.25, 30, 11, 5),
-                (4.0, 45, 17, 8),
+            let state = Sim::new(CONFIG, MAP).unwrap().initial_state(1, 0).unwrap();
+            let [x, y, z] = State::decode(&state).unwrap().players[0].pos;
+            let aim = |state: &[u8], player, frames, metres: f32, radius| {
+                let (ptr, len) = (state.as_ptr(), state.len());
+                // SAFETY: the slice is readable.
+                unsafe { sim_aim_ticks(ptr, len, player, frames, x, y + 1.6, z - metres, radius) }
+            };
+            // 14, 3 for every 10 m, 6 for the middle size, and less 12 for a whole slice.
+            // Walking adds 3.
+            for (radius, frames, metres, now, walking, whole, worst) in [
+                (0.5, 0, 0.5, 2u32, 5u32, 2u32, 48u32),
+                (0.5, 0, 10.0, 5, 8, 5, 48),
+                (0.5, 30, 10.0, 11, 14, 5, 48),
+                (0.5, 59, 40.0, 26, 29, 14, 48),
+                (2.25, 30, 20.0, 20, 23, 14, 48),
+                (4.0, 59, 100.0, 56, 59, 44, 59),
             ] {
-                assert_eq!(sim_aim_ticks(radius, frames), 0);
-                let expected = [now, whole, 24, 60 - frames].map(u32::to_le_bytes);
-                assert_eq!(output(), expected.concat());
+                assert_eq!(aim(&state, 0, frames, metres, radius), 0);
+                let output = output();
+                let expected = [now, walking, whole, worst, 60 - frames].map(u32::to_le_bytes);
+                assert_eq!(output[..20], *expected.as_flattened(), "{radius} {frames}");
+                let distance = f32::from_le_bytes(output[20..].try_into().unwrap());
+                assert!((distance - metres).abs() < 1e-3);
             }
-            assert_eq!(sim_aim_ticks(4.5, 0), 12);
+            assert_eq!(aim(&state, 0, 0, 1.0, 4.5), 12);
+            assert_eq!(aim(&state, 0, 0, f32::NAN, 1.0), 12);
+            assert_eq!(aim(&state, 1, 0, 1.0, 1.0), 11);
+            assert_eq!(aim(&state[1..], 0, 0, 1.0, 1.0), 4);
             for frames in [60, u32::MAX] {
-                assert_eq!(sim_aim_ticks(1.0, frames), 13);
+                assert_eq!(aim(&state, 0, frames, 1.0, 1.0), 13);
             }
         });
     }
@@ -776,9 +830,9 @@ mod tests {
             let frames = |header: &[u8], count: usize, frame: [u8; 7]| {
                 [header, frame.repeat(count).as_slice()].concat()
             };
-            let zone = |count, radius: f32| {
+            let zone = |count, tick, radius: f32| {
                 let anchor_and_radius = [0.0, 0.0, 0.0, radius].map(f32::to_le_bytes);
-                [&[count, 0, 1], anchor_and_radius.as_flattened()].concat()
+                [&[count, 0, 1, tick, 0], anchor_and_radius.as_flattened()].concat()
             };
             // 900 centidegrees to the left.
             let fast = [1, 0, 0, 0, 0, 0, 0x84, 0x03, 0, 0];
@@ -790,9 +844,12 @@ mod tests {
                 (&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0], 8),
                 (&[1, 0, 0, 0, 0, 4, 0, 0, 0, 0], 9),
                 (&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
-                (&zone(0, 0.0), 12),
-                (&frames(&zone(59, 4.0), 59, [0; 7]), 0),
-                (&frames(&zone(60, 4.0), 60, [0; 7]), 13),
+                (&zone(0, 0, 0.0), 12),
+                (&frames(&zone(60, 59, 4.0), 60, [0; 7]), 0),
+                (&frames(&zone(60, 60, 4.0), 60, [0; 7]), 13),
+                (&[0, 0, 2, 59, 0], 0),
+                (&[0, 0, 2, 60, 0], 13),
+                (&[0, 0, 3], 5),
                 (&frames(&[2, 0, 0], 2, [0, 0, 2, 0, 0, 0, 0]), 14),
                 (&fast, 0),
             ] {
@@ -821,16 +878,28 @@ mod tests {
             let throw = [0, 0, 2, 0, 0, 0, 0];
             let plan =
                 |frames: &[[u8; 7]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
-            for (player, frames, expected) in [
-                (0, &[][..], [2u32, 900, 60]),
-                (0, &[walk, [0; 7]], [1, 900, 59]),
-                (0, &[turn, throw], [0, 600, 58]),
-                (0, &[walk; 3], [0, 600, 57]),
-                (1, &[walk], [0, 600, 59]),
+            let output_of = |ticks: [u32; 3], speed: f32| {
+                let ticks = ticks.map(u32::to_le_bytes);
+                [ticks.as_flattened(), &speed.to_le_bytes()].concat()
+            };
+            for (player, frames, ticks, speed) in [
+                (0, &[][..], [2, 900, 60], 10.5),
+                (0, &[walk, [0; 7]], [1, 900, 59], 10.5),
+                (0, &[turn, throw], [0, 600, 58], 7.0),
+                (0, &[walk; 3], [0, 600, 57], 7.0),
+                (1, &[walk], [0, 600, 59], 7.0),
             ] {
                 assert_eq!(burst(&state, player, &plan(frames)), 0);
-                assert_eq!(output(), expected.map(u32::to_le_bytes).concat());
+                assert_eq!(output(), output_of(ticks, speed));
             }
+            // A zone after three ticks halves the walk from then on.
+            let zone = [1.0, 1.0, 1.0, 1.0].map(f32::to_le_bytes);
+            let zone = [&[0, 0, 1, 3, 0], zone.as_flattened()].concat();
+            assert_eq!(burst(&state, 0, &zone), 0);
+            assert_eq!(output(), output_of([2, 900, 3], 10.5));
+            let zone = [&[0, 0, 1, 0], &zone[4..]].concat();
+            assert_eq!(burst(&state, 0, &zone), 0);
+            assert_eq!(output(), output_of([2, 900, 0], 5.25));
             assert_eq!(burst(&state, 0, &[1, 0, 0]), 5);
             assert_eq!(burst(&state, 2, &plan(&[])), 11);
             assert_eq!(burst(&state[1..], 0, &plan(&[])), 4);

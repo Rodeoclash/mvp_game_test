@@ -230,7 +230,7 @@ fn leap_out(start: Vector, yaw: i32) -> Vector {
     };
     let ticks = SIM.ticks_per_slice() as usize;
     let plan = Plan {
-        zone: None,
+        event: None,
         frames: vec![frame; ticks],
     };
     let mut bytes = state.encode();
@@ -289,7 +289,7 @@ fn a_player_walks_from_every_spawn_to_the_objective() {
                         ..Frame::default()
                     };
                     let plan = Plan {
-                        zone: None,
+                        event: None,
                         frames: vec![frame; (ticks.ceil() as usize).min(60)],
                     };
                     let next = SIM.resolve(&state.encode(), &plan.encode()).unwrap().state;

@@ -7,7 +7,7 @@ use common::{
     separation, sim,
 };
 use fps_sim::SimError;
-use fps_sim::plan::Frame;
+use fps_sim::plan::{Frame, Zone};
 use fps_sim::state::{Player, State};
 use fps_sim::trace::EventKind;
 use proptest::collection::vec;
@@ -55,16 +55,22 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
     })
 }
 
-/// A plan that then watches a place in the middle of the arena for at least a tick.
+/// A plan that at any time places a zone in the middle of the arena, or now and then
+/// drops the one that is up.
 fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     let anchor = (-5f32..5.0, 0f32..2.0, -9f32..3.0);
-    (valid_plan(), anchor, 0.5f32..=4.0).prop_map(|(mut plan, (x, y, z), radius)| {
-        plan.frames.truncate(TICKS - 1);
-        plan.watch([x, y, z], radius)
+    let zone = (anchor, 0.5f32..=4.0).prop_map(|((x, y, z), radius)| Zone {
+        anchor: [x, y, z],
+        radius,
+    });
+    let zone = prop::option::weighted(0.8, zone);
+    (valid_plan(), 0..TICKS as u16, zone).prop_map(|(plan, tick, zone)| Plan {
+        event: Some((tick, zone)),
+        ..plan
     })
 }
 
-/// A plan that watches a place and throws a grenade at any time before that.
+/// Such a plan that throws a grenade at any time.
 fn valid_plan_with_throw() -> impl Strategy<Value = Plan> {
     let position = any::<prop::sample::Index>();
     (valid_plan_with_zone(), position).prop_map(|(mut plan, position)| {
@@ -315,6 +321,7 @@ proptest! {
                     }
                     prop_assert_eq!(alone.pos, together.pos);
                     prop_assert_eq!(alone.zone_live, together.zone_live);
+                    prop_assert_eq!(alone.zone_up, together.zone_up);
                 }
             }
             state = after;
@@ -336,12 +343,14 @@ proptest! {
         let start = sim.preview(&start.encode(), 0, &before.encode()).unwrap().state;
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
-        // The zone goes up after the second part.
+        // What happens to the zone is in the first part, and in the state from then on.
         let part =
-            |frames: &[Frame], zone| Plan { frames: frames.to_vec(), zone }.encode();
-        let (first, second) = plan.frames.split_at(split.index(plan.frames.len() + 1));
-        let first = sim.preview(&start, 0, &part(first, None)).unwrap();
-        let second = sim.preview(&first.state, 0, &part(second, plan.zone)).unwrap();
+            |frames: &[Frame], event| Plan { frames: frames.to_vec(), event }.encode();
+        let count = plan.frames.len();
+        let tick = plan.event.map_or(0, |(tick, _)| usize::from(tick)).min(count);
+        let (first, second) = plan.frames.split_at(tick + split.index(count - tick + 1));
+        let first = sim.preview(&start, 0, &part(first, plan.event)).unwrap();
+        let second = sim.preview(&first.state, 0, &part(second, None)).unwrap();
         prop_assert_eq!(second.state, whole.state);
         prop_assert_eq!(second.zone_live, whole.zone_live);
         let mut points = decode_trace(&first.trace);

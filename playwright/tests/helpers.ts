@@ -204,7 +204,7 @@ export async function placeZone(page: Page): Promise<void> {
   await expect(page.getByTestId("zone-status")).toHaveText("live");
 }
 
-/** Takes back the zone that ends the plan. */
+/** Takes back the zone of the plan, or drops the one from the last slice. */
 export async function takeBackZone(page: Page): Promise<void> {
   await fakeLock(page);
   await page.mouse.down({ button: "right" });

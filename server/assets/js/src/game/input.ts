@@ -96,7 +96,6 @@ export function listen(
 
   // These leave the held keys alone, as the mouse buttons do.
   const actions: Record<string, () => Refusal | null | undefined> = {
-    KeyE: () => session()?.reuseZone(),
     KeyG: () => session()?.toggleThrow(),
     KeyT: () => {
       session()?.toggleTrails();
@@ -136,7 +135,6 @@ export function listen(
     } else if (
       event.repeat ? event.code === "Space" : keyboard.press(event.code)
     ) {
-      if (!event.repeat) report(session()?.walkRefusal);
       // Stops Space from scrolling the page.
       event.preventDefault();
     }
@@ -176,7 +174,7 @@ export function listen(
   document.addEventListener("mousemove", (event) => {
     if (!isPointerLocked(canvas)) return;
     const scale = options.mouseSensitivity();
-    report(session()?.turn(-event.movementX * scale, -event.movementY * scale));
+    session()?.turn(-event.movementX * scale, -event.movementY * scale);
   });
 }
 

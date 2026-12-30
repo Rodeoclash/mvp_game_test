@@ -1,7 +1,11 @@
 //! One player's input for a slice.
 //!
-//! Little-endian: `u16 frame_count`, `has_zone: u8` (0 or 1), then with a zone
-//! `anchor: 3 x f32` and `radius: f32`, then the frames.
+//! Little-endian: `u16 frame_count`, `event: u8`, then what belongs to the event, then the
+//! frames. The event is what the plan does with the player's zone, at most one thing:
+//!
+//! - 0: nothing.
+//! - 1: it places one, `tick: u16`, `anchor: 3 x f32`, `radius: f32`.
+//! - 2: it drops the one that is up, `tick: u16`.
 //!
 //! A frame is `forward: i8`, `strafe: i8`, `flags: u8` (bit 0 = jump, bit 1 = throw a
 //! grenade), `yaw_delta: i16`, `pitch_delta: i16` in centidegrees. Positive yaw turns
@@ -11,9 +15,11 @@
 //! Every frame takes one tick, and its turn is capped. Frames missing up to the end of
 //! the slice mean "stand still".
 //!
-//! The zone ends the plan: it goes up in the tick after the last frame, which has to be
-//! one of the slice, and stays up. It outlasts the slice, until a later plan has a frame
-//! that is not idle, or a zone of its own. So a plan of nothing holds the zone that is up.
+//! The event happens as its tick begins, counted from 0, before the frame of that tick is
+//! played. It has to be a tick of the slice, and may come after the last frame. A zone
+//! stays up over the end of the slice, whatever its player does, until an event drops it
+//! or places another one. While it is up, the player walks more slowly. To drop a zone
+//! without having one does nothing.
 //!
 //! A frame of zeros is idle. The state says how many ticks a player has banked by
 //! being idle without a zone in the slice before, and that many frames of its plan, the
@@ -25,8 +31,12 @@ use crate::error::SimError;
 use crate::state::put_vector;
 
 pub const HEADER_LEN: usize = 3;
-pub const ZONE_LEN: usize = 16;
+pub const PLACE_LEN: usize = 18;
+pub const DROP_LEN: usize = 2;
 pub const FRAME_LEN: usize = 7;
+
+const PLACE: u8 = 1;
+const DROP: u8 = 2;
 
 const JUMP: u8 = 1;
 const THROW: u8 = 2;
@@ -47,6 +57,8 @@ pub struct Frame {
 pub struct Input {
     pub frame: Frame,
     pub is_burst: bool,
+    /// Whether it has a zone up, which slows its walk.
+    pub is_watching: bool,
 }
 
 /// A circle in the world to watch from wherever the player stands.
@@ -56,9 +68,17 @@ pub struct Zone {
     pub radius: f32,
 }
 
+/// What a plan does with the player's zone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneEvent {
+    pub tick: u16,
+    /// The zone that it places, or `None` to drop the one that is up.
+    pub zone: Option<Zone>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
-    pub zone: Option<Zone>,
+    pub event: Option<ZoneEvent>,
     pub frames: Vec<Frame>,
 }
 
@@ -110,13 +130,24 @@ fn floats<const N: usize>(bytes: &[u8]) -> [f32; N] {
 }
 
 impl Plan {
+    /// The zone that it places.
+    pub fn zone(&self) -> Option<Zone> {
+        self.event.and_then(|event| event.zone)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEADER_LEN + ZONE_LEN + FRAME_LEN * self.frames.len());
+        let mut bytes = Vec::with_capacity(HEADER_LEN + PLACE_LEN + FRAME_LEN * self.frames.len());
         bytes.extend((self.frames.len() as u16).to_le_bytes());
-        bytes.push(self.zone.is_some().into());
-        if let Some(Zone { anchor, radius }) = self.zone {
-            put_vector(&mut bytes, anchor);
-            bytes.extend(radius.to_le_bytes());
+        match self.event {
+            None => bytes.push(0),
+            Some(ZoneEvent { tick, zone }) => {
+                bytes.push(if zone.is_some() { PLACE } else { DROP });
+                bytes.extend(tick.to_le_bytes());
+                if let Some(Zone { anchor, radius }) = zone {
+                    put_vector(&mut bytes, anchor);
+                    bytes.extend(radius.to_le_bytes());
+                }
+            }
         }
         for frame in &self.frames {
             let flag = |set: bool, bit: u8| if set { bit } else { 0 };
@@ -137,35 +168,46 @@ impl Plan {
     ) -> Result<(Plan, &'a [u8]), SimError> {
         let encoding = SimError::BadPlanEncoding;
         let (header, body) = bytes.split_first_chunk::<HEADER_LEN>().ok_or(encoding)?;
-        let [count0, count1, has_zone] = *header;
-        let (zone, body) = match has_zone {
+        let [count0, count1, event] = *header;
+        let (event, body) = match event {
             0 => (None, body),
-            1 => {
-                let (zone, rest) = body.split_first_chunk::<ZONE_LEN>().ok_or(encoding)?;
+            PLACE => {
+                let (event, rest) = body.split_first_chunk::<PLACE_LEN>().ok_or(encoding)?;
+                let ([tick0, tick1], zone) = event.split_first_chunk().expect("it is longer");
                 let [x, y, z, radius] = floats(zone);
                 let anchor = [x, y, z];
-                (Some(Zone { anchor, radius }), rest)
+                let event = ZoneEvent {
+                    tick: u16::from_le_bytes([*tick0, *tick1]),
+                    zone: Some(Zone { anchor, radius }),
+                };
+                (Some(event), rest)
+            }
+            DROP => {
+                let (tick, rest) = body.split_first_chunk::<DROP_LEN>().ok_or(encoding)?;
+                let event = ZoneEvent {
+                    tick: u16::from_le_bytes(*tick),
+                    zone: None,
+                };
+                (Some(event), rest)
             }
             _ => return Err(encoding),
         };
         let count = usize::from(u16::from_le_bytes([count0, count1]));
         let (frames, rest) = body.split_at_checked(FRAME_LEN * count).ok_or(encoding)?;
         let (frames, _) = frames.as_chunks();
-        let ticks = usize::from(config.ticks_per_slice);
-        if count > ticks {
+        if count > usize::from(config.ticks_per_slice) {
             return Err(SimError::PlanTooLong);
         }
-        if let Some(Zone { anchor, radius }) = zone {
-            let is_finite = anchor.iter().all(|value| value.is_finite());
-            if !is_finite || !config.is_zone_radius(radius) {
+        if let Some(ZoneEvent { tick, zone }) = event {
+            if zone.is_some_and(|zone| !zone.is_valid(config)) {
                 return Err(SimError::PlanBadZone);
             }
-            if count == ticks {
+            if tick >= config.ticks_per_slice {
                 return Err(SimError::PlanNoTimeForZone);
             }
         }
         let mut plan = Plan {
-            zone,
+            event,
             frames: Vec::with_capacity(count),
         };
         let mut throws = false;
@@ -196,24 +238,22 @@ impl Plan {
     /// neither does anything nor has a zone up. `is_watching` says whether one is up as
     /// the slice begins.
     pub fn banks(&self, is_watching: bool, config: &Config) -> u16 {
-        let is_busy = |frame: &Frame| !frame.is_idle();
-        let begins = if is_watching {
-            // It has that zone up until then.
-            self.frames.iter().position(is_busy)
-        } else {
-            Some(0)
+        let is_up = |tick: u16| match self.event {
+            Some(event) if event.tick <= tick => event.zone.is_some(),
+            _ => is_watching,
         };
-        let Some(begins) = begins else {
-            return 0;
+        let is_idle = |tick: u16| {
+            let frame = self.frames.get(usize::from(tick));
+            frame.is_none_or(Frame::is_idle)
         };
-        let rest = &self.frames[begins..];
-        let idle = rest.len() - rest.iter().filter(|frame| is_busy(frame)).count();
-        let left = if self.zone.is_none() {
-            usize::from(config.ticks_per_slice) - self.frames.len()
-        } else {
-            0
-        };
-        (idle + left) as u16
+        let ticks = 0..config.ticks_per_slice;
+        ticks.filter(|tick| is_idle(*tick) && !is_up(*tick)).count() as u16
+    }
+}
+
+impl Zone {
+    pub fn is_valid(&self, config: &Config) -> bool {
+        self.anchor.iter().all(|value| value.is_finite()) && config.is_zone_radius(self.radius)
     }
 }
 
@@ -270,13 +310,26 @@ mod tests {
 
     fn plan(frames: &[Frame]) -> Vec<u8> {
         let frames = frames.to_vec();
-        Plan { zone: None, frames }.encode()
+        let event = None;
+        Plan { event, frames }.encode()
+    }
+
+    fn placed_at(tick: u16, anchor: [f32; 3], radius: f32) -> Option<ZoneEvent> {
+        let zone = Some(Zone { anchor, radius });
+        Some(ZoneEvent { tick, zone })
+    }
+
+    fn dropped_at(tick: u16) -> Option<ZoneEvent> {
+        Some(ZoneEvent { tick, zone: None })
+    }
+
+    fn with_event(frames: &[Frame], event: Option<ZoneEvent>) -> Vec<u8> {
+        let frames = frames.to_vec();
+        Plan { event, frames }.encode()
     }
 
     fn plan_with_zone(frames: &[Frame], anchor: [f32; 3], radius: f32) -> Vec<u8> {
-        let zone = Some(Zone { anchor, radius });
-        let frames = frames.to_vec();
-        Plan { zone, frames }.encode()
+        with_event(frames, placed_at(0, anchor, radius))
     }
 
     fn check(bytes: &[u8]) -> Result<(), SimError> {
@@ -300,9 +353,11 @@ mod tests {
         let bytes = [1, 0, 0, 1, 0xff, 1, 0x02, 0x01, 0xfe, 0xff];
         assert_eq!(plan(&[frame]), bytes);
         assert_eq!(plan(&[THROW]), [1, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
-        let zone = plan_with_zone(&[], [1.0, -2.0, 3.5], 0.75);
+        let zone = with_event(&[], placed_at(258, [1.0, -2.0, 3.5], 0.75));
         let floats = [1f32, -2.0, 3.5, 0.75].map(f32::to_le_bytes);
-        assert_eq!(zone, [&[0, 0, 1], floats.as_flattened()].concat());
+        assert_eq!(zone, [&[0, 0, 1, 2, 1], floats.as_flattened()].concat());
+        let dropped = with_event(&[THROW], dropped_at(258));
+        assert_eq!(dropped, [1, 0, 2, 2, 1, 0, 0, 2, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -311,9 +366,9 @@ mod tests {
         let trailing = [&whole[..], &[0]].concat();
         let extra_frame = [&whole[..], &[0; FRAME_LEN]].concat();
         let with_zone = plan_with_zone(&[IDLE; 2], [1.0; 3], 1.0);
-        let relabelled = |bytes: &[u8], has_zone| {
+        let relabelled = |bytes: &[u8], event| {
             let mut bytes = bytes.to_vec();
-            bytes[2] = has_zone;
+            bytes[2] = event;
             bytes
         };
         for bytes in [
@@ -323,38 +378,41 @@ mod tests {
             &whole[..HEADER_LEN + FRAME_LEN],
             &trailing,
             &extra_frame,
-            &with_zone[..HEADER_LEN + ZONE_LEN - 1],
+            &with_zone[..HEADER_LEN + PLACE_LEN - 1],
             &with_zone[..with_zone.len() - 1],
-            &relabelled(&with_zone, 2),
+            &relabelled(&with_zone, 3),
             &relabelled(&whole, 1),
+            &relabelled(&whole, 2),
         ] {
             assert_eq!(check(bytes), Err(SimError::BadPlanEncoding));
         }
         // Without its zone, those bytes are read as frames.
-        assert!(check(&relabelled(&with_zone, 0)).is_err());
+        for event in [0, 2] {
+            assert!(check(&relabelled(&with_zone, event)).is_err());
+        }
     }
 
     #[test]
     fn plans_are_decoded_in_order() {
         let config = Config::parse(CONFIG).unwrap();
-        let zone = Zone {
-            anchor: [1.0, -2.0, 3.5],
-            radius: 0.75,
-        };
         let plans = [
             Plan {
-                zone: Some(zone),
+                event: placed_at(2, [1.0, -2.0, 3.5], 0.75),
                 frames: vec![turn(-600, 0), WALK, THROW],
             },
             Plan::default(),
             Plan {
-                zone: None,
+                event: dropped_at(7),
                 frames: vec![turn(258, -2)],
             },
         ];
         let bytes = plans.clone().map(|plan| plan.encode()).concat();
         let decode = |count| decode_all(&bytes, vec![0; count].into_iter(), &config);
         assert_eq!(decode(3).unwrap(), plans);
+        assert_eq!(
+            plans.map(|plan| plan.zone().is_some()),
+            [true, false, false]
+        );
         for count in [2, 4] {
             assert_eq!(decode(count), Err(SimError::BadPlanEncoding));
         }
@@ -380,14 +438,16 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_needs_a_tick_after_the_frames_whatever_its_size() {
-        for radius in [0.5, 4.0] {
-            // It makes no difference what the frames do.
-            for frame in [IDLE, WALK, turn(1, 0)] {
-                let with = |count| check(&plan_with_zone(&vec![frame; count], [0.0; 3], radius));
-                assert_eq!(with(59), Ok(()));
-                assert_eq!(with(60), Err(SimError::PlanNoTimeForZone));
-                assert_eq!(with(61), Err(SimError::PlanTooLong));
+    fn an_event_has_to_be_in_the_slice_and_may_be_before_or_after_the_last_frame() {
+        for count in [0, 30, 60] {
+            for event in [|tick| placed_at(tick, [0.0; 3], 1.0), dropped_at] {
+                let with = |tick| check(&with_event(&vec![WALK; count], event(tick)));
+                for tick in [0, 30, 59] {
+                    assert_eq!(with(tick), Ok(()));
+                }
+                for tick in [60, u16::MAX] {
+                    assert_eq!(with(tick), Err(SimError::PlanNoTimeForZone));
+                }
             }
         }
     }
@@ -486,24 +546,23 @@ mod tests {
     #[test]
     fn plans_bank_the_idle_ticks_without_a_zone() {
         let config = Config::parse(CONFIG).unwrap();
-        let zone = Some(Zone {
-            anchor: [0.0; 3],
-            radius: 1.0,
-        });
+        let placed = |tick| placed_at(tick, [0.0; 3], 1.0);
         let mixed = vec![IDLE, IDLE, turn(1, 0), IDLE, THROW, WALK, IDLE];
         // Without a zone at the start, and with one.
-        for (zone, frames, expected) in [
+        for (event, frames, expected) in [
             (None, vec![], [60, 0]),
             (None, vec![IDLE; 60], [60, 0]),
             (None, vec![WALK; 60], [0, 0]),
-            (None, mixed.clone(), [57, 55]),
-            (zone, mixed, [4, 2]),
-            (zone, vec![], [0, 0]),
-            (zone, vec![WALK; 10], [0, 0]),
+            (None, mixed.clone(), [57, 0]),
+            (placed(0), vec![], [0, 0]),
+            (placed(4), mixed.clone(), [3, 0]),
             // It waits, and then watches.
-            (zone, vec![IDLE; 20], [20, 0]),
+            (placed(20), vec![WALK; 10], [10, 0]),
+            (dropped_at(0), mixed.clone(), [57, 57]),
+            (dropped_at(3), mixed, [57, 55]),
+            (dropped_at(20), vec![], [60, 40]),
         ] {
-            let plan = Plan { zone, frames };
+            let plan = Plan { event, frames };
             let banks = [false, true].map(|is_watching| plan.banks(is_watching, &config));
             assert_eq!(banks, expected, "{plan:?}");
         }
@@ -534,11 +593,13 @@ mod tests {
             check(&plan(&[fast, bad_everything])),
             Err(SimError::PlanTurnRate)
         );
-        let with_zone =
-            |count, radius| check(&plan_with_zone(&vec![fast; count], [0.0; 3], radius));
-        assert_eq!(with_zone(61, 9.0), Err(SimError::PlanTooLong));
-        assert_eq!(with_zone(60, 9.0), Err(SimError::PlanBadZone));
-        assert_eq!(with_zone(60, 4.0), Err(SimError::PlanNoTimeForZone));
-        assert_eq!(with_zone(59, 4.0), Err(SimError::PlanTurnRate));
+        let with_zone = |count, tick, radius| {
+            let event = placed_at(tick, [0.0; 3], radius);
+            check(&with_event(&vec![fast; count], event))
+        };
+        assert_eq!(with_zone(61, 60, 9.0), Err(SimError::PlanTooLong));
+        assert_eq!(with_zone(60, 60, 9.0), Err(SimError::PlanBadZone));
+        assert_eq!(with_zone(60, 60, 4.0), Err(SimError::PlanNoTimeForZone));
+        assert_eq!(with_zone(60, 59, 4.0), Err(SimError::PlanTurnRate));
     }
 }

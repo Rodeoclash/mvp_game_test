@@ -1,5 +1,5 @@
 .sandbox {
-  --moving: #35c46a;
+  --moving: #e6ebf0;
   --turning: #3f8cff;
   --throwing: #ff5fb8;
   --waiting: #f2b632;
@@ -119,16 +119,16 @@
   text-transform: uppercase;
 }
 
-.sandbox-zone-aim::first-letter {
-  text-transform: uppercase;
-}
-
 .sandbox-zone:not([data-held="true"]) ~ .sandbox-zone-hold {
   display: none;
 }
 
 .sandbox-zone[data-zone="holds"],
 .sandbox-zone[data-zone="live"] {
+  color: var(--zone-live);
+}
+
+.sandbox-walk-speed[data-slowed="true"] {
   color: var(--zone-live);
 }
 
@@ -400,6 +400,10 @@ body[data-pointer-locked] .sandbox-hint,
   height: 100%;
 }
 
+.sandbox-segments > * {
+  box-sizing: border-box;
+}
+
 /* A new kind of segment needs a colour here and an entry in the legend. */
 .sandbox [data-kind="moving"] {
   background: var(--moving);
@@ -426,20 +430,22 @@ body[data-pointer-locked] .sandbox-hint,
 }
 
 .sandbox [data-kind="zone"] {
-  background: repeating-linear-gradient(
-    -45deg,
-    var(--zone-live) 0 8px,
-    #1f7a45 8px 12px
-  );
+  background: var(--zone-live);
+}
+
+/* A band along the bottom for as long as a zone is up, whatever else is done. */
+.sandbox-segments [data-watched="true"] {
+  border-bottom: 12px solid var(--zone-live);
+  background-clip: padding-box;
 }
 
 /* A band along the top, as a burst can be of any kind. */
 .sandbox-segments [data-burst="true"] {
-  box-shadow: inset 0 10px 0 var(--burst);
+  box-shadow: inset 0 7px 0 var(--burst);
 }
 
 .sandbox-segments [data-kind="unspent"][data-burst="true"] {
-  box-shadow: inset 0 10px 0 rgb(37 230 255 / 45%);
+  box-shadow: inset 0 7px 0 rgb(37 230 255 / 45%);
 }
 
 .sandbox [data-kind="burst"] {

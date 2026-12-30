@@ -95,7 +95,8 @@ pub fn sim_on_with(name: &str, constants: &[(&str, f64)]) -> Sim {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub frames: Vec<Frame>,
-    pub zone: Option<Zone>,
+    /// The tick, and the zone that it places, or `None` to drop the one that is up.
+    pub event: Option<(u16, Option<Zone>)>,
 }
 
 impl Plan {
@@ -105,9 +106,21 @@ impl Plan {
         self
     }
 
-    /// Puts up a zone after the frames, whether they come before or after this.
+    /// Places a zone after the frames so far. Those that are added later go on under it.
     pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
-        self.zone = Some(Zone { anchor, radius });
+        let zone = Zone { anchor, radius };
+        self.event = Some((self.frames.len() as u16, Some(zone)));
+        self
+    }
+
+    /// The zone that it places.
+    pub fn zone(&self) -> Option<Zone> {
+        self.event.and_then(|(_, zone)| zone)
+    }
+
+    /// Drops the zone that is up after the frames so far.
+    pub fn lower(mut self) -> Plan {
+        self.event = Some((self.frames.len() as u16, None));
         self
     }
 
@@ -133,10 +146,18 @@ impl Plan {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
-        bytes.push(self.zone.is_some().into());
-        if let Some(Zone { anchor, radius }) = self.zone {
-            for value in anchor.into_iter().chain([radius]) {
-                bytes.extend(value.to_le_bytes());
+        match self.event {
+            None => bytes.push(0),
+            Some((tick, None)) => {
+                bytes.push(2);
+                bytes.extend(tick.to_le_bytes());
+            }
+            Some((tick, Some(Zone { anchor, radius }))) => {
+                bytes.push(1);
+                bytes.extend(tick.to_le_bytes());
+                for value in anchor.into_iter().chain([radius]) {
+                    bytes.extend(value.to_le_bytes());
+                }
             }
         }
         for frame in &self.frames {
@@ -546,13 +567,14 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
     let mut plan = || Plan {
         frames: (0..TICKS).map(|_| random.frame()).collect(),
-        zone: None,
+        event: None,
     };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
 }
 
 /// Players 0 and 1 kill players 2 and 3 along the side walls. Those respawn at
-/// the ends of the middle aisle, 34 m apart, and fight there across slices.
+/// the ends of the middle aisle, 34 m apart, and fight there across slices, in the end
+/// as they walk with their zones up.
 fn combat() -> Vec<Vec<Plan>> {
     let strafe_left = Frame { strafe: -1, ..IDLE };
     let north = [0.0, 0.9, -16.0];
@@ -574,13 +596,13 @@ fn combat() -> Vec<Vec<Plan>> {
             forward(60),
             forward(20),
             idle().watch(south, 4.0),
-            idle().hold(strafe_left, 20).watch(north, 1.5),
+            idle().watch(north, 1.5).hold(strafe_left, 20),
         ],
         vec![
             idle(),
             idle().hold(JUMP, 1),
-            forward(10).watch(south, 3.0),
-            idle().watch(north, 1.5),
+            forward(10).watch(south, 3.0).hold(FORWARD, 30),
+            idle().hold(RIGHT, 40),
         ],
     ]
 }
@@ -641,7 +663,8 @@ const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
 /// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
 /// than it otherwise could. Player 1 waits before it puts up a zone, and spends that on
-/// jumps and turns. Player 2 shoots at both, and player 3 banks beside a throw.
+/// jumps and turns, under it and then without it. Player 2 shoots at both, and player 3
+/// banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
     let curve = |yaw_delta| Frame {
         yaw_delta,
@@ -665,6 +688,7 @@ fn burst() -> Vec<Vec<Plan>> {
                 .hold(JUMP, 1)
                 .hold(curve(-BURST_TURN_CAP), 10)
                 .hold(curve(BURST_TURN_CAP), 10)
+                .lower()
                 .hold(RIGHT, 20),
             idle().hold(BACK, 30),
             idle().hold(BACK, 24).hold(FORWARD, 30),
@@ -763,10 +787,18 @@ pub fn informed_plan(
 pub fn decode_plan(bytes: &[u8]) -> Plan {
     let mut reader = Reader(bytes);
     let count = u16::from_le_bytes(reader.bytes());
-    let zone = reader.bool().then(|| Zone {
-        anchor: reader.vector(),
-        radius: f32::from_le_bytes(reader.bytes()),
-    });
+    let event = match reader.u8() {
+        0 => None,
+        kind @ 1..=2 => {
+            let tick = u16::from_le_bytes(reader.bytes());
+            let zone = (kind == 1).then(|| Zone {
+                anchor: reader.vector(),
+                radius: f32::from_le_bytes(reader.bytes()),
+            });
+            Some((tick, zone))
+        }
+        other => panic!("unknown event {other}"),
+    };
     let frames = (0..count)
         .map(|_| {
             let [forward, strafe, flags, yaw0, yaw1, pitch0, pitch1] = reader.bytes();
@@ -782,7 +814,7 @@ pub fn decode_plan(bytes: &[u8]) -> Plan {
         })
         .collect();
     assert!(reader.0.is_empty());
-    Plan { zone, frames }
+    Plan { event, frames }
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no

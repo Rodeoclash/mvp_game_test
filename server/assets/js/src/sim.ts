@@ -1,7 +1,7 @@
 // Mirrors sim/src/abi.rs and server/lib/fps_game/sim.ex. Change them together.
 
 import { fetchOk } from "./http";
-import { dataView, readVec3, type Turn, type Vec3 } from "./wire";
+import { dataView, readVec3, type Turn, type Vec3, type Zone } from "./wire";
 
 const ERROR_NAMES: Record<number, string> = {
   1: "not_initialised",
@@ -65,7 +65,16 @@ interface SimExports {
   ): number;
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
-  sim_aim_ticks(radius: number, frames: number): number;
+  sim_aim_ticks(
+    statePtr: number,
+    stateLen: number,
+    player: number,
+    frames: number,
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+  ): number;
   sim_trails(tracePtr: number, traceLen: number, player: number): number;
   sim_initial_state(playerCount: number, seed: bigint): number;
   sim_aim(
@@ -107,16 +116,20 @@ export interface Burst {
   turnCap: number;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
+  /** Metres per second of the next frame if it walks. */
+  walkSpeed: number;
 }
 
 /** Ticks that a zone has to be on a target before it fires at it. */
 export interface AimTicks {
-  /** For the zone asked about, with the target in the centre of the view. */
+  /** For who stands still, with the target in the centre of the view. */
   now: number;
-  /** The same if the zone had the whole slice. */
-  best: number;
+  /** The same for who walks. */
+  walking: number;
   /** For the worst of all zones, so the same for every one. */
   worst: number;
+  /** Metres from the eye to the anchor, which count in all of these. */
+  distance: number;
 }
 
 /**
@@ -144,7 +157,7 @@ export interface BotPlan {
 export interface Preview {
   state: Uint8Array;
   trace: Uint8Array;
-  /** Whether the plan's zone is live in `state`. */
+  /** Whether the zone that is up at the end of the plan is live in `state`. */
   zoneLive: boolean;
 }
 
@@ -211,16 +224,37 @@ export class Sim {
   }
 
   /**
-   * How long a zone of `radius` metres takes to aim that goes up after `frames` frames.
-   * One that holds from the slice before has all of the slice, so 0 frames.
+   * How long `zone` takes to aim for the player at index `player` from where it is in
+   * `state`, if it goes up after `frames` frames of a slice. One from the slice before
+   * has all of the slice, so 0 frames.
    */
-  aimTicks(radius: number, frames: number): AimTicks {
-    check(this.#exports.sim_aim_ticks(radius, frames));
+  aimTicks(
+    state: Uint8Array,
+    player: number,
+    { anchor, radius }: Zone,
+    frames: number,
+  ): AimTicks {
+    const ptr = this.#copyIn(state);
+    const code = this.#exports.sim_aim_ticks(
+      ptr,
+      state.length,
+      player,
+      frames,
+      anchor.x,
+      anchor.y,
+      anchor.z,
+      radius,
+    );
+    this.#exports.sim_free(ptr, state.length);
+    check(code);
     const view = dataView(this.#outputView());
     return {
       now: view.getUint32(0, true),
-      best: view.getUint32(4, true),
-      worst: view.getUint32(8, true),
+      walking: view.getUint32(4, true),
+      // What it would be with the whole slice sits before the worst, and the ticks
+      // that the zone gets after it.
+      worst: view.getUint32(12, true),
+      distance: view.getFloat32(20, true),
     };
   }
 
@@ -352,6 +386,7 @@ export class Sim {
       left: view.getUint32(0, true),
       turnCap: view.getUint32(4, true),
       banks: view.getUint32(8, true),
+      walkSpeed: view.getFloat32(12, true),
     };
   }
 
@@ -392,8 +427,8 @@ export class Sim {
    * Advances the player at index `player` by exactly the frames in `plan`,
    * without ending the slice. Everyone else stays as they are and blocks the way,
    * and nobody fires. Previewing two plans in turn equals previewing their
-   * concatenation, if both name the same zone. Only the length of each plan is
-   * limited, not the total. A throw is not made.
+   * concatenation. Only the length of each plan is limited, not the total. A throw is
+   * not made.
    */
   preview(state: Uint8Array, player: number, plan: Uint8Array): Preview {
     this.#callWithPlan(this.#exports.sim_preview, state, player, plan);

@@ -27,7 +27,7 @@
 use rapier3d::prelude::Vector;
 
 use crate::bot::{Bot, Style, Target, flat, is_body_in_view, prefixed};
-use crate::config::Config;
+use crate::config::{Aiming, Config};
 use crate::map::Spawn;
 use crate::memory::Memory;
 use crate::plan::{Frame, Plan};
@@ -500,10 +500,10 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
             Tactic::Flank,
             detour.map(|detour| bot.approach(&detour, Style::Peeker)),
         );
-        let gather = Plan {
-            zone: None,
+        let gather = bot.unburdened(Plan {
+            event: None,
             ..bot.hold(ahead, least)
-        };
+        });
         add(Tactic::Gather, Some(gather));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
@@ -529,9 +529,10 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
     let feet = Vector::from(enemy.pos);
     let target = bot.mark_or_middle(&bot.own, feet);
-    let (frames, end) = bot.walk(path, bot.walk_ticks(), Some(target));
-    let mark = bot.mark_or_middle(&end, feet);
-    prefixed(&frames, bot.after(&frames).guard(mark, AIMED_RADIUS))
+    let walk = |bot: &Bot, ticks| bot.walk(path, ticks, Some(target)).0;
+    bot.walks_then(bot.walk_ticks(), true, walk, |there| {
+        there.guard(there.mark_or_middle(&there.own, feet), AIMED_RADIUS)
+    })
 }
 
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
@@ -736,7 +737,12 @@ impl Forecast<'_> {
                 .focus
                 .filter(|focus| usize::from(focus.target) == other_index);
             let share = focus.map_or(0.0, |focus| {
-                let least = config.aim_ticks(config.zone_min_radius, config.ticks_per_slice, 0.0);
+                let least = config.aim_ticks(Aiming {
+                    radius: config.zone_min_radius,
+                    distance: Vector::from(viewer.pos).distance(other.pos.into()),
+                    dedicated: config.ticks_per_slice,
+                    ..Aiming::default()
+                });
                 if focus.has_fired || focus.ticks >= least {
                     1.0
                 } else {
@@ -1112,7 +1118,7 @@ mod tests {
             memory = new_memory;
             let throws = plan.frames.iter().filter(|frame| frame.throw).count();
             assert_eq!(throws, slice as usize);
-            assert!(plan.zone.is_some());
+            assert!(plan.zone().is_some());
         }
     }
 

@@ -1,4 +1,4 @@
-import type { Turn } from "../wire";
+import type { Frame, Turn } from "../wire";
 
 /** The keys that act on one tick. */
 export interface Controls {
@@ -23,12 +23,20 @@ export type TickKind =
   | "airborne"
   | "throwing";
 
-export type SegmentKind = TickKind | "unspent" | "zone";
+export type SegmentKind = TickKind | "unspent";
+
+/** From the tick `start` up to but not including `end`. */
+export interface TickRange {
+  start: number;
+  end: number;
+}
 
 /** A run of ticks of the same kind. */
 export interface Segment {
   kind: SegmentKind;
   ticks: number;
+  /** Whether a zone is up. */
+  isWatched: boolean;
   /** Whether these are burst ticks. Unspent ones would be if they were used. */
   isBurst: boolean;
 }
@@ -41,8 +49,8 @@ export interface Spending {
   bursts: readonly boolean[];
   /** Burst ticks that are left. */
   burstLeft: number;
-  /** Whether a zone gets the rest of the slice. */
-  hasZone: boolean;
+  /** When a zone is up. */
+  watched: TickRange | null;
 }
 
 /** Shortens `turn` to at most `cap`, in the same direction. */
@@ -77,14 +85,15 @@ export function spendsTime(controls: Controls): boolean {
 }
 
 /**
- * What a tick without a throw went to. Turning comes free with anything else that
- * runs the clock, so it only counts when nothing else does. `grounded` is whether
- * the player stood on the ground before the tick.
+ * What the tick of `frame` went to. Turning comes free with anything else that a frame
+ * does, so it only counts when there is nothing else. `grounded` is whether the player
+ * stood on the ground before the tick.
  */
-export function tickKind(controls: Controls, grounded: boolean): TickKind {
-  if (controls.forward !== 0 || controls.strafe !== 0) return "moving";
-  if (controls.jump || !grounded) return "airborne";
-  return controls.wait ? "waiting" : "turning";
+export function frameKind(frame: Frame, grounded: boolean): TickKind {
+  if (frame.throws) return "throwing";
+  if (frame.forward !== 0 || frame.strafe !== 0) return "moving";
+  if (frame.jump || !grounded) return "airborne";
+  return frame.yaw !== 0 || frame.pitch !== 0 ? "turning" : "waiting";
 }
 
 /** The radius of a zone after `steps` turns of the wheel, within its limits. */
@@ -100,23 +109,24 @@ export function resizeRadius(
 
 /** The timeline of a slice of `ticksPerSlice` ticks, in order. */
 export function buildTimeline(
-  { kinds, bursts, burstLeft, hasZone }: Spending,
+  { kinds, bursts, burstLeft, watched }: Spending,
   ticksPerSlice: number,
 ): Segment[] {
   const segments: Segment[] = [];
-  const add = (kind: SegmentKind, ticks: number, isBurst: boolean) => {
+  const burstEnd = kinds.length + burstLeft;
+  for (let tick = 0; tick < ticksPerSlice; tick++) {
+    const kind = kinds[tick] ?? "unspent";
+    const isBurst = bursts[tick] ?? tick < burstEnd;
+    const isWatched =
+      watched !== null && tick >= watched.start && tick < watched.end;
     const last = segments.at(-1);
-    if (last?.kind === kind && last.isBurst === isBurst) last.ticks += ticks;
-    else if (ticks > 0) segments.push({ kind, ticks, isBurst });
-  };
-  for (const [tick, kind] of kinds.entries()) add(kind, 1, bursts[tick]);
-  const rest = ticksPerSlice - kinds.length;
-  if (hasZone) {
-    add("zone", rest, false);
-    return segments;
+    if (
+      last?.kind === kind &&
+      last.isBurst === isBurst &&
+      last.isWatched === isWatched
+    ) {
+      last.ticks += 1;
+    } else segments.push({ kind, ticks: 1, isWatched, isBurst });
   }
-  const burst = Math.min(burstLeft, rest);
-  add("unspent", burst, true);
-  add("unspent", rest - burst, false);
   return segments;
 }

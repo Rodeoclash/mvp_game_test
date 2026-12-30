@@ -94,7 +94,7 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             throwers += plans.iter().filter(|plan| throws(plan)).count();
             for (player, plan) in plans.iter().enumerate() {
                 let [puts_up, holds] = &mut zones[(player + slice / 10) % Style::ALL.len()];
-                *puts_up += usize::from(plan.zone.is_some());
+                *puts_up += usize::from(plan.zone().is_some());
                 let is_watching = state.players[player].watch.is_some();
                 *holds += usize::from(is_watching && *plan == idle());
             }
@@ -272,7 +272,7 @@ const BEHIND_THE_WALL: [f32; 3] = [3.0, 0.0, 9.0];
 
 /// Whether the plan watches the middle of the body of someone at `feet`.
 fn watches(plan: &Plan, feet: [f32; 3]) -> bool {
-    let zone = plan.zone.unwrap();
+    let zone = plan.zone().unwrap();
     distance(zone.anchor, [feet[0], feet[1] + 0.9, feet[2]]) < 0.01
 }
 
@@ -311,7 +311,7 @@ fn a_bot_deals_with_an_enemy_as_soon_as_it_is_within_45_degrees_of_its_view() {
             let plan = bot_plan(&sim, &state.encode(), 0, style);
             let reacts = if style == Style::Human {
                 // It does not aim as well.
-                let anchor = plan.zone.unwrap().anchor;
+                let anchor = plan.zone().unwrap().anchor;
                 distance(anchor, [IN_THE_EAST[0], 0.9, IN_THE_EAST[2]]) < 2.0
             } else {
                 watches(&plan, IN_THE_EAST)
@@ -450,9 +450,12 @@ fn a_sieger_throws_at_who_does_not_look_its_way() {
     let mut state = corridor(EAST, IN_THE_EAST);
     state.players[1].yaw = EAST;
     let plan = bot_plan(&sim, &state.encode(), 0, Style::Sieger);
-    assert!(throws(&plan) && plan.zone.is_some(), "{plan:?}");
+    assert!(throws(&plan) && plan.event.is_some(), "{plan:?}");
     // Without its zone, which would be faster.
-    let plan = Plan { zone: None, ..plan };
+    let plan = Plan {
+        event: None,
+        ..plan
+    };
     let (next, _) = play(&sim, &state, &[plan, idle()]);
     let (_, ticks) = play(&sim, &next, &[idle(), idle()]);
     let hits = ticks.iter().flat_map(|tick| &tick.events);
@@ -539,7 +542,7 @@ fn a_bot_goes_on_once_the_grenade_has_gone_off() {
     // It walks for most of the slice, and then watches.
     let walks = plan.frames.iter().skip(5).any(|frame| frame.forward != 0);
     assert!(walks && plan.frames.len() > 40, "{}", plan.frames.len());
-    assert!(plan.zone.is_some());
+    assert!(plan.zone().is_some());
 }
 
 /// A memory after some slices of a match, and the state that it goes with.

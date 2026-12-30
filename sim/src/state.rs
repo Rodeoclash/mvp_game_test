@@ -12,9 +12,10 @@
 //!   `zone_anchor: 3 x f32`, `zone_radius: f32`, `zone_dedicated: u16` in ticks. The focus
 //!   is the player that its zone was on in the last tick, or 255 for nobody, and for how
 //!   many ticks in a row without a shot at it. The first shot stops the count and sets
-//!   bit 2. With nobody, both are 0. The zone stays up until its player does something.
-//!   The ticks dedicated to it are those that were left of the slice when it went up, or
-//!   the whole slice once it has been carried over. All that is 0 without a zone,
+//!   bit 2. With nobody, both are 0. The zone stays up until its player drops it or places
+//!   another one. The ticks dedicated to it are those that were left of the slice when it
+//!   went up, or the whole slice once it has been carried over. All that is 0 without a
+//!   zone,
 //! - per bullet in flight, oldest first, `id: u32`, `pos: 3 x f32`,
 //!   `vel: 3 x f32`, `owner: u8`,
 //! - per grenade, oldest first, `owner: u8`, `pos: 3 x f32`, `vel: 3 x f32`,

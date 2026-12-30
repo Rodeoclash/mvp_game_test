@@ -63,15 +63,13 @@ defmodule FpsGameWeb.GameComponents do
         <dt>F (hold)</dt>
         <dd>Wait, which banks time for a burst</dd>
         <dt>Left click</dt>
-        <dd>End the plan with a zone, or throw if one is armed</dd>
+        <dd>Put a zone up, or move it here; throw if one is armed</dd>
         <dt>Wheel</dt>
         <dd>Size of the zone</dd>
         <dt>Right click</dt>
-        <dd>Take the zone back and plan on, or else the throw</dd>
+        <dd>Take the zone back, or drop the one from the last slice</dd>
         <dt>G</dt>
         <dd>Arm a throw, or take it back. Look up a little to throw farther</dd>
-        <dt>E</dt>
-        <dd>End the plan with the last slice's zone</dd>
         <dt>R</dt>
         <dd>Rewind and clear the plan</dd>
         <dt>Enter</dt>
@@ -120,7 +118,7 @@ defmodule FpsGameWeb.GameComponents do
           <span><i data-kind="airborne"></i>Airborne</span>
           <span><i data-kind="throwing"></i>Throw</span>
           <span><i data-kind="unspent"></i>Unspent</span>
-          <span><i data-kind="zone"></i>Zone</span>
+          <span><i data-kind="zone"></i>Zone up</span>
           <span><i data-kind="burst"></i>Burst</span>
         </div>
       </div>
@@ -131,8 +129,10 @@ defmodule FpsGameWeb.GameComponents do
           <strong data-testid="zone-status"></strong>
         </div>
         <div class="sandbox-zone-aim" data-testid="zone-aim"></div>
-        <div class="sandbox-zone-hold">Moving drops it</div>
-        <div class="sandbox-zone-aim" data-testid="zone-next" hidden></div>
+        <div class="sandbox-zone-hold">Right click drops it</div>
+        <div data-testid="zone-next"></div>
+        <div class="sandbox-zone-aim" data-testid="zone-next-aim"></div>
+        <div class="sandbox-walk-speed" data-testid="walk-speed"></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>
