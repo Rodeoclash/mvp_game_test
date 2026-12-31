@@ -11,7 +11,7 @@ const JUMP_FLAG = 1;
 const THROW_FLAG = 2;
 
 const STATE_HEADER_BYTES = 24;
-const STATE_PLAYER_BYTES = 58;
+const STATE_PLAYER_BYTES = 57;
 const STATE_BULLET_BYTES = 29;
 const STATE_GRENADE_BYTES = 43;
 
@@ -37,8 +37,8 @@ const IMPACT = 3;
 const BLAST = 4;
 const BLAST_HIT = 5;
 
-/** The `aimProgress` of a player who fires at its target, or has done so. */
-export const FULL_AIM = 0xff;
+/** The `armProgress` of a zone that is armed. */
+export const ARMED = 0xff;
 
 /** The largest view delta that one frame can hold, in centidegrees. */
 export const MAX_FRAME_TURN = 0x7fff;
@@ -96,8 +96,17 @@ export interface Zone {
 }
 
 /**
- * What a plan does about the zone, once and as the tick `tick` begins: puts up `zone`, or
- * drops the one that is up if that is `null`.
+ * A zone that is up. It fires once it has been up for `armTicks`, which is settled as it
+ * is placed. `age` counts up to that.
+ */
+export interface ZoneUp extends Zone {
+  age: number;
+  armTicks: number;
+}
+
+/**
+ * What a plan does about the zone, once and as the tick `tick` begins: puts up `zone`,
+ * after which it does nothing more, or drops the one that is up if that is `null`.
  */
 export interface ZoneEvent {
   tick: number;
@@ -114,8 +123,8 @@ export interface Player {
    * previewed state, those that the plan has not spent.
    */
   banked: number;
-  /** The zone that is up, if one is. It stays up until a plan drops or replaces it. */
-  zone: Zone | null;
+  /** The zone that is up, if one is. It stays up until its owner does anything. */
+  zone: ZoneUp | null;
 }
 
 /** A bullet in flight. The `id` tells bullets apart from tick to tick. */
@@ -156,8 +165,8 @@ export interface TracePlayer {
    * there is none.
    */
   aim: Turn;
-  /** How far the aim at the target is, up to `FULL_AIM`. 0 without a target. */
-  aimProgress: number;
+  /** How far the zone is armed, up to `ARMED`. 0 without a zone. */
+  armProgress: number;
   health: number;
   alive: boolean;
   /** Whether a zone is up. */
@@ -232,8 +241,7 @@ export function decodeState(state: Uint8Array): State {
     sliceIndex: view.getUint32(3, true),
     players: Array.from({ length: playerCount }, (_, i) => {
       const offset = STATE_HEADER_BYTES + STATE_PLAYER_BYTES * i;
-      // What the player's zone was on in the last tick sits before it.
-      const flags = view.getUint8(offset + 39);
+      const flags = view.getUint8(offset + 36);
       return {
         // The vertical velocity sits between the position and the view.
         pose: readPose(view, offset, offset + 16, flags),
@@ -246,8 +254,10 @@ export function decodeState(state: Uint8Array): State {
           (flags & ZONE_UP_FLAG) === 0
             ? null
             : {
-                anchor: readVec3(view, offset + 40),
-                radius: view.getFloat32(offset + 52, true),
+                anchor: readVec3(view, offset + 37),
+                radius: view.getFloat32(offset + 49, true),
+                age: view.getUint16(offset + 53, true),
+                armTicks: view.getUint16(offset + 55, true),
               },
       };
     }),
@@ -294,7 +304,7 @@ export function decodeTrace(trace: Uint8Array): Tick[] {
         yaw: view.getInt32(offset + 20, true),
         pitch: view.getInt32(offset + 24, true),
       },
-      aimProgress: view.getUint8(offset + 28),
+      armProgress: view.getUint8(offset + 28),
       health: view.getUint32(offset + 29, true),
       alive: (flags & ALIVE_FLAG) !== 0,
       isWatching: (flags & WATCHING_FLAG) !== 0,

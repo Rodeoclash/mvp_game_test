@@ -4,10 +4,10 @@ use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::RayCast;
 use rapier3d::prelude::{Capsule, Ray, Vector};
 
-use crate::config::{Aiming, Config};
+use crate::config::Config;
 use crate::level::Level;
-use crate::state::{Bullet, Focus, Player, State};
-use crate::trace::{Aim, Event, EventKind, FULL_AIM};
+use crate::state::{Bullet, Player, State, Watch};
+use crate::trace::{Aim, Event, EventKind};
 use crate::zone::{Cone, facing};
 
 /// Metres below a point of a body that have to be in sight as well for it to be aimed
@@ -56,7 +56,7 @@ pub fn visible_point(eye: Vector, feet: Vector, config: &Config, level: &Level) 
 /// The nearest living enemy with some of its body inside `cone` who is in sight, and
 /// the point of it to aim at. That one may lie outside the cone. Of several equally
 /// near, the one with the lowest index.
-fn find_target(
+pub fn find_target(
     shooter: usize,
     cone: &Cone,
     players: &[Player],
@@ -83,11 +83,10 @@ fn find_target(
     nearest
 }
 
-/// Runs the player's weapon for one tick: counts the cooldown down, then fires
-/// if it is over and the target in `cone`, that of its zone if that is live, has been the
-/// same for as many ticks before this one as aiming takes with the zone, the speed and
-/// the view of this tick, or has been fired at before. `velocities` are this tick's.
-/// Returns what it aims at, from the first tick in which there is a target.
+/// Runs the player's weapon for one tick: counts the cooldown down, then fires if it is
+/// over, the zone is armed, and there is a target in `cone`, that of the zone if it is
+/// live. `velocities` are this tick's. Returns what it aims at if there is a target, armed
+/// or not.
 pub fn shoot(
     shooter: usize,
     cone: Option<&Cone>,
@@ -100,49 +99,18 @@ pub fn shoot(
     let cooldown = &mut state.players[shooter].cooldown;
     *cooldown = cooldown.saturating_sub(1);
     let has_reloaded = *cooldown == 0;
-    let before = state.players[shooter].focus.take();
     let cone = cone?;
     let (target, point) = find_target(shooter, cone, &state.players, config, level)?;
-    let mut focus = before
-        .filter(|focus| usize::from(focus.target) == target)
-        .unwrap_or(Focus {
-            target: target as u8,
-            ticks: 0,
-            has_fired: false,
-        });
-    let offset = point - cone.eye;
-    // Unlike the arc cosine, this is precise for small angles.
-    let off_centre = libm::atan2f(cone.view.cross(offset).length(), cone.view.dot(offset));
-    let dedicated = state.players[shooter]
+    let is_armed = state.players[shooter]
         .watch
-        .map_or(0, |watch| watch.dedicated);
-    let needed = config.aim_ticks(Aiming {
-        radius: cone.radius,
-        distance: cone.length,
-        dedicated,
-        speed: velocities[shooter].length(),
-        off_centre,
-    });
-    let fires = has_reloaded && (focus.has_fired || focus.ticks >= needed);
-    focus.has_fired |= fires;
-    let progress = if focus.has_fired {
-        FULL_AIM
-    } else {
-        focus.ticks = focus.ticks.saturating_add(1);
-        // Only the shot makes it full, also while the weapon is still reloading.
-        let share = u32::from(FULL_AIM) * u32::from(focus.ticks) / (u32::from(needed) + 1);
-        share.min(u32::from(FULL_AIM) - 1) as u8
-    };
-    state.players[shooter].focus = Some(focus);
-
+        .as_ref()
+        .is_some_and(Watch::is_armed);
+    let fires = has_reloaded && is_armed;
+    let offset = point - cone.eye;
     let flight_time = offset.length() / config.bullet_speed;
     let direction = (offset + velocities[target] * flight_time).normalize_or(cone.axis);
     let (yaw, pitch) = facing(direction);
-    let aim = Some(Aim {
-        yaw,
-        pitch,
-        progress,
-    });
+    let aim = Some(Aim { yaw, pitch });
     if !fires {
         return aim;
     }

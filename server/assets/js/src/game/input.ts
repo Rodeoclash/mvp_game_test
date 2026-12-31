@@ -135,6 +135,7 @@ export function listen(
     } else if (
       event.repeat ? event.code === "Space" : keyboard.press(event.code)
     ) {
+      if (!event.repeat) report(session()?.walkRefusal);
       // Stops Space from scrolling the page.
       event.preventDefault();
     }

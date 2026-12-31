@@ -224,7 +224,7 @@ export class View {
         .filter(([, model]) => model.isNamed)
         .map(([player]) => player)
         .join(" "),
-      aimMeter: this.#zone.meter?.toFixed(3) ?? "",
+      armMeter: this.#zone.meter?.toFixed(3) ?? "",
       marks: this.#marks.names.join(" "),
     };
     for (const [key, value] of Object.entries(facts)) {

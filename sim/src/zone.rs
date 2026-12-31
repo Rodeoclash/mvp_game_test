@@ -62,8 +62,6 @@ pub struct Cone {
     pub length: f32,
     /// Around the anchor.
     pub radius: f32,
-    /// Unit vector along the centre of the view.
-    pub view: Vector,
 }
 
 impl Cone {
@@ -92,7 +90,6 @@ impl Cone {
             axis,
             length,
             radius: zone.radius,
-            view,
         })
     }
 
@@ -130,7 +127,6 @@ mod tests {
         axis: Vector::new(0.0, 0.0, -1.0),
         length: 10.0,
         radius: 2.0,
-        view: Vector::new(0.0, 0.0, -1.0),
     };
 
     #[test]

@@ -5,6 +5,7 @@ import {
   resizeRadius,
   type TickKind,
   takeTurn,
+  type ZoneState,
 } from "../../src/game/planning";
 import { type Frame, IDLE_FRAME } from "../../src/wire";
 
@@ -63,8 +64,14 @@ describe("buildTimeline", () => {
   test("joins runs and ends with the unspent time", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = Array(4).fill(false);
-    const spending = { kinds, bursts, burstLeft: 0, watched: null };
-    const rest = { isWatched: false, isBurst: false };
+    const spending = {
+      kinds,
+      bursts,
+      burstLeft: 0,
+      zones: [],
+      armsIn: null,
+    };
+    const rest = { zone: "none" as const, isBurst: false };
     expect(buildTimeline(spending, 10)).toEqual([
       { kind: "moving", ticks: 2, ...rest },
       { kind: "waiting", ticks: 1, ...rest },
@@ -76,7 +83,13 @@ describe("buildTimeline", () => {
   test("tells burst ticks apart, those spent and those left", () => {
     const kinds: TickKind[] = ["moving", "moving", "waiting", "moving"];
     const bursts = [true, true, false, true];
-    const spending = { kinds, bursts, burstLeft: 2, watched: null };
+    const spending = {
+      kinds,
+      bursts,
+      burstLeft: 2,
+      zones: [],
+      armsIn: null,
+    };
     expect(buildTimeline(spending, 10)).toMatchObject([
       { kind: "moving", ticks: 2, isBurst: true },
       { kind: "waiting", ticks: 1, isBurst: false },
@@ -91,7 +104,8 @@ describe("buildTimeline", () => {
       kinds: ["moving" as const],
       bursts: [false],
       burstLeft: 12,
-      watched: null,
+      zones: [],
+      armsIn: null,
     };
     expect(buildTimeline(spending, 10)).toMatchObject([
       { kind: "moving", ticks: 1, isBurst: false },
@@ -99,23 +113,36 @@ describe("buildTimeline", () => {
     ]);
   });
 
-  test("tells apart when a zone is up, whatever is done", () => {
-    const kinds: TickKind[] = ["moving", "moving", "moving", "moving"];
+  test("tells apart when a zone is up, and when it is armed", () => {
+    const kinds: TickKind[] = ["moving", "moving", "waiting", "waiting"];
     const bursts = Array(4).fill(false);
-    const timeline = (start: number, end: number) =>
-      buildTimeline(
-        { kinds, bursts, burstLeft: 0, watched: { start, end } },
-        10,
+    const timeline = (zones: ZoneState[], armsIn: number | null) =>
+      buildTimeline({ kinds, bursts, burstLeft: 0, zones, armsIn }, 10).map(
+        ({ kind, ticks, zone }) => [kind, ticks, zone],
       );
-    expect(timeline(3, 10)).toMatchObject([
-      { kind: "moving", ticks: 3, isWatched: false },
-      { kind: "moving", ticks: 1, isWatched: true },
-      { kind: "unspent", ticks: 6, isWatched: true },
+    expect(timeline(["none", "none", "none", "none"], 2)).toEqual([
+      ["moving", 2, "none"],
+      ["waiting", 2, "none"],
+      ["unspent", 2, "arming"],
+      ["unspent", 4, "armed"],
     ]);
-    expect(timeline(0, 6)).toMatchObject([
-      { kind: "moving", ticks: 4, isWatched: true },
-      { kind: "unspent", ticks: 2, isWatched: true },
-      { kind: "unspent", ticks: 4, isWatched: false },
+    expect(timeline(["armed", "none", "none", "none"], null)).toEqual([
+      ["moving", 1, "armed"],
+      ["moving", 1, "none"],
+      ["waiting", 2, "none"],
+      ["unspent", 6, "none"],
+    ]);
+    // One that holds, and one that is not armed before the end.
+    expect(timeline(["none", "none", "arming", "armed"], 0)).toEqual([
+      ["moving", 2, "none"],
+      ["waiting", 1, "arming"],
+      ["waiting", 1, "armed"],
+      ["unspent", 6, "armed"],
+    ]);
+    expect(timeline(["none", "none", "none", "none"], 6).at(-1)).toEqual([
+      "unspent",
+      6,
+      "arming",
     ]);
   });
 
@@ -124,7 +151,8 @@ describe("buildTimeline", () => {
       kinds: ["waiting" as const, "waiting" as const],
       bursts: [false, false],
       burstLeft: 5,
-      watched: null,
+      zones: [],
+      armsIn: null,
     };
     expect(buildTimeline(spending, 2)).toMatchObject([
       { kind: "waiting", ticks: 2, isBurst: false },

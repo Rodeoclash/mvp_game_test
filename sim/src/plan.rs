@@ -16,10 +16,12 @@
 //! the slice mean "stand still".
 //!
 //! The event happens as its tick begins, counted from 0, before the frame of that tick is
-//! played. It has to be a tick of the slice, and may come after the last frame. A zone
-//! stays up over the end of the slice, whatever its player does, until an event drops it
-//! or places another one. While it is up, the player walks more slowly. To drop a zone
-//! without having one does nothing.
+//! played. It has to be a tick of the slice, and may come after the last frame. Whoever
+//! places a zone does nothing else from then on: only idle frames may follow. The zone
+//! stays up over the end of the slice, and in the next one until the first frame that is
+//! not idle, which takes it down by itself, or until an event places another one. To drop
+//! it is for whoever wants to stand without it, as that banks time. To drop a zone without
+//! having one does nothing.
 //!
 //! A frame of zeros is idle. The state says how many ticks a player has banked by
 //! being idle without a zone in the slice before, and that many frames of its plan, the
@@ -57,8 +59,6 @@ pub struct Frame {
 pub struct Input {
     pub frame: Frame,
     pub is_burst: bool,
-    /// Whether it has a zone up, which slows its walk.
-    pub is_watching: bool,
 }
 
 /// A circle in the world to watch from wherever the player stands.
@@ -153,15 +153,6 @@ impl Plan {
         }
     }
 
-    /// Whether a zone is up in a tick, the event of that one included. `is_watching` says
-    /// whether one is up as the slice begins.
-    pub fn is_zone_up(&self, tick: usize, is_watching: bool) -> bool {
-        match self.event {
-            Some(event) if usize::from(event.tick) <= tick => event.zone.is_some(),
-            _ => is_watching,
-        }
-    }
-
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(HEADER_LEN + PLACE_LEN + FRAME_LEN * self.frames.len());
         bytes.extend((self.frames.len() as u16).to_le_bytes());
@@ -238,10 +229,14 @@ impl Plan {
             frames: Vec::with_capacity(count),
         };
         let mut throws = false;
-        for bytes in frames {
+        let placed = plan.placement().map(|(tick, _)| usize::from(tick));
+        for (tick, bytes) in frames.iter().enumerate() {
             let frame = Frame::decode(bytes, config.next_turn_cap(banked))?;
             if frame.throw && throws {
                 return Err(SimError::PlanBadThrow);
+            }
+            if !frame.is_idle() && placed.is_some_and(|placed| placed <= tick) {
+                return Err(SimError::PlanActsAfterZone);
             }
             throws |= frame.throw;
             frame.spend(&mut banked);
@@ -265,11 +260,18 @@ impl Plan {
     /// neither does anything nor has a zone up. `is_watching` says whether one is up as
     /// the slice begins.
     pub fn banks(&self, is_watching: bool, config: &Config) -> u16 {
-        let is_idle = |tick: usize| self.frames.get(tick).is_none_or(Frame::is_idle);
-        let ticks = 0..usize::from(config.ticks_per_slice);
-        ticks
-            .filter(|tick| is_idle(*tick) && !self.is_zone_up(*tick, is_watching))
-            .count() as u16
+        let mut is_up = is_watching;
+        let mut banked = 0;
+        for tick in 0..config.ticks_per_slice {
+            if let Some(event) = self.event.filter(|event| event.tick == tick) {
+                is_up = event.zone.is_some();
+            }
+            let frame = self.frames.get(usize::from(tick));
+            let is_idle = frame.is_none_or(Frame::is_idle);
+            is_up &= is_idle;
+            banked += u16::from(is_idle && !is_up);
+        }
+        banked
     }
 }
 
@@ -417,7 +419,7 @@ mod tests {
         let config = Config::parse(CONFIG).unwrap();
         let plans = [
             Plan {
-                event: placed_at(2, [1.0, -2.0, 3.5], 0.75),
+                event: placed_at(3, [1.0, -2.0, 3.5], 0.75),
                 frames: vec![turn(-600, 0), WALK, THROW],
             },
             Plan::default(),
@@ -430,7 +432,7 @@ mod tests {
         let decode = |count| decode_all(&bytes, vec![0; count].into_iter(), &config);
         assert_eq!(decode(3).unwrap(), plans);
         let placed = plans.map(|plan| plan.placement().map(|(tick, _)| tick));
-        assert_eq!(placed, [Some(2), None, None]);
+        assert_eq!(placed, [Some(3), None, None]);
         for count in [2, 4] {
             assert_eq!(decode(count), Err(SimError::BadPlanEncoding));
         }
@@ -456,10 +458,32 @@ mod tests {
     }
 
     #[test]
+    fn whoever_places_a_zone_does_nothing_else_afterwards() {
+        for frame in [WALK, THROW, turn(0, 1), Frame { jump: true, ..IDLE }] {
+            // It waits, and does that in tick 5.
+            let frames = [&[IDLE; 5][..], &[frame], &[IDLE; 3]].concat();
+            let with = |event| check(&with_event(&frames, event));
+            for tick in [6, 7, 59] {
+                assert_eq!(with(placed_at(tick, [0.0; 3], 1.0)), Ok(()));
+            }
+            for tick in [0, 5] {
+                let refused = with(placed_at(tick, [0.0; 3], 1.0));
+                assert_eq!(
+                    refused,
+                    Err(SimError::PlanActsAfterZone),
+                    "{tick} {frame:?}"
+                );
+                // To drop one ends nothing.
+                assert_eq!(with(dropped_at(tick)), Ok(()));
+            }
+        }
+    }
+
+    #[test]
     fn an_event_has_to_be_in_the_slice_and_may_be_before_or_after_the_last_frame() {
         for count in [0, 30, 60] {
             for event in [|tick| placed_at(tick, [0.0; 3], 1.0), dropped_at] {
-                let with = |tick| check(&with_event(&vec![WALK; count], event(tick)));
+                let with = |tick| check(&with_event(&vec![IDLE; count], event(tick)));
                 for tick in [0, 30, 59] {
                     assert_eq!(with(tick), Ok(()));
                 }
@@ -571,11 +595,13 @@ mod tests {
             (None, vec![], [60, 0]),
             (None, vec![IDLE; 60], [60, 0]),
             (None, vec![WALK; 60], [0, 0]),
-            (None, mixed.clone(), [57, 0]),
+            // One that is up drops with the turn.
+            (None, mixed.clone(), [57, 55]),
             (placed(0), vec![], [0, 0]),
-            (placed(4), mixed.clone(), [3, 0]),
+            (placed(7), mixed.clone(), [4, 2]),
             // It waits, and then watches.
-            (placed(20), vec![WALK; 10], [10, 0]),
+            (placed(20), vec![WALK; 10], [10, 10]),
+            (placed(20), vec![IDLE; 30], [20, 0]),
             (dropped_at(0), mixed.clone(), [57, 57]),
             (dropped_at(3), mixed, [57, 55]),
             (dropped_at(20), vec![], [60, 40]),

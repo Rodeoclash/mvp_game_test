@@ -3,7 +3,7 @@
 //! Little-endian. `u8 player_count`, `u16 tick_count`, then for each tick:
 //!
 //! - per player in index order `pos: 3 x f32` (feet), `yaw: i32`, `pitch: i32`,
-//!   `aim_yaw: i32`, `aim_pitch: i32`, `aim_progress: u8`, `health: u32`, `flags: u8`
+//!   `aim_yaw: i32`, `aim_pitch: i32`, `arm_progress: u8`, `health: u32`, `flags: u8`
 //!   (bit 0 = grounded, bit 1 = alive, bit 2 = the player's zone was live, bit 3 =
 //!   the player spent a banked tick on this one, so that it was a burst frame, bit 4 =
 //!   the player had a zone up, live or not),
@@ -34,18 +34,16 @@
 //! blast it is not listed any more.
 //!
 //! Yaw and pitch are the view that the plan led to, in centidegrees as in a state. The
-//! aim is where the weapon points: while there is a target in the zone, also between
-//! two shots, that is where a shot at it leads to. Otherwise it is the view, as it always
-//! is in a preview. The progress is how far it has got with aiming at that target: 0
-//! without one, 255 in the tick of the first shot and for as long as the target stays
-//! after that, and in between the ticks that it has aimed for, this one included, as a
-//! share of those that it needs and the one of the shot. As what it needs changes with
-//! its own speed, the distance to the anchor and the angle to the target, that can also go
-//! down.
+//! aim is where the weapon points: while there is a target in the zone, also before the
+//! zone is armed and between two shots, that is where a shot at it leads to. Otherwise it
+//! is the view, as it always is in a preview. The progress is how far the player's zone has
+//! got with arming: 0 without a zone, 255 in every tick in which it is armed, and before
+//! that the ticks since it was placed, this one included, as a share of those that it takes
+//! and the one after them, from 1 to 254. It has nothing to do with a target.
 
 use rapier3d::prelude::Vector;
 
-use crate::state::{ALIVE, Bullet, GROUNDED, Grenade, Player, put_vector};
+use crate::state::{ALIVE, Bullet, GROUNDED, Grenade, Player, Watch, put_vector};
 
 pub const HEADER_LEN: usize = 3;
 pub const PLAYER_LEN: usize = 34;
@@ -60,8 +58,8 @@ pub const ZONE_LIVE: u8 = 4;
 pub const BURST: u8 = 8;
 pub const ZONE_UP: u8 = 16;
 
-/// The `aim_progress` of somebody who fires at its target, or has done so.
-pub const FULL_AIM: u8 = u8::MAX;
+/// The `arm_progress` of an armed zone.
+pub const ARMED: u8 = u8::MAX;
 
 pub const SHOT: u8 = 1;
 pub const HIT: u8 = 2;
@@ -105,8 +103,16 @@ pub struct Aim {
     /// Where a shot leads to, in centidegrees as in a [`Player`].
     pub yaw: i32,
     pub pitch: i32,
-    /// Up to [`FULL_AIM`].
-    pub progress: u8,
+}
+
+/// The `arm_progress` of a zone in a tick.
+pub fn arm_progress(watch: &Watch) -> u8 {
+    if watch.is_armed() {
+        return ARMED;
+    }
+    let (age, arm) = (u32::from(watch.age), u32::from(watch.arm));
+    let share = u32::from(ARMED) * (age + 1) / (arm + 1);
+    share.clamp(1, u32::from(ARMED) - 1) as u8
 }
 
 /// What a trace shows of a player in one tick.
@@ -116,7 +122,8 @@ pub struct Shown<'a> {
     /// At its target, if there is one.
     pub aim: Option<Aim>,
     pub zone_live: bool,
-    pub zone_up: bool,
+    /// The [`arm_progress`] of its zone, if it has one up.
+    pub arming: Option<u8>,
     pub is_burst: bool,
 }
 
@@ -148,7 +155,7 @@ impl Trace {
                 player,
                 aim,
                 zone_live,
-                zone_up,
+                arming,
                 is_burst,
             } = shown;
             put_vector(bytes, player.pos);
@@ -157,11 +164,10 @@ impl Trace {
             let aim = aim.unwrap_or(Aim {
                 yaw: player.yaw,
                 pitch: player.pitch,
-                progress: 0,
             });
             bytes.extend(aim.yaw.to_le_bytes());
             bytes.extend(aim.pitch.to_le_bytes());
-            bytes.push(aim.progress);
+            bytes.push(arming.unwrap_or(0));
             bytes.extend(player.health.to_le_bytes());
             let flag = |set: bool, bit: u8| if set { bit } else { 0 };
             bytes.push(
@@ -169,7 +175,7 @@ impl Trace {
                     | flag(player.is_alive(), ALIVE)
                     | flag(zone_live, ZONE_LIVE)
                     | flag(is_burst, BURST)
-                    | flag(zone_up, ZONE_UP),
+                    | flag(arming.is_some(), ZONE_UP),
             );
         }
         bytes.extend((bullets.len() as u32).to_le_bytes());
@@ -302,7 +308,6 @@ mod tests {
             frags: 3,
             cooldown: 2,
             banked: 1,
-            focus: None,
             watch: None,
         };
         let bullet = Bullet {
@@ -351,10 +356,9 @@ mod tests {
             aim: Some(Aim {
                 yaw: 258,
                 pitch: -3,
-                progress: 77,
             }),
             zone_live: true,
-            zone_up: true,
+            arming: Some(77),
             is_burst: true,
         };
         trace.push([shown], &[bullet], &grenades, &events);

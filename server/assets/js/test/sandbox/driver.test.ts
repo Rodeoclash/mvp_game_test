@@ -126,15 +126,12 @@ test("committing spends one tick on the pending turn", () => {
   expect(session.pose).toMatchObject({ yaw, pitch });
 });
 
-test("a full slice ignores the mouse and drops the rest of the turn", () => {
+test("a full slice drops the rest of a flick", () => {
   plan(59, WAIT);
   session.turn(1000, 0);
   expect(session.pose.yaw).toBe(600);
   plan(1, WAIT);
   expect(session.pose.yaw).toBe(600);
-  session.turn(300, 300);
-  plan(5, IDLE);
-  expect(session.pose).toMatchObject({ yaw: 600, pitch: 0 });
   session.commit();
   expect(session.slice.kinds).toHaveLength(60);
   finishPlayback();
@@ -241,8 +238,8 @@ test("the first zone is the smallest, and is live", () => {
   // The ramp behind the dummy.
   expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
   expect(session.zone).toMatchObject({ radius: 0.5, live: true });
-  // Looking down there waits for a tick.
-  expect(session.slice.kinds).toEqual([]);
+  // To look down.
+  expect(session.slice.kinds).toEqual(["turning"]);
 });
 
 test("a zone can be up in the sky", () => {
@@ -259,10 +256,11 @@ test("a zone can be up in the sky", () => {
   expect(session.zone).toMatchObject({ anchor, isHeld: true });
 });
 
-test("a zone that the player turns away from is up, but not live", () => {
+test("a zone behind the player is up, but not live", () => {
   watchDummy();
+  // Moved behind the player, who does not turn any more.
   session.turn(9000, 0);
-  plan(20, IDLE);
+  session.place();
   expect(session.zone).toMatchObject({ live: false, isHeld: false });
   session.commit();
   finishPlayback();
@@ -274,8 +272,8 @@ test("a zoned dummy is shot, dies and respawns", () => {
   const spawn = session.bodies[2]?.pose;
   session.commit();
   expect(session.bodies[2]?.health).toBe(100);
-  // 26 ticks in: less than 10 to aim, 14 to fly, and later bullets still on their way.
-  session.update(52 / TICK_RATE, () => IDLE);
+  // 30 ticks in: 1 to turn, 13 to arm, 14 to fly, and later bullets on their way.
+  session.update(60 / TICK_RATE, () => IDLE);
   expect(session.bodies[2]).toMatchObject({ health: 75, alive: true });
   expect(session.zone?.live).toBe(true);
   expect(session.tracers.length).toBeGreaterThan(0);
@@ -315,17 +313,17 @@ test("in playback the view turns onto the target and back", () => {
   };
   expect(viewAt(0)).toEqual(path[0]);
   // The barrel is on it before the first shot, and the meter fills up to that.
-  const aimed: number[] = [];
+  const armed: number[] = [];
   for (const tick of [4, 5, 6, 7, 8]) {
     viewAt(tick);
-    aimed.push(session.zone?.aimed ?? 0);
+    armed.push(session.zone?.armed ?? 0);
   }
-  expect(aimed).toEqual(aimed.toSorted((a, b) => a - b));
-  expect(aimed[0]).toBeGreaterThan(0);
+  expect(armed).toEqual(armed.toSorted((a, b) => a - b));
+  expect(armed[0]).toBeGreaterThan(0);
   const onTarget = viewAt(9);
   expect(session.zone?.live).toBe(true);
-  expect(session.zone?.aimed).toBeGreaterThan(aimed[4]);
-  expect(session.zone?.aimed).toBeLessThan(1);
+  expect(session.zone?.armed).toBeGreaterThan(armed[4]);
+  expect(session.zone?.armed).toBeLessThan(1);
   expect(session.events).toEqual([]);
   // Less than a degree of the turn is left.
   expect(Math.abs(onTarget.yaw)).toBeLessThan(100);
@@ -335,11 +333,11 @@ test("in playback the view turns onto the target and back", () => {
   expect(onTarget).toMatchObject({ x: planned.x, z: planned.z });
   expect(session.slice.path[9].yaw).toBe(300);
   expect(Math.abs(viewAt(24).yaw)).toBeLessThan(10);
-  expect(session.zone).toMatchObject({ live: true, aimed: 1 });
+  expect(session.zone).toMatchObject({ live: true, armed: 1 });
   expect(session.events[0].event).toMatchObject({ kind: "shot", owner: 0 });
   // The dummy is dead by now, and there is nothing to aim at.
   expect(viewAt(55)).toMatchObject({ yaw: 300, pitch: DOWN_TO_BODY });
-  expect(session.zone).toMatchObject({ live: true, aimed: 0 });
+  expect(session.zone).toMatchObject({ live: true, armed: 1 });
 
   finishPlayback();
   expect(session.pose).toEqual(planned);

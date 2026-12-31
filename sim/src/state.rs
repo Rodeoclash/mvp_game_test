@@ -6,16 +6,12 @@
 //!
 //! - per player `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`,
 //!   `health: u32`, `frags: i32`, `cooldown: u16` in ticks, `banked: u16` in
-//!   ticks, `focus_ticks: u16`, `focus_target: u8`, `flags: u8` (bit 0 =
-//!   grounded, bit 1 = alive, which is set exactly when `health` is not 0, bit 2 =
-//!   it has fired at its focus, bit 3 = it had a zone up in the last tick),
-//!   `zone_anchor: 3 x f32`, `zone_radius: f32`, `zone_dedicated: u16` in ticks. The focus
-//!   is the player that its zone was on in the last tick, or 255 for nobody, and for how
-//!   many ticks in a row without a shot at it. The first shot stops the count and sets
-//!   bit 2. With nobody, both are 0. The zone stays up until its player drops it or places
-//!   another one. The ticks dedicated to it are those that were left of the slice when it
-//!   went up, or the whole slice once it has been carried over. All that is 0 without a
-//!   zone,
+//!   ticks, `flags: u8` (bit 0 = grounded, bit 1 = alive, which is set exactly when
+//!   `health` is not 0, bit 3 = it has a zone up), `zone_anchor: 3 x f32`,
+//!   `zone_radius: f32`, `zone_age: u16`, `zone_arm: u16`. The zone stays up until its
+//!   player does something, drops it, or places another one. Its age is the ticks since it
+//!   was placed, which stop at its arm time. Then it is armed, and fires. All that is 0
+//!   without a zone,
 //! - per bullet in flight, oldest first, `id: u32`, `pos: 3 x f32`,
 //!   `vel: 3 x f32`, `owner: u8`,
 //! - per grenade, oldest first, `owner: u8`, `pos: 3 x f32`, `vel: 3 x f32`,
@@ -36,21 +32,19 @@ use crate::map::Spawn;
 use crate::plan::Zone;
 use crate::rng::Rng;
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 pub const HEADER_LEN: usize = 24;
-pub const PLAYER_LEN: usize = 58;
+pub const PLAYER_LEN: usize = 57;
 pub const BULLET_LEN: usize = 29;
 pub const GRENADE_LEN: usize = 43;
+/// The end of a player: what there is to a zone that is up.
+const WATCH_LEN: usize = 20;
 /// Of one player in [`State::scores`].
 pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
-const HAS_FIRED: u8 = 4;
 const WATCHES: u8 = 8;
-
-/// Where the index of a player is expected, as there are at most 255.
-const NOBODY: u8 = u8::MAX;
 
 /// The longest fuse that a config can hold. After the blast it stops counting at the
 /// other end.
@@ -88,8 +82,6 @@ pub struct Player {
     pub cooldown: u16,
     /// How many of its next frames that are not idle are burst frames.
     pub banked: u16,
-    /// Whom its zone is on.
-    pub focus: Option<Focus>,
     /// The zone that it has up.
     pub watch: Option<Watch>,
 }
@@ -98,21 +90,10 @@ pub struct Player {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watch {
     pub zone: Zone,
-    /// The ticks of a slice that its player gave to it.
-    pub dedicated: u16,
-}
-
-/// The target of a zone from tick to tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Focus {
-    /// Index of a player.
-    pub target: u8,
-    /// For how many ticks in a row it has been the target, up to the first shot at it.
-    /// That is how far the aim has got.
-    pub ticks: u16,
-    /// Whether it has been shot at since it became the target. Then there is nothing
-    /// left to aim.
-    pub has_fired: bool,
+    /// Ticks since it was placed, up to `arm`.
+    pub age: u16,
+    /// The age from which on it fires.
+    pub arm: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,27 +145,18 @@ impl State {
             bytes.extend(player.frags.to_le_bytes());
             bytes.extend(player.cooldown.to_le_bytes());
             bytes.extend(player.banked.to_le_bytes());
-            let (target, ticks, has_fired) = match player.focus {
-                Some(Focus {
-                    target,
-                    ticks,
-                    has_fired,
-                }) => (target, ticks, has_fired),
-                None => (NOBODY, 0, false),
-            };
-            bytes.extend(ticks.to_le_bytes());
-            bytes.push(target);
             let grounded = if player.grounded { GROUNDED } else { 0 };
             let alive = if player.is_alive() { ALIVE } else { 0 };
-            let has_fired = if has_fired { HAS_FIRED } else { 0 };
             let watches = if player.watch.is_some() { WATCHES } else { 0 };
-            bytes.push(grounded | alive | has_fired | watches);
-            let (anchor, radius, dedicated) = player.watch.map_or(([0.0; 3], 0.0, 0), |watch| {
-                (watch.zone.anchor, watch.zone.radius, watch.dedicated)
-            });
-            put_vector(&mut bytes, anchor);
-            bytes.extend(radius.to_le_bytes());
-            bytes.extend(dedicated.to_le_bytes());
+            bytes.push(grounded | alive | watches);
+            if let Some(Watch { zone, age, arm }) = player.watch {
+                put_vector(&mut bytes, zone.anchor);
+                bytes.extend(zone.radius.to_le_bytes());
+                bytes.extend(age.to_le_bytes());
+                bytes.extend(arm.to_le_bytes());
+            } else {
+                bytes.extend([0; WATCH_LEN]);
+            }
         }
         for bullet in &self.bullets {
             bytes.extend(bullet.id.to_le_bytes());
@@ -250,8 +222,7 @@ impl State {
                 .as_chunks()
                 .0
                 .iter()
-                .enumerate()
-                .map(|(index, player)| Player::decode(player, index, player_count))
+                .map(Player::decode)
                 .collect::<Option<_>>()?,
             bullets: bullets
                 .iter()
@@ -312,7 +283,6 @@ impl Player {
             frags: 0,
             cooldown: 0,
             banked: 0,
-            focus: None,
             watch: None,
         }
     }
@@ -331,35 +301,16 @@ impl Player {
             .clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end());
     }
 
-    fn decode(bytes: &[u8; PLAYER_LEN], index: usize, player_count: u8) -> Option<Player> {
-        let (words, dedicated) = bytes.as_chunks::<4>();
+    fn decode(bytes: &[u8; PLAYER_LEN]) -> Option<Player> {
+        let (body, watch) = bytes.split_last_chunk::<WATCH_LEN>()?;
+        let (words, flags) = body.as_chunks::<4>();
+        let flags = flags[0];
         let float = |index: usize| f32::from_le_bytes(words[index]);
         let int = |index: usize| i32::from_le_bytes(words[index]);
         let [cooldown0, cooldown1, banked0, banked1] = words[8];
-        let [ticks0, ticks1, target, flags] = words[9];
-        let ticks = u16::from_le_bytes([ticks0, ticks1]);
-        let has_fired = flags & HAS_FIRED != 0;
-        let focus = match target {
-            NOBODY if ticks == 0 && !has_fired => None,
-            _ if target < player_count && usize::from(target) != index => Some(Focus {
-                target,
-                ticks,
-                has_fired,
-            }),
-            _ => return None,
-        };
         let watch = if flags & WATCHES != 0 {
-            let zone = Zone {
-                anchor: [float(10), float(11), float(12)],
-                radius: float(13),
-            };
-            let is_finite = zone.anchor.iter().all(|value| value.is_finite());
-            if !is_finite || !zone.radius.is_finite() {
-                return None;
-            }
-            let dedicated = u16::from_le_bytes([dedicated[0], dedicated[1]]);
-            Some(Watch { zone, dedicated })
-        } else if bytes[40..].iter().all(|byte| *byte == 0) {
+            Some(Watch::decode(watch)?)
+        } else if watch.iter().all(|byte| *byte == 0) {
             None
         } else {
             return None;
@@ -373,7 +324,6 @@ impl Player {
             frags: int(7),
             cooldown: u16::from_le_bytes([cooldown0, cooldown1]),
             banked: u16::from_le_bytes([banked0, banked1]),
-            focus,
             watch,
             grounded: flags & GROUNDED != 0,
         };
@@ -381,9 +331,37 @@ impl Player {
             && player.vel_y.is_finite()
             && YAW_RANGE.contains(&player.yaw)
             && PITCH_RANGE.contains(&player.pitch)
-            && flags & !(GROUNDED | ALIVE | HAS_FIRED | WATCHES) == 0
+            && flags & !(GROUNDED | ALIVE | WATCHES) == 0
             && (flags & ALIVE != 0) == player.is_alive();
         valid.then_some(player)
+    }
+}
+
+impl Watch {
+    /// Whether it fires at whoever is in it.
+    pub fn is_armed(&self) -> bool {
+        self.age >= self.arm
+    }
+
+    /// Ends a tick.
+    pub fn grow_older(&mut self) {
+        self.age = self.arm.min(self.age + 1);
+    }
+
+    fn decode(bytes: &[u8; WATCH_LEN]) -> Option<Watch> {
+        let (words, _) = bytes.as_chunks::<4>();
+        let [x, y, z, radius] = [0, 1, 2, 3].map(|index| f32::from_le_bytes(words[index]));
+        let [age0, age1, arm0, arm1] = words[4];
+        let watch = Watch {
+            zone: Zone {
+                anchor: [x, y, z],
+                radius,
+            },
+            age: u16::from_le_bytes([age0, age1]),
+            arm: u16::from_le_bytes([arm0, arm1]),
+        };
+        let is_finite = [x, y, z, radius].iter().all(|value| value.is_finite());
+        (is_finite && watch.age <= watch.arm).then_some(watch)
     }
 }
 
@@ -466,17 +444,13 @@ mod tests {
                     frags: -2,
                     cooldown: 0x0506,
                     banked: 0x0708,
-                    focus: Some(Focus {
-                        target: 1,
-                        ticks: 0x090a,
-                        has_fired: true,
-                    }),
                     watch: Some(Watch {
                         zone: Zone {
                             anchor: [0.5, 1.5, 2.5],
                             radius: 3.5,
                         },
-                        dedicated: 0x0b0c,
+                        age: 0x090a,
+                        arm: 0x0b0c,
                     }),
                 },
                 Player {
@@ -489,7 +463,6 @@ mod tests {
                     frags: 3,
                     cooldown: 0,
                     banked: 0,
-                    focus: None,
                     watch: None,
                 },
             ],
@@ -523,7 +496,7 @@ mod tests {
     }
 
     /// Where the parts of that state begin once it is encoded.
-    const BULLETS: usize = 24 + 58 * 2;
+    const BULLETS: usize = 24 + 57 * 2;
     const GRENADES: usize = BULLETS + 29;
 
     /// The encoded state with `value` written over the bytes at `offset`.
@@ -545,7 +518,7 @@ mod tests {
     fn layout_is_fixed() {
         let bytes = state().encode();
         assert_eq!(bytes.len(), GRENADES + 43 * 2);
-        assert_eq!(bytes[..7], [10, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes[..7], [11, 0, 2, 4, 3, 2, 1]);
         assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
         assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
         assert_eq!(bytes[19..23], 1u32.to_le_bytes());
@@ -556,15 +529,14 @@ mod tests {
         assert_eq!(bytes[44..48], (-8900i32).to_le_bytes());
         assert_eq!(bytes[48..52], 75u32.to_le_bytes());
         assert_eq!(bytes[52..56], (-2i32).to_le_bytes());
-        // Cooldown, banked, the focus on player 1, then alive but not grounded, and it
-        // has fired and watches. Then the zone. The other player has no focus and no zone,
-        // and is dead.
-        assert_eq!(bytes[56..64], [6, 5, 8, 7, 0x0a, 9, 1, 0b1110]);
+        // Cooldown, banked, then alive but not grounded, and it watches. Then the zone. The
+        // other player has no zone, and is dead.
+        assert_eq!(bytes[56..61], [6, 5, 8, 7, 0b1010]);
         let zone = [0.5f32, 1.5, 2.5, 3.5].map(f32::to_le_bytes);
-        assert_eq!(bytes[64..80], *zone.as_flattened());
-        assert_eq!(bytes[80..82], [0x0c, 0x0b]);
-        assert_eq!(bytes[118..122], [0, 0, 255, 0b01]);
-        assert_eq!(bytes[122..140], [0; 18]);
+        assert_eq!(bytes[61..77], *zone.as_flattened());
+        assert_eq!(bytes[77..81], [0x0a, 9, 0x0c, 0x0b]);
+        assert_eq!(bytes[117], 0b01);
+        assert_eq!(bytes[118..138], [0; 20]);
         assert_eq!(bytes[BULLETS..BULLETS + 4], 0x3132_3334u32.to_le_bytes());
         assert_eq!(bytes[BULLETS + 4..BULLETS + 8], 4f32.to_le_bytes());
         assert_eq!(bytes[BULLETS + 16..BULLETS + 20], (-60f32).to_le_bytes());
@@ -617,7 +589,7 @@ mod tests {
         // Of a player and its zone, of the bullet, then of a grenade.
         let bullet = [4, 8, 12, 16, 20, 24].map(|offset| BULLETS + offset);
         let grenade = (0..9).map(|value| GRENADES + 1 + 4 * value);
-        let player = [24, 28, 32, 36, 64, 68, 72, 76];
+        let player = [24, 28, 32, 36, 61, 65, 69, 73];
         for offset in player.into_iter().chain(bullet).chain(grenade) {
             for value in [f32::NAN, f32::INFINITY] {
                 assert_eq!(
@@ -640,35 +612,33 @@ mod tests {
 
     #[test]
     fn flags_must_be_known_and_agree_with_the_health() {
-        assert!(decode_with(63, &[0b1011]).is_ok());
-        for flags in [0b1000, 0b1001, 0b11010] {
-            assert_eq!(decode_with(63, &[flags]), Err(SimError::BadState));
+        assert!(decode_with(60, &[0b1011]).is_ok());
+        for flags in [0b1000, 0b1001, 0b1110, 0b11010] {
+            assert_eq!(decode_with(60, &[flags]), Err(SimError::BadState));
         }
         assert_eq!(decode_with(48, &[0; 4]), Err(SimError::BadState));
-        assert_eq!(decode_with(121, &[0b11]), Err(SimError::BadState));
+        assert_eq!(decode_with(117, &[0b11]), Err(SimError::BadState));
     }
 
     #[test]
     fn without_a_zone_there_is_nothing_in_its_place() {
-        assert_eq!(decode_with(63, &[0b110]), Err(SimError::BadState));
-        assert!(decode_with(121, &[0b1001]).is_ok());
-        for offset in [122, 134, 138] {
+        assert_eq!(decode_with(60, &[0b10]), Err(SimError::BadState));
+        assert!(decode_with(117, &[0b1001]).is_ok());
+        for offset in [118, 130, 134, 137] {
             assert_eq!(decode_with(offset, &[1]), Err(SimError::BadState));
         }
     }
 
     #[test]
-    fn focus_must_be_on_another_player_or_on_nobody_for_no_ticks() {
-        assert!(decode_with(60, &[0, 0, 1]).is_ok());
-        assert!(decode_with(60, &[0, 0, 255, 0b1010]).is_ok());
-        for focus in [[1, 0, 255], [0, 1, 255], [1, 0, 0], [1, 0, 2]] {
-            assert_eq!(decode_with(60, &focus), Err(SimError::BadState));
+    fn a_zone_is_no_older_than_when_it_is_armed() {
+        assert!(decode_with(77, &[0x0c, 0x0b]).is_ok());
+        assert_eq!(decode_with(77, &[0x0d, 0x0b]), Err(SimError::BadState));
+        let mut watch = state().players[0].watch.unwrap();
+        (watch.age, watch.arm) = (1, 3);
+        for (age, is_armed) in [(1, false), (2, false), (3, true), (3, true)] {
+            assert_eq!((watch.age, watch.is_armed()), (age, is_armed));
+            watch.grow_older();
         }
-        // Nor can it have fired at nobody.
-        assert_eq!(
-            decode_with(60, &[0, 0, 255, 0b1110]),
-            Err(SimError::BadState)
-        );
     }
 
     #[test]

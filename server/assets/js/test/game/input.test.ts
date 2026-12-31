@@ -187,25 +187,24 @@ test("the wheel sizes the zone, before and after, and never a throw", () => {
   expect(session.slice.grenade).toEqual(armed);
 });
 
-test("a zone goes up, moves with a click, and is taken back", () => {
-  const walk = () => {
-    send(page, "keydown", { code: "KeyW" });
-    for (let i = 0; i < 30; i++) {
-      session.update(1 / 60, () => keyboard.poll());
-    }
-    send(page, "keyup", { code: "KeyW" });
-  };
+test("after the zone, keys that would plan on are refused and say why", () => {
+  send(document, "mousemove", { movementX: 0, movementY: 50 });
   send(canvas, "mousedown", { button: LEFT });
-  walk();
-  const { length } = session.slice.kinds;
-  expect(length).toBeGreaterThan(0);
-  expect(session.watchedTicks?.start).toBe(0);
+  const { plan } = session;
+  for (const code of ["KeyW", "Space", "KeyF", "KeyG"]) {
+    press(code);
+    expect(refusals.splice(0), code).toEqual(["plan_ended"]);
+    session.update(1 / 60, () => keyboard.poll());
+    expect(session.plan, code).toEqual(plan);
+  }
+  // Looking around is not, and a click moves the zone.
+  send(document, "mousemove", { movementX: 60, movementY: 0 });
+  expect(session.plan).toEqual(plan);
   send(canvas, "mousedown", { button: LEFT });
-  expect(session.watchedTicks?.start).toBe(length);
+  expect(session.plan).not.toEqual(plan);
   send(canvas, "mousedown", { button: RIGHT });
+  press("KeyW");
+  session.update(1 / 60, () => keyboard.poll());
   expect(session.zone).toBeNull();
-  walk();
-  walk();
-  send(canvas, "mousedown", { button: LEFT });
-  expect(refusals.splice(0)).toEqual(["no_time_for_zone"]);
+  expect(session.slice.kinds.at(-1)).toBe("moving");
 });

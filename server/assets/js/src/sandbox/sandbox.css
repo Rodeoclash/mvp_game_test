@@ -8,8 +8,9 @@
   --burst: #25e6ff;
   --zone-live: #35ff7a;
   --zone-dead: #ff6b61;
-  --zone-aiming: #ffd23f;
-  --zone-locked: #fff;
+  --zone-arming: #ffd23f;
+  --zone-armed: #fff;
+  --band-arming: #1b6b3c;
 
   position: fixed;
   inset: 0;
@@ -123,22 +124,26 @@
   display: none;
 }
 
-.sandbox-zone[data-zone="holds"],
-.sandbox-zone[data-zone="live"] {
+.sandbox-zone[data-zone="placed"] {
   color: var(--zone-live);
 }
 
-.sandbox-walk-speed[data-slowed="true"] {
-  color: var(--zone-live);
+.sandbox-zone-reason {
+  color: var(--zone-dead);
 }
 
-.sandbox-zone[data-zone="aiming"],
-.sandbox-zone-aim {
-  color: var(--zone-aiming);
+.sandbox-looking {
+  color: #6fd3ff;
+  font-weight: 700;
 }
 
-.sandbox-zone[data-zone="locked"] {
-  color: var(--zone-locked);
+.sandbox-zone[data-zone="arming"],
+.sandbox-zone-arming {
+  color: var(--zone-arming);
+}
+
+.sandbox-zone[data-zone="armed"] {
+  color: var(--zone-armed);
 }
 
 .sandbox-zone[data-zone="not live"] {
@@ -429,14 +434,23 @@ body[data-pointer-locked] .sandbox-hint,
   background: var(--unspent);
 }
 
-.sandbox [data-kind="zone"] {
+.sandbox [data-kind="arming"] {
+  background: var(--band-arming);
+}
+
+.sandbox [data-kind="armed"] {
   background: var(--zone-live);
 }
 
-/* A band along the bottom for as long as a zone is up, whatever else is done. */
-.sandbox-segments [data-watched="true"] {
-  border-bottom: 12px solid var(--zone-live);
+/* A band along the bottom while a zone is up: dark until it can fire. */
+.sandbox-segments [data-zone="arming"],
+.sandbox-segments [data-zone="armed"] {
+  border-bottom: 12px solid var(--band-arming);
   background-clip: padding-box;
+}
+
+.sandbox-segments [data-zone="armed"] {
+  border-color: var(--zone-live);
 }
 
 /* A band along the top, as a burst can be of any kind. */
@@ -475,9 +489,9 @@ body[data-pointer-locked] .sandbox-hint,
 
 .sandbox-legend i {
   display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 4px;
+  width: 8px;
+  height: 8px;
+  margin-right: 3px;
   border-radius: 3px;
 }
 

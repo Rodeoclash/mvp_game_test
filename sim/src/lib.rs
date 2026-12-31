@@ -34,7 +34,7 @@ mod trail;
 mod zone;
 
 use crate::bot::Style;
-use crate::config::{Aiming, Config};
+use crate::config::Config;
 pub use crate::error::SimError;
 use crate::level::Level;
 use crate::map::{Map, Spawn};
@@ -47,31 +47,22 @@ use crate::skill::Skill;
 use crate::state::State;
 pub use crate::trail::Trail;
 
-/// For how many ticks a zone has to be on the same target before it fires. See
-/// [`Sim::aim_ticks`].
+/// How long a zone takes to arm. See [`Sim::arming`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AimTicks {
-    /// For a zone that goes up now, a shooter who stands, and a target in the middle of
-    /// the view.
-    pub now: u32,
-    /// The same for a shooter who walks, slowed by the zone.
-    pub walking: u32,
-    /// The same as `now` for a zone that the whole slice is given to.
-    pub whole: u32,
-    /// For the largest zone, far away and put up in the last tick, a shooter who walks, and
-    /// a target at the edge of the view. Not less than `walking`.
+pub struct Arming {
+    /// Ticks after the one in which it is placed until it can fire.
+    pub ticks: u32,
+    /// The same for the largest zone, far away. Not less than `ticks`.
     pub worst: u32,
-    /// The ticks of the slice that are left to a zone that goes up now.
-    pub dedicated: u32,
     /// From the eye to the anchor, in metres.
     pub distance: f32,
 }
 
-/// How far away the zone is that takes longest to aim, for a scale, in metres.
+/// How far away the zone is that takes longest to arm, for a scale, in metres.
 const WORST_DISTANCE: f32 = 50.0;
 
 /// What a plan so far makes of a player's banked time. See [`Sim::burst`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Burst {
     /// Banked ticks that the plan has not spent.
     pub left: u32,
@@ -79,8 +70,6 @@ pub struct Burst {
     pub turn_cap: u32,
     /// Ticks that the plan would bank for the next slice if nothing were added.
     pub banks: u32,
-    /// How fast the plan's next frame walks, in metres per second.
-    pub speed: f32,
 }
 
 /// A bot's answer to a state. See [`Sim::bot_plan`].
@@ -130,8 +119,7 @@ impl Sim {
     }
 
     /// What the encoded `plan` so far makes of the time that the player at index
-    /// `player` has banked in `state`, how far its next frame may turn, and how fast it
-    /// walks.
+    /// `player` has banked in `state`, and how far its next frame may turn.
     pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
         let player = *State::decode(state)?.player_mut(player)?;
         let mut left = player.banked;
@@ -139,62 +127,28 @@ impl Sim {
         for frame in &plan.frames {
             frame.spend(&mut left);
         }
-        let is_watching = plan.is_zone_up(plan.frames.len(), player.watch.is_some());
         Ok(Burst {
-            speed: self.config.speed(left > 0, is_watching),
             left: left.into(),
             turn_cap: saturated(self.config.next_turn_cap(left)),
             banks: plan.banks(player.watch.is_some(), &self.config).into(),
         })
     }
 
-    /// How long `zone` takes to aim for the player at index `player` from where it is in
-    /// `state`, if it goes up after so many `frames` of a plan, and how long at best and at
-    /// worst. One that is carried over from the slice before is like one after no frames.
-    pub fn aim_ticks(
-        &self,
-        state: &[u8],
-        player: u32,
-        frames: u32,
-        zone: &Zone,
-    ) -> Result<AimTicks, SimError> {
+    /// How long `zone` takes to arm if the player at index `player` places it from where it
+    /// is in `state`, and how long one takes at worst. The state itself tells that of a zone
+    /// that is up.
+    pub fn arming(&self, state: &[u8], player: u32, zone: &Zone) -> Result<Arming, SimError> {
         let config = &self.config;
         let player = *State::decode(state)?.player_mut(player)?;
         if !zone.is_valid(config) {
             return Err(SimError::PlanBadZone);
         }
-        let whole = config.ticks_per_slice;
-        let dedicated = u32::from(whole)
-            .checked_sub(frames)
-            .filter(|dedicated| *dedicated > 0)
-            .ok_or(SimError::PlanNoTimeForZone)?;
         let distance = zone::eye(&player, config).distance(zone.anchor.into());
-        let speed = config.speed(false, true);
-        let now = Aiming {
-            radius: zone.radius,
-            distance,
-            dedicated: dedicated as u16,
-            speed: 0.0,
-            off_centre: 0.0,
-        };
-        let walking = config.aim_ticks(Aiming { speed, ..now });
-        let worst = config.aim_ticks(Aiming {
-            radius: config.zone_max_radius,
-            distance: WORST_DISTANCE,
-            dedicated: 1,
-            speed,
-            off_centre: config.half_fov(),
-        });
-        let whole = Aiming {
-            dedicated: whole,
-            ..now
-        };
-        Ok(AimTicks {
-            now: config.aim_ticks(now).into(),
-            walking: walking.into(),
-            whole: config.aim_ticks(whole).into(),
-            worst: worst.max(walking).into(),
-            dedicated,
+        let ticks = config.arm_ticks(zone.radius, distance);
+        let worst = config.arm_ticks(config.zone_max_radius, WORST_DISTANCE);
+        Ok(Arming {
+            ticks: ticks.into(),
+            worst: worst.max(ticks).into(),
             distance,
         })
     }
@@ -329,11 +283,11 @@ impl Sim {
     /// Advances only the player at index `player` by exactly the frames in its
     /// encoded `plan`, without ending the slice. Previewing two plans in turn
     /// equals previewing their concatenation, if the second has no event of its own: the
-    /// zone that is up is in the state. Each plan has to respect the budget by itself; the
-    /// caller limits the total. The state that
-    /// comes back holds what is left of the banked time. The others block the way
-    /// from where they are in `state`. A throw is only checked; see
-    /// [`Sim::grenade_path`].
+    /// zone that is up is in the state. That does not tell whether it was placed in this
+    /// slice, so a second plan that acts takes it down where the whole is refused. Each
+    /// plan has to respect the budget by itself; the caller limits the total. The state
+    /// that comes back holds what is left of the banked time. The others block the way from
+    /// where they are in `state`. A throw is only checked; see [`Sim::grenade_path`].
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)
     }
@@ -372,7 +326,6 @@ mod tests {
                 frags: 0,
                 cooldown: 0,
                 banked: 0,
-                focus: None,
                 watch: None,
             }
         );

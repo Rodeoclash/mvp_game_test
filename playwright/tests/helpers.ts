@@ -217,7 +217,7 @@ export async function rightClick(page: Page): Promise<void> {
 /** Puts a zone up under the crosshair. */
 export async function placeZone(page: Page): Promise<void> {
   await click(page, "left");
-  await expect(page.getByTestId("zone-status")).toHaveText("live");
+  await expect(page.getByTestId("zone-status")).toHaveText("placed");
 }
 
 /** Takes back the zone of the plan, or drops the one from the last slice. */
@@ -261,9 +261,9 @@ export async function drawnArc(page: Page): Promise<Arc> {
 }
 
 /** How full the meter around the zone is, from 0 to 1, or `null` without one. */
-export async function aimMeter(page: Page): Promise<number | null> {
+export async function armMeter(page: Page): Promise<number | null> {
   await waitForFrames(page, 3);
-  const text = await page.getByTestId("view").getAttribute("data-aim-meter");
+  const text = await page.getByTestId("view").getAttribute("data-arm-meter");
   return text ? Number(text) : null;
 }
 

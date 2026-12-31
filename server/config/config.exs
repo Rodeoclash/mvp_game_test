@@ -64,24 +64,13 @@ config :fps_game, FpsGame.Sim,
     fov_deg: 90.0,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
-    # Walking speed is multiplied by this while a player has a zone up
-    watch_move_factor: 0.5,
-    # Ticks in a row that a zone is on the same target before it fires at it, with the
-    # smallest zone right in front of a player who stands, no time given to it, and the
-    # target in the centre of the view. The next four add to it, and the one after them
-    # takes off.
-    aim_base_ticks: 14,
+    # Ticks that a zone takes to arm once it is placed, for the smallest one right in front
+    # of the player. The next two add to it. An armed zone fires at once at whoever is in it.
+    aim_base_ticks: 6,
     # Added for the largest zone
     aim_zone_radius_ticks: 12,
-    # Added for a target at the edge of the view
-    aim_off_centre_ticks: 4,
     # Added for every 10 m from the eye to the anchor
     aim_distance_ticks: 3,
-    # Added for a player who moves at move_speed, half of it when the zone slows the walk
-    aim_self_speed_ticks: 6,
-    # Taken off for a zone that has the whole slice, and in proportion for less. Aiming
-    # never takes less than 1 tick.
-    aim_commit_ticks: 12,
     fire_interval_ticks: 6,
     bullet_speed: 400.0,
     bullet_damage: 40,

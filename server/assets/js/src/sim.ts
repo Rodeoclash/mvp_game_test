@@ -20,6 +20,7 @@ const ERROR_NAMES: Record<number, string> = {
   14: "plan_bad_throw",
   15: "bad_bot_style",
   16: "bad_trace",
+  17: "plan_acts_after_zone",
 };
 
 /** How a bot can play, by the names that the server knows. */
@@ -64,11 +65,10 @@ interface SimExports {
   ): number;
   sim_ticks_per_slice(): number;
   sim_turn_cap(): number;
-  sim_aim_ticks(
+  sim_arm_ticks(
     statePtr: number,
     stateLen: number,
     player: number,
-    frames: number,
     x: number,
     y: number,
     z: number,
@@ -105,19 +105,14 @@ export interface Burst {
   turnCap: number;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
-  /** Metres per second of the next frame if it walks. */
-  walkSpeed: number;
 }
 
-/** Ticks that a zone has to be on a target before it fires at it. */
-export interface AimTicks {
-  /** For who stands still, with the target in the centre of the view. */
-  now: number;
-  /** The same for who walks. */
-  walking: number;
-  /** For the worst of all zones, so the same for every one. */
+/** How long a zone takes to arm, in ticks. */
+export interface Arming {
+  ticks: number;
+  /** For the slowest of all zones, so the same for every one. */
   worst: number;
-  /** Metres from the eye to the anchor, which count in all of these. */
+  /** Metres from the eye to the anchor, which count in it. */
   distance: number;
 }
 
@@ -206,37 +201,28 @@ export class Sim {
   }
 
   /**
-   * How long `zone` takes to aim for the player at index `player` from where it is in
-   * `state`, if it goes up after `frames` frames of a slice. One from the slice before
-   * has all of the slice, so 0 frames.
+   * How long `zone` takes to arm if the player at index `player` places it from where
+   * it is in `state`.
    */
-  aimTicks(
-    state: Uint8Array,
-    player: number,
-    { anchor, radius }: Zone,
-    frames: number,
-  ): AimTicks {
+  arming(state: Uint8Array, player: number, { anchor, radius }: Zone): Arming {
+    const { x, y, z } = anchor;
     const ptr = this.#copyIn(state);
-    const code = this.#exports.sim_aim_ticks(
+    const code = this.#exports.sim_arm_ticks(
       ptr,
       state.length,
       player,
-      frames,
-      anchor.x,
-      anchor.y,
-      anchor.z,
+      x,
+      y,
+      z,
       radius,
     );
     this.#exports.sim_free(ptr, state.length);
     check(code);
     const view = dataView(this.#outputView());
     return {
-      now: view.getUint32(0, true),
-      walking: view.getUint32(4, true),
-      // What it would be with the whole slice sits before the worst, and the ticks
-      // that the zone gets after it.
-      worst: view.getUint32(12, true),
-      distance: view.getFloat32(20, true),
+      ticks: view.getUint32(0, true),
+      worst: view.getUint32(4, true),
+      distance: view.getFloat32(8, true),
     };
   }
 
@@ -331,7 +317,6 @@ export class Sim {
       left: view.getUint32(0, true),
       turnCap: view.getUint32(4, true),
       banks: view.getUint32(8, true),
-      walkSpeed: view.getFloat32(12, true),
     };
   }
 

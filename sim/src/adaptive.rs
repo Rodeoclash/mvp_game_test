@@ -4,7 +4,7 @@
 //! can be trusted, it learns within the match.
 //!
 //! It plays through with the rules of the game, but it does not know what anyone has
-//! planned. How long a zone takes to aim comes with the rules.
+//! planned. How long a zone takes to arm comes with the rules.
 //!
 //! Of everyone out of its view it knows only where they were in sight last. It plays
 //! through as if the enemy it goes for were there, and nobody else around.
@@ -26,14 +26,17 @@
 
 use rapier3d::prelude::Vector;
 
+use crate::Sim;
 use crate::bot::{Bot, Style, Target, flat, is_body_in_view, prefixed};
-use crate::config::{Aiming, Config};
+use crate::combat;
+use crate::config::Config;
 use crate::map::Spawn;
 use crate::memory::Memory;
-use crate::plan::{Frame, Plan};
+use crate::plan::{Frame, Plan, ZoneEvent};
 use crate::resolve;
 use crate::rng::Rng;
-use crate::state::{Player, State, state_hash};
+use crate::state::{Player, State, Watch, state_hash};
+use crate::zone::Cone;
 
 const HEADER_LEN: usize = 4;
 const RECORD_LEN: usize = 5 + 3 * 2 * TACTICS.len();
@@ -102,7 +105,7 @@ const HURT: f32 = 0.6;
 const DEATH: f32 = 50.0;
 /// To have the enemy in view as the slice ends, while that one does not have it.
 const EDGE: f32 = 25.0;
-/// Beside that, to have had the enemy in the zone for long enough to fire at once.
+/// Beside that, to have the enemy in an armed zone, which fires at once.
 const FOCUS: f32 = 25.0;
 /// A metre closer to the enemy, and how much more of that for every quiet slice.
 const METRE: f32 = 0.5;
@@ -500,11 +503,19 @@ pub fn options(bot: &Bot, target: &Target) -> Vec<(Tactic, Plan)> {
             Tactic::Flank,
             detour.map(|detour| bot.approach(&detour, Style::Peeker)),
         );
-        let gather = bot.unburdened(Plan::of(bot.hold(ahead, least).frames));
+        // A zone that is up would keep it from banking anything.
+        let watch = bot.own.watch.filter(|_| bot.ticks > 0);
+        let gather = Plan {
+            event: watch.map(|_| ZoneEvent {
+                tick: 0,
+                zone: None,
+            }),
+            ..bot.hold(ahead, least)
+        };
         add(Tactic::Gather, Some(gather));
     } else {
         add(Tactic::Hold, Some(bot.fight(target, Style::Camper)));
-        // On the spot, for one who is not going to leave it: that aims soonest.
+        // On the spot, for one who is not going to leave it: that arms soonest.
         let exact = bot.fight_within(target, Style::Camper, least);
         add(Tactic::Hold, Some(exact));
         add(Tactic::Peek, Some(bot.fight(target, Style::Peeker)));
@@ -526,10 +537,9 @@ fn go(bot: &Bot, enemy: &Player, feet: Vector) -> Plan {
 fn walk_facing(bot: &Bot, enemy: &Player, path: &[Vector]) -> Plan {
     let feet = Vector::from(enemy.pos);
     let target = bot.mark_or_middle(&bot.own, feet);
-    let walk = |bot: &Bot, ticks| bot.walk(path, ticks, Some(target)).0;
-    bot.walks_then(bot.walk_ticks(), true, walk, |there| {
-        there.guard(there.mark_or_middle(&there.own, feet), AIMED_RADIUS)
-    })
+    let (frames, end) = bot.walk(path, bot.walk_ticks(), Some(target));
+    let mark = bot.mark_or_middle(&end, feet);
+    prefixed(&frames, bot.after(&frames).guard(mark, AIMED_RADIUS))
 }
 
 /// Goes on until it sees the enemy, and no farther. If that is too far away for this
@@ -704,7 +714,7 @@ impl Forecast<'_> {
 
     /// What a slice that began with `start` and ended with `end` has brought.
     pub fn outcome(&self, start: &State, end: &State) -> f32 {
-        let config = &self.bot.sim.config;
+        let Sim { config, level, .. } = self.bot.sim;
         let before = &start.players;
         let (own, enemy) = (&end.players[self.bot.index], &end.players[self.target]);
         let lost = |index: usize| {
@@ -724,28 +734,21 @@ impl Forecast<'_> {
             return fight;
         }
         // Who is better off as the next slice begins.
-        let edge = |viewer: usize, other_index: usize| {
-            let (viewer, other) = (&end.players[viewer], &end.players[other_index]);
+        let edge = |viewer_index: usize, other_index: usize| {
+            let (viewer, other) = (&end.players[viewer_index], &end.players[other_index]);
             if !is_body_in_view(self.bot.sim, viewer, other) {
                 return 0.0;
             }
-            // The farther it has aimed at somebody, the sooner it fires.
-            let focus = viewer
-                .focus
-                .filter(|focus| usize::from(focus.target) == other_index);
-            let share = focus.map_or(0.0, |focus| {
-                let least = config.aim_ticks(Aiming {
-                    radius: config.zone_min_radius,
-                    distance: Vector::from(viewer.pos).distance(other.pos.into()),
-                    dedicated: config.ticks_per_slice,
-                    ..Aiming::default()
+            // The farther the zone on somebody has got with arming, the sooner it fires.
+            let is_on_other = |watch: &Watch| {
+                let cone = Cone::live(viewer, &watch.zone, config, level);
+                let target = cone.and_then(|cone| {
+                    combat::find_target(viewer_index, &cone, &end.players, config, level)
                 });
-                if focus.has_fired || focus.ticks >= least {
-                    1.0
-                } else {
-                    f32::from(focus.ticks) / f32::from(least)
-                }
-            });
+                target.is_some_and(|(target, _)| target == other_index)
+            };
+            let watch = viewer.watch.filter(is_on_other);
+            let share = watch.map_or(0.0, |watch| f32::from(watch.age) / f32::from(watch.arm));
             EDGE + FOCUS * share
         };
         let position = edge(self.bot.index, self.target) - edge(self.target, self.bot.index);
@@ -883,7 +886,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{CONFIG, OFFICE};
     use crate::trail::Trail;
-    use crate::{Sim, SimError, bot};
+    use crate::{SimError, bot};
 
     fn sim() -> Sim {
         Sim::new(CONFIG, OFFICE).unwrap()

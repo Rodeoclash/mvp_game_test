@@ -17,7 +17,7 @@ use crate::error::SimError;
 use crate::grenade::{self, Blast};
 use crate::human;
 use crate::memory::{Memory, News};
-use crate::plan::{Frame, Plan, Zone, ZoneEvent};
+use crate::plan::{Frame, Plan, Zone};
 use crate::resolve::Ghost;
 use crate::rng::Rng;
 use crate::skill::Skill;
@@ -34,7 +34,7 @@ pub enum Style {
     Camper = 0,
     /// Runs at the enemy, and stops close to it with the smallest zone.
     Rusher = 1,
-    /// Walks sideways all the time with a small zone up while it faces the enemy.
+    /// Walks sideways for half of the slice while it faces the enemy, then shoots.
     Strafer = 2,
     /// Walks for a quarter of the slice, then stands and shoots.
     Peeker = 3,
@@ -173,7 +173,7 @@ pub fn is_body_in_view(sim: &Sim, viewer: &Player, other: &Player) -> bool {
 /// grenade and bullets, and whatever else is in its view. Players out of view are dead
 /// and without a place. Only their frags are left, which everyone knows. Of those in
 /// view it is left out what nobody can see: how much time they have banked, how far their
-/// weapon has aimed or reloaded, and whether they have a zone up.
+/// weapon has reloaded, and whether they have a zone up and how far that has armed.
 pub fn view(sim: &Sim, state: &State, index: usize) -> State {
     let viewer = &state.players[index];
     let is_visible = |point: Vector| is_in_view(sim, viewer, point);
@@ -185,7 +185,6 @@ pub fn view(sim: &Sim, state: &State, index: usize) -> State {
             Player {
                 cooldown: 0,
                 banked: 0,
-                focus: None,
                 watch: None,
                 ..*player
             }
@@ -384,17 +383,6 @@ impl<'a> Bot<'a> {
         ghost.player
     }
 
-    /// The same bot without a zone.
-    pub fn lowered(&self) -> Bot<'a> {
-        Bot {
-            own: Player {
-                watch: None,
-                ..self.own
-            },
-            ..*self
-        }
-    }
-
     /// Ticks of the slice that are over.
     fn elapsed(&self) -> usize {
         usize::from(self.sim.config.ticks_per_slice) - self.ticks
@@ -472,12 +460,8 @@ impl<'a> Bot<'a> {
         };
         let mut target = find(self);
         let mut first = Vec::new();
-        let mut rest = *self;
-        let mut flees = false;
         if let Some(escape) = self.flee(&blasts) {
             first = escape;
-            rest = self.lowered();
-            flees = true;
         } else if let Some(target) = target.as_ref().filter(|target| {
             // Whoever looks up to throw takes its zone off an enemy who may shoot first.
             let is_unnoticed =
@@ -493,7 +477,7 @@ impl<'a> Bot<'a> {
             blasts.push((frames.len() + self.fuse(), blast));
             first = frames;
         }
-        let rest = rest.after(&first);
+        let rest = self.after(&first);
         if !first.is_empty() {
             target = find(&rest);
         }
@@ -507,23 +491,7 @@ impl<'a> Bot<'a> {
             (None, _) if memory.looks > 0 => rest.look_around(memory.looks),
             (None, _) => rest.approach(&rest.way_to(memory.goal), style),
         };
-        let plan = prefixed(&first, rest.avoid(&blasts, plan));
-        if flees { self.unburdened(plan) } else { plan }
-    }
-
-    /// The `plan` of a bot that runs for its life: without the zone that it has up, which
-    /// would slow it. A plan can do no more than that with a zone.
-    pub fn unburdened(&self, plan: Plan) -> Plan {
-        if self.own.watch.is_none() || self.ticks == 0 {
-            return plan;
-        }
-        Plan {
-            event: Some(ZoneEvent {
-                tick: 0,
-                zone: None,
-            }),
-            ..plan
-        }
+        prefixed(&first, rest.avoid(&blasts, plan))
     }
 
     fn fuse(&self) -> usize {
@@ -574,8 +542,10 @@ impl<'a> Bot<'a> {
         burst as f32 * config.stride(true) + (ticks - burst) as f32 * config.stride(false)
     }
 
-    /// The zone to place there, or `None` if it has about the same one up, or no tick left.
-    fn zone(&self, anchor: Vector, radius: f32) -> Option<Zone> {
+    /// Stands, turns to `anchor`, and has a zone there for the rest of the slice. If it has
+    /// about the same one up, it does nothing, which holds that. Without a tick left after
+    /// the turn there is no zone.
+    pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
         let config = &self.sim.config;
         let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
         let is_alike = self.own.watch.is_some_and(|Watch { zone, .. }| {
@@ -583,36 +553,17 @@ impl<'a> Bot<'a> {
                 && zone.radius <= KEPT_SIZE * radius
                 && radius <= KEPT_SIZE * zone.radius
         });
-        let anchor = anchor.into();
-        (!is_alike && self.ticks > 0).then_some(Zone { anchor, radius })
-    }
-
-    /// Stands, places a zone at `anchor` for the rest of the slice, and turns there. If it
-    /// has about the same one up, it holds that.
-    pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
+        if is_alike {
+            return Plan::default();
+        }
         let turns = self.turns(self.own, self.towards(&self.own, anchor), self.ticks);
+        let turned = turns.len();
         let plan = Plan::of(turns);
-        match self.zone(anchor, radius) {
-            Some(zone) => plan.placing(0, zone),
-            None => plan,
+        if turned == self.ticks {
+            return plan;
         }
-    }
-
-    /// Walks for at most `most` ticks, and then does what `then` says. A zone that is up
-    /// slows it, so if it would not get there it drops that and walks for the whole slice,
-    /// for if it `goes_on` it is not meant to stop.
-    pub fn walks_then(
-        &self,
-        most: usize,
-        goes_on: bool,
-        walk: impl Fn(&Bot, usize) -> Vec<Frame>,
-        then: impl Fn(&Bot) -> Plan,
-    ) -> Plan {
-        let frames = walk(self, most);
-        if goes_on && self.own.watch.is_some() && frames.len() == most {
-            return self.unburdened(Plan::of(walk(&self.lowered(), self.ticks)));
-        }
-        prefixed(&frames, then(&self.after(&frames)))
+        let anchor = anchor.into();
+        plan.placing(turned as u16, Zone { anchor, radius })
     }
 
     /// The ticks that it walks at most if it is to have a zone up afterwards.
@@ -677,8 +628,7 @@ impl<'a> Bot<'a> {
         look_at: Option<Vector>,
     ) -> (Vec<Frame>, Player) {
         let mut ghost = self.ghost();
-        let is_watching = self.own.watch.is_some();
-        let stride = self.sim.config.speed(false, is_watching) * self.sim.config.dt;
+        let stride = self.sim.config.stride(false);
         let mut frames = Vec::with_capacity(ticks);
         let mut reached = 0;
         let ahead = |reached: usize, by: usize| path[(reached + by).min(path.len() - 1)];
@@ -976,10 +926,8 @@ impl<'a> Bot<'a> {
         if style == Style::Camper {
             return self.hold(path, radius);
         }
-        let walk = |bot: &Bot, ticks| bot.walk(path, ticks, None).0;
-        self.walks_then(self.walk_ticks(), true, walk, |there| {
-            there.hold(path, radius)
-        })
+        let (frames, _) = self.walk(path, self.walk_ticks(), None);
+        prefixed(&frames, self.after(&frames).hold(path, radius))
     }
 
     /// Stands and watches the last place in view along `path`.
@@ -1001,14 +949,14 @@ impl<'a> Bot<'a> {
     }
 
     /// Against an enemy in sight: faces it, walks as the style demands, and then watches
-    /// it. The less it walks before, the sooner it shoots: a camper not at all, a rusher
-    /// until it is there or most of the slice is over, and the others for a quarter. A
-    /// strafer watches at once, and walks sideways with its zone up.
+    /// it. The less it walks, the sooner it shoots: a camper not at all, a rusher until it
+    /// is there or most of the slice is over, a strafer for half of the slice, and the
+    /// others for a quarter.
     pub fn fight(&self, enemy: &Target, style: Style) -> Plan {
         self.fight_within(enemy, style, style.zone_radius())
     }
 
-    /// The same with a zone of another `radius`. A smaller one aims sooner.
+    /// The same with a zone of another `radius`. A smaller one arms sooner.
     pub fn fight_within(&self, enemy: &Target, style: Style, radius: f32) -> Plan {
         let feet = enemy.player.pos.into();
         let target = self.mark_or_middle(&self.own, feet);
@@ -1022,7 +970,7 @@ impl<'a> Bot<'a> {
         let ticks = match style {
             Style::Camper => 0,
             Style::Rusher => self.walk_ticks(),
-            Style::Strafer => self.ticks,
+            Style::Strafer => self.ticks / 2,
             Style::Peeker | Style::Sieger | Style::Adaptive | Style::Human => self.ticks / 4,
         };
 
@@ -1035,12 +983,6 @@ impl<'a> Bot<'a> {
 
         let comes_closer = i8::from(enemy.distance > PEEK_WITHIN);
         let mut ghost = self.ghost();
-        let is_strafer = style == Style::Strafer;
-        let zone = self.zone(target, radius).filter(|_| is_strafer);
-        if let Some(zone) = zone {
-            let dedicated = self.ticks as u16;
-            ghost.player.watch = Some(Watch { zone, dedicated });
-        }
         let mut frames = Vec::with_capacity(ticks);
         for tick in 0..ticks {
             let own = ghost.player;
@@ -1060,11 +1002,7 @@ impl<'a> Bot<'a> {
             ghost.step(frame);
             frames.push(frame);
         }
-        match zone {
-            Some(zone) => Plan::of(frames).placing(0, zone),
-            None if is_strafer => Plan::of(frames),
-            None => watches_after(&frames),
-        }
+        watches_after(&frames)
     }
 }
 

@@ -11,7 +11,7 @@ defmodule FpsGame.SimTest do
   @max_i16 32_767
 
   @state_header_bytes 24
-  @player_bytes 58
+  @player_bytes 57
   @bullet_bytes 29
   @grenade_bytes 43
   @trace_player_bytes 34
@@ -37,7 +37,7 @@ defmodule FpsGame.SimTest do
                "sim_turn_cap" => {:fn, [], [:i32]},
                "sim_grenade_path" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
                "sim_bot_plan" => {:fn, [:i32, :i32, :i32, :i32, :i32, :i32, :i32, :i32], [:i32]},
-               "sim_aim_ticks" => {:fn, [:i32, :i32, :i32, :i32, :f32, :f32, :f32, :f32], [:i32]},
+               "sim_arm_ticks" => {:fn, [:i32, :i32, :i32, :f32, :f32, :f32, :f32], [:i32]},
                "sim_trails" => {:fn, [:i32, :i32, :i32], [:i32]},
                "sim_initial_state" => {:fn, [:i32, :i64], [:i32]},
                "sim_aim" => {:fn, [:i32, :i32, :i32, :i32, :i32], [:i32]},
@@ -55,7 +55,7 @@ defmodule FpsGame.SimTest do
   describe "open/2" do
     test "accepts the configured constants" do
       assert {:ok, sim} = Sim.open(Sim.config_json(), arena())
-      assert Sim.abi_version(sim) == 16
+      assert Sim.abi_version(sim) == 17
     end
 
     test "compiles the module only once" do
@@ -97,8 +97,8 @@ defmodule FpsGame.SimTest do
       seed = 0xFEDC_BA98_7654_3210
       assert {:ok, state} = Sim.initial_state(sim, 6, seed)
       assert byte_size(state) == @state_header_bytes + @player_bytes * 6
-      assert <<10::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
-      assert Sim.state_version(state) == 10
+      assert <<11::little-16, 6, 0::little-32, ^seed::little-64, _rest::binary>> = state
+      assert Sim.state_version(state) == 11
     end
 
     test "needs between one player and one per spawn", %{sim: sim} do
@@ -116,10 +116,15 @@ defmodule FpsGame.SimTest do
       assert Sim.validate_plan(sim, state, 0, plan([frame(yaw: -720, pitch: 960)])) == :ok
 
       # A zone goes up or comes down at any tick, also one past the frames.
-      whole_slice = List.duplicate(frame(forward: 1), @ticks_per_slice)
+      walk = &List.duplicate(frame(forward: 1), &1)
+      idle = &List.duplicate(frame([]), &1)
 
-      for frames <- [[], whole_slice], tick <- [0, 40, @ticks_per_slice - 1], event <- [zone(4.0, tick), drop(tick)] do
-        assert Sim.validate_plan(sim, state, 0, plan(frames, event)) == :ok
+      for tick <- [0, 40, @ticks_per_slice - 1] do
+        for frames <- [[], walk.(tick), walk.(tick) ++ idle.(@ticks_per_slice - tick)] do
+          assert Sim.validate_plan(sim, state, 0, plan(frames, zone(4.0, tick))) == :ok
+        end
+
+        assert Sim.validate_plan(sim, state, 0, plan(walk.(@ticks_per_slice), drop(tick))) == :ok
       end
     end
 
@@ -150,6 +155,25 @@ defmodule FpsGame.SimTest do
     test "rejects a zone that goes up or comes down after the slice", %{sim: sim, state: state} do
       for event <- [zone(4.0, @ticks_per_slice), drop(@ticks_per_slice)] do
         assert Sim.validate_plan(sim, state, 0, plan([], event)) == {:error, :plan_no_time_for_zone}
+      end
+    end
+
+    test "rejects a plan that does anything after placing its zone", %{sim: sim, state: state} do
+      acts = [frame(forward: 1), frame(strafe: -1), frame(jump: 1), frame(yaw: 1), frame(pitch: 1), frame(throw: 1)]
+
+      for act <- acts, wait <- [0, 5] do
+        frames = [frame(forward: 1) | List.duplicate(frame([]), wait)] ++ [act]
+        assert Sim.validate_plan(sim, state, 0, plan(frames, zone(1.0, 1))) == {:error, :plan_acts_after_zone}
+        assert Sim.validate_plan(sim, state, 0, plan(frames, zone(1.0, length(frames)))) == :ok
+      end
+    end
+
+    test "allows acting under the zone of the slice before, and placing another", %{sim: sim, state: state} do
+      state = after_slice(sim, state, plan([], zone(1.0)))
+      walk = List.duplicate(frame(forward: 1), 10)
+
+      for event <- [<<0>>, zone(1.0, 10), drop(5)] do
+        assert Sim.validate_plan(sim, state, 0, plan(walk, event)) == :ok
       end
     end
 
@@ -233,7 +257,7 @@ defmodule FpsGame.SimTest do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
       assert {:ok, resolved} = Sim.resolve(sim, state, [plan([frame(forward: 1)]), plan([])])
-      assert <<10::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
+      assert <<11::little-16, 2, 1::little-32, _rest::binary>> = resolved.state
       assert byte_size(resolved.state) == @state_header_bytes + 2 * @player_bytes
 
       # Each tick ends with the counts of bullets, grenades and events.
@@ -264,7 +288,7 @@ defmodule FpsGame.SimTest do
 
       # The second tick of player 0, who watches player 2 or nothing after the first.
       [aiming, idle] =
-        for zone <- [zone(1.0), <<0>>] do
+        for zone <- [zone(1.0, 1), <<0>>] do
           frames = [frame(yaw: 300, pitch: 200)]
           {:ok, resolved} = Sim.resolve(sim, state, [plan(frames, zone), plan([]), plan([])])
 
@@ -302,11 +326,11 @@ defmodule FpsGame.SimTest do
       assert ticks_left == @fuse_ticks - 1
     end
 
-    test "a plan can throw and place a zone", %{sim: sim} do
+    test "a plan can throw before it places its zone", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 3, 1)
       look_up = List.duplicate(frame(pitch: 1125), 3) ++ [frame(pitch: 1125, throw: 1)]
       look_back = List.duplicate(frame(pitch: -1125), 4)
-      plans = [plan(look_up ++ look_back, zone(1.0, 2)), plan([]), plan([])]
+      plans = [plan(look_up ++ look_back, zone(1.0, 8)), plan([]), plan([])]
 
       assert {:ok, resolved} = Sim.resolve(sim, state, plans)
       assert {:ok, [%{frags: 1}, _, _]} = Sim.scores(sim, resolved.state)
@@ -470,11 +494,11 @@ defmodule FpsGame.SimTest do
     test "reads negative frags and deaths", %{sim: sim} do
       {:ok, state} = Sim.initial_state(sim, 2, 0)
 
-      <<before::binary-size(@state_header_bytes + 24), _health::32, _frags::32, ticks_and_focus::56, _flags,
+      <<before::binary-size(@state_header_bytes + 24), _health::32, _frags::32, cooldown_and_banked::32, _flags,
         rest::binary>> = state
 
       dead = <<0::little-32, -3::little-signed-32>>
-      state = <<before::binary, dead::binary, ticks_and_focus::56, 0, rest::binary>>
+      state = <<before::binary, dead::binary, cooldown_and_banked::32, 0, rest::binary>>
 
       assert Sim.scores(sim, state) ==
                {:ok, [%{frags: -3, health: 0, alive: false}, %{frags: 0, health: 100, alive: true}]}
@@ -612,8 +636,9 @@ defmodule FpsGame.SimTest do
       gen all before <- list_of(valid_frame(), max_length: 6),
               after_throw <- list_of(valid_frame(), max_length: 5),
               yaw <- integer(-@turn_cap..@turn_cap),
-              event <- member_of([<<0>>, zone(4.0), zone(1.0, 5), drop(5)]) do
-        plan(before ++ [frame(yaw: yaw, throw: 1) | after_throw], event)
+              frames = before ++ [frame(yaw: yaw, throw: 1) | after_throw],
+              event <- member_of([<<0>>, zone(4.0, length(frames)), zone(1.0, 40), drop(5)]) do
+        plan(frames, event)
       end
     ])
   end

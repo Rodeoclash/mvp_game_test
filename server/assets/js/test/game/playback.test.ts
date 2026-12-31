@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  aimedAt,
+  armedAt,
   bodiesAt,
   easeAims,
   eventsUntil,
@@ -49,7 +49,7 @@ function tick(bullets: [number, number][], events: TraceEvent[] = []): Tick {
       {
         pose: pose(0),
         aim: { yaw: 0, pitch: 0 },
-        aimProgress: 0,
+        armProgress: 0,
         health: 100,
         alive: true,
         isWatching: false,
@@ -291,22 +291,20 @@ describe("easeAims", () => {
   });
 });
 
-test("the meter grows evenly to the first shot, and starts again", () => {
-  const ticks = [0, 85, 170, 255, 255, 0, 51, 204, 34].map((aimProgress) => {
+test("the meter fills evenly until the zone is armed, and stays full", () => {
+  const ticks = [0, 85, 170, 255, 255, 0, 51].map((armProgress) => {
     const base = tick([]);
-    return { ...base, players: [{ ...base.players[0], aimProgress }] };
+    return { ...base, players: [{ ...base.players[0], armProgress }] };
   });
-  const aimed = (tick: number) => aimedAt(ticks, 0, tick);
-  expect([0, 0.9, 1].map(aimed)).toEqual([0, 0, 0]);
-  expect(aimed(1.5)).toBeCloseTo(0.5 / 3);
-  expect(aimed(2)).toBeCloseTo(1 / 3);
-  expect(aimed(3.5)).toBeCloseTo(2.5 / 3);
-  expect([4, 4.5, 4.99].map(aimed)).toEqual([1, 1, 1]);
-  // The target is gone.
-  expect([5, 5.5, 6].map(aimed)).toEqual([0, 0, 0]);
-  expect(aimed(7.5)).toBeCloseTo(0.5);
-  // Another one, for which the aim starts again.
-  expect(aimed(8)).toBeCloseTo(34 / 255);
+  const armed = (tick: number) => armedAt(ticks, 0, tick);
+  expect([0, 0.9, 1].map(armed)).toEqual([0, 0, 0]);
+  expect(armed(1.5)).toBeCloseTo(0.5 / 3);
+  expect(armed(2)).toBeCloseTo(1 / 3);
+  expect(armed(3.5)).toBeCloseTo(2.5 / 3);
+  expect([4, 4.5, 4.99].map(armed)).toEqual([1, 1, 1]);
+  // It is dropped, and another one placed.
+  expect([5, 5.5].map(armed)).toEqual([0, 0]);
+  expect(armed(6.5)).toBeCloseTo(0.1);
   // In the first tick, what was before is not known.
-  expect(aimedAt(ticks.slice(1), 0, 0.5)).toBeCloseTo(1 / 3);
+  expect(armedAt(ticks.slice(1), 0, 0.5)).toBeCloseTo(1 / 3);
 });

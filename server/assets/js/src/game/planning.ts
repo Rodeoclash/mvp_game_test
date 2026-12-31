@@ -25,18 +25,14 @@ export type TickKind =
 
 export type SegmentKind = TickKind | "unspent";
 
-/** From the tick `start` up to but not including `end`. */
-export interface TickRange {
-  start: number;
-  end: number;
-}
+/** Whether a zone is up, and if so, whether it can fire yet. */
+export type ZoneState = "none" | "arming" | "armed";
 
 /** A run of ticks of the same kind. */
 export interface Segment {
   kind: SegmentKind;
   ticks: number;
-  /** Whether a zone is up. */
-  isWatched: boolean;
+  zone: ZoneState;
   /** Whether these are burst ticks. Unspent ones would be if they were used. */
   isBurst: boolean;
 }
@@ -49,8 +45,10 @@ export interface Spending {
   bursts: readonly boolean[];
   /** Burst ticks that are left. */
   burstLeft: number;
-  /** When a zone is up. */
-  watched: TickRange | null;
+  /** For each tick so far. */
+  zones: readonly ZoneState[];
+  /** Ticks until the zone is armed that is up in the rest, or `null` without one. */
+  armsIn: number | null;
 }
 
 /** Shortens `turn` to at most `cap`, in the same direction. */
@@ -109,7 +107,7 @@ export function resizeRadius(
 
 /** The timeline of a slice of `ticksPerSlice` ticks, in order. */
 export function buildTimeline(
-  { kinds, bursts, burstLeft, watched }: Spending,
+  { kinds, bursts, burstLeft, zones, armsIn }: Spending,
   ticksPerSlice: number,
 ): Segment[] {
   const segments: Segment[] = [];
@@ -117,16 +115,17 @@ export function buildTimeline(
   for (let tick = 0; tick < ticksPerSlice; tick++) {
     const kind = kinds[tick] ?? "unspent";
     const isBurst = bursts[tick] ?? tick < burstEnd;
-    const isWatched =
-      watched !== null && tick >= watched.start && tick < watched.end;
+    const zone = zones[tick] ?? zoneLater(tick - kinds.length, armsIn);
     const last = segments.at(-1);
-    if (
-      last?.kind === kind &&
-      last.isBurst === isBurst &&
-      last.isWatched === isWatched
-    ) {
+    if (last?.kind === kind && last.isBurst === isBurst && last.zone === zone) {
       last.ticks += 1;
-    } else segments.push({ kind, ticks: 1, isWatched, isBurst });
+    } else segments.push({ kind, ticks: 1, zone, isBurst });
   }
   return segments;
+}
+
+/** The zone in the tick that comes `ticks` after the first one that is left. */
+function zoneLater(ticks: number, armsIn: number | null): ZoneState {
+  if (armsIn === null) return "none";
+  return ticks < armsIn ? "arming" : "armed";
 }

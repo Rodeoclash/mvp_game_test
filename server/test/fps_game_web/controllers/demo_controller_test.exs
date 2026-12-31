@@ -19,8 +19,8 @@ defmodule FpsGameWeb.DemoControllerTest do
       Demos.record(dir, %{
         id: @id,
         build: @build,
-        abi_version: 16,
-        state_version: 10,
+        abi_version: 17,
+        state_version: 11,
         map: "office01",
         config_json: "{}",
         seed: 7,

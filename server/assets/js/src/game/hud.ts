@@ -1,4 +1,3 @@
-import type { AimTicks } from "../sim";
 import type { ZoneEvent } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
@@ -19,11 +18,14 @@ const HIT_MARKER_TICKS = 8;
 const FEED_LINES = 5;
 
 const REFUSALS: Record<Refusal, string> = {
+  plan_ended: "The zone ends the plan: right click takes it back",
   no_time_for_zone: "No time left for a zone",
   no_time_to_drop: "No time left to drop the zone",
   no_grenade: "Your next grenade is not ready yet",
   no_throw_budget: "No time left to throw a grenade",
 };
+
+const DROPPED = "That drops the zone of the last slice";
 
 /** Something else to show over the view, updated with every frame. */
 export interface HudPart {
@@ -49,7 +51,7 @@ export class Hud {
   readonly #ticksPerSlice: HTMLElement;
   readonly #secondsUsed: HTMLElement;
   readonly #secondsPerSlice: HTMLElement;
-  readonly #secondsForZone: HTMLElement;
+  readonly #secondsArmed: HTMLElement;
   readonly #position: HTMLElement;
   readonly #burstLeft: HTMLElement;
   readonly #burstBanks: HTMLElement;
@@ -58,10 +60,11 @@ export class Hud {
   readonly #zone: HTMLElement;
   readonly #zoneStatus: HTMLElement;
   readonly #zoneRadius: HTMLElement;
-  readonly #zoneAim: HTMLElement;
+  readonly #zoneArming: HTMLElement;
   readonly #zoneNext: HTMLElement;
-  readonly #zoneNextAim: HTMLElement;
-  readonly #walkSpeed: HTMLElement;
+  readonly #zoneNextArming: HTMLElement;
+  readonly #looking: HTMLElement;
+  readonly #zoneReason: HTMLElement;
   readonly #grenade: HTMLElement;
   readonly #grenadeDistance: HTMLElement;
   readonly #grenadeStatus: HTMLElement;
@@ -77,6 +80,7 @@ export class Hud {
   #drawnKinds: readonly TickKind[] | null = null;
   #drawnCount = 0;
   #drawnEvent: ZoneEvent | null = null;
+  #saidDrop = false;
   #noticeTimer = 0;
 
   constructor(root: HTMLElement, options: HudOptions) {
@@ -88,7 +92,7 @@ export class Hud {
     this.#ticksPerSlice = byTestId(root, "ticks-per-slice");
     this.#secondsUsed = byTestId(root, "seconds-used");
     this.#secondsPerSlice = byTestId(root, "seconds-per-slice");
-    this.#secondsForZone = byTestId(root, "seconds-for-zone");
+    this.#secondsArmed = byTestId(root, "seconds-armed");
     this.#position = byTestId(root, "ghost-position");
     this.#burstLeft = byTestId(root, "burst-left");
     this.#burstBanks = byTestId(root, "burst-banks");
@@ -97,10 +101,11 @@ export class Hud {
     this.#zone = byTestId(root, "zone");
     this.#zoneStatus = byTestId(root, "zone-status");
     this.#zoneRadius = byTestId(root, "zone-radius");
-    this.#zoneAim = byTestId(root, "zone-aim");
+    this.#zoneArming = byTestId(root, "zone-arming");
     this.#zoneNext = byTestId(root, "zone-next");
-    this.#zoneNextAim = byTestId(root, "zone-next-aim");
-    this.#walkSpeed = byTestId(root, "walk-speed");
+    this.#zoneNextArming = byTestId(root, "zone-next-arming");
+    this.#looking = byTestId(root, "looking-around");
+    this.#zoneReason = byTestId(root, "zone-reason");
     this.#grenade = byTestId(root, "grenade");
     this.#grenadeDistance = byTestId(root, "grenade-distance");
     this.#grenadeStatus = byTestId(root, "grenade-status");
@@ -115,9 +120,13 @@ export class Hud {
     this.#events = byTestId(root, "events");
   }
 
-  /** Says for a moment why a zone or a throw was refused. */
+  /** Says for a moment why something was refused. */
   refuse(refusal: Refusal): void {
-    this.#notice.textContent = REFUSALS[refusal];
+    this.#say(REFUSALS[refusal]);
+  }
+
+  #say(text: string): void {
+    this.#notice.textContent = text;
     this.#notice.hidden = false;
     window.clearTimeout(this.#noticeTimer);
     this.#noticeTimer = window.setTimeout(() => {
@@ -136,7 +145,9 @@ export class Hud {
     setText(this.#phase, phase.toUpperCase());
     setText(this.#sliceIndex, String(slice.index));
     const position = [pose.x, pose.y, pose.z];
-    setText(this.#position, position.map((v) => v.toFixed(2)).join(" "));
+    // Adding 0 makes a place just below it a 0 as well, and not a -0.
+    const rounded = position.map((v) => Math.round(100 * v) / 100 + 0);
+    setText(this.#position, rounded.map((v) => v.toFixed(2)).join(" "));
 
     this.#playhead.hidden = playhead === null;
     if (playhead !== null) {
@@ -159,28 +170,39 @@ export class Hud {
   }
 
   #updateZone(session: Session, constants: Constants): void {
-    const { zone, nextZone, phase, slice } = session;
+    const { zone, nextZone, phase, isLookingAround, dropsZone } = session;
     const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
-    const aims = ({ now, walking }: AimTicks) => {
-      const [still, moving] = [now, walking].map((ticks) =>
-        (ticks / constants.tick_rate).toFixed(2),
-      );
-      return `Aims ${still} s, walking ${moving} s`;
-    };
+    const seconds = (ticks: number) => (ticks / constants.tick_rate).toFixed(2);
+    // Words for a zone that does not get to fire in this slice.
+    const arms = (ticks: number, isInTime: boolean) =>
+      `Arms in ${seconds(ticks)} s${isInTime ? "" : ": next slice"}`;
     setText(this.#zoneRadius, zone ? zoneSize(zone) : "");
-    setText(this.#zoneAim, zone?.aimTicks ? aims(zone.aimTicks) : "");
     const isPlanning = phase === "planning";
+    let arming = "";
+    if (zone?.armed === null) {
+      arming = arms(zone.armTicks, session.armsInTime);
+    } else if (zone && zone.armed < 1) {
+      const { armed, armTicks } = zone;
+      arming = `Arming ${seconds(armed * armTicks)} / ${seconds(armTicks)} s`;
+    }
+    setText(this.#zoneArming, arming);
     this.#zone.dataset.held = String(isPlanning && zone?.isHeld === true);
     // What a click would give.
     setText(this.#zoneNext, nextZone ? `Click: ${zoneSize(nextZone)}` : "");
-    setText(this.#zoneNextAim, nextZone ? aims(nextZone.aimTicks) : "");
-    const share = Math.round(100 * constants.watch_move_factor);
-    const slowed = zone ? ` at ${share}%` : "";
-    const speed = `Walk${slowed}: ${slice.burst.walkSpeed.toFixed(1)} m/s`;
-    setText(this.#walkSpeed, isPlanning ? speed : "");
-    this.#walkSpeed.dataset.slowed = String(zone !== null);
+    setText(
+      this.#zoneNextArming,
+      nextZone ? arms(nextZone.arming.ticks, nextZone.isInTime) : "",
+    );
+    const isHidden = phase === "planning" && zone?.live === false;
+    setText(this.#zoneReason, isHidden ? hiddenReason(session) : "");
+    setText(
+      this.#looking,
+      isLookingAround ? "Looking around: not planned" : "",
+    );
+    if (dropsZone && !this.#saidDrop) this.#say(DROPPED);
+    this.#saidDrop = dropsZone;
   }
 
   #updateGrenades(session: Session, constants: Constants): void {
@@ -231,7 +253,7 @@ export class Hud {
     // The session only ever appends to `kinds` or replaces it, and all the rest
     // follows from it and what the plan does about the zone.
     const { slice, ticksPerSlice } = session;
-    const { kinds, bursts, burst, event } = slice;
+    const { kinds, bursts, burst, event, zones, zone } = slice;
     if (
       kinds === this.#drawnKinds &&
       kinds.length === this.#drawnCount &&
@@ -242,45 +264,54 @@ export class Hud {
     this.#drawnKinds = kinds;
     this.#drawnCount = kinds.length;
     this.#drawnEvent = event;
-    const watched = session.watchedTicks;
     setText(this.#ticksUsed, String(kinds.length));
     setText(this.#ticksPerSlice, String(ticksPerSlice));
     setText(this.#secondsUsed, (kinds.length / tickRate).toFixed(2));
     setText(this.#secondsPerSlice, (ticksPerSlice / tickRate).toFixed(2));
-    const up = watched ? (watched.end - watched.start) / tickRate : 0;
-    setText(this.#secondsForZone, up > 0 ? `${up.toFixed(2)} s zone up` : "");
     setText(this.#burstLeft, (burst.left / tickRate).toFixed(2));
     setText(this.#burstBanks, (burst.banks / tickRate).toFixed(2));
-    const spending = { kinds, bursts, burstLeft: burst.left, watched };
+    const burstLeft = burst.left;
+    const armsIn = zone && zone.armTicks - zone.age;
+    const spending = { kinds, bursts, burstLeft, zones, armsIn };
+    const timeline = buildTimeline(spending, ticksPerSlice);
+    const armed = timeline
+      .filter(({ zone }) => zone === "armed")
+      .reduce((total, { ticks }) => total + ticks / tickRate, 0);
+    const isUp = timeline.some(({ zone }) => zone !== "none");
+    setText(this.#secondsArmed, isUp ? `${armed.toFixed(2)} s armed` : "");
     this.#segments.replaceChildren(
-      ...buildTimeline(spending, ticksPerSlice).map(
-        ({ kind, ticks, isWatched, isBurst }) => {
-          const segment = document.createElement("div");
-          segment.dataset.testid = "timeline-segment";
-          segment.dataset.kind = kind;
-          segment.dataset.ticks = String(ticks);
-          segment.dataset.watched = String(isWatched);
-          segment.dataset.burst = String(isBurst);
-          segment.style.width = `${(100 * ticks) / ticksPerSlice}%`;
-          return segment;
-        },
-      ),
+      ...timeline.map(({ kind, ticks, zone, isBurst }) => {
+        const segment = document.createElement("div");
+        segment.dataset.testid = "timeline-segment";
+        segment.dataset.kind = kind;
+        segment.dataset.ticks = String(ticks);
+        segment.dataset.zone = zone;
+        segment.dataset.burst = String(isBurst);
+        segment.style.width = `${(100 * ticks) / ticksPerSlice}%`;
+        return segment;
+      }),
     );
   }
 }
 
 /** How large a zone is, and how far away if that is known. */
-function zoneSize({ radius, aimTicks }: ShownZone | NextZone): string {
+function zoneSize({ radius, arming }: ShownZone | NextZone): string {
   const size = `${radius.toFixed(2)} m`;
-  return aimTicks ? `${size}, ${aimTicks.distance.toFixed(0)} m away` : size;
+  return arming ? `${size} at ${arming.distance.toFixed(0)} m` : size;
+}
+
+/** Why the zone would not fire from where the ghost is at the end of the plan. */
+function hiddenReason({ slice: { event, kinds } }: Session): string {
+  // It was in sight when it was placed, and only a fall can change that.
+  const isBeside = event !== null && event.tick === kinds.length;
+  return isBeside ? "Outside the planned view" : "Its point is out of sight";
 }
 
 function zoneStatus(zone: ShownZone | null): string {
   if (!zone) return "not placed";
-  if (zone.aimed) return zone.aimed < 1 ? "aiming" : "locked";
   if (!zone.live) return "not live";
-  // While planning, it says that it goes on by itself.
-  return zone.isHeld && zone.aimed === null ? "holds" : "live";
+  if (zone.armed === null) return "placed";
+  return zone.armed < 1 ? "arming" : "armed";
 }
 
 export interface GrenadeStatus {

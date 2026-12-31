@@ -1,6 +1,6 @@
 import {
+  ARMED,
   type Bullet,
-  FULL_AIM,
   type Grenade,
   type Pose,
   type Tick,
@@ -218,21 +218,20 @@ function easedTurns(turns: readonly Turn[], span: number): Turn[] {
 }
 
 /**
- * How far `player` has aimed at its target at a fractional tick before the end,
- * from 0 to 1. It gets to 1 at the end of the tick of the first shot. 0 without a
- * target.
+ * How far the zone of `player` is armed at a fractional tick before the end, from 0 to 1.
+ * It gets to 1 at the end of the first tick in which it can fire.
  */
-export function aimedAt(
+export function armedAt(
   ticks: readonly Tick[],
   player: number,
   tick: number,
 ): number {
   const index = Math.floor(tick);
-  const to = ticks[index].players[player].aimProgress;
-  const from = ticks[index - 1]?.players[player].aimProgress ?? to;
-  // A target that is lost is gone at once.
+  const to = ticks[index].players[player].armProgress;
+  const from = ticks[index - 1]?.players[player].armProgress ?? to;
+  // A new zone starts again at once.
   const progress = to > from ? from + (to - from) * (tick - index) : to;
-  return progress / FULL_AIM;
+  return progress / ARMED;
 }
 
 /** Everything that has happened by a fractional tick, oldest first. */

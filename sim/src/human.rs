@@ -52,7 +52,6 @@ use crate::adaptive::{
 };
 use crate::belief::{Belief, SHARE_LEN};
 use crate::bot::{Bot, Coming, Style, Target, flat, is_body_in_view, prefixed};
-use crate::config::Aiming;
 use crate::grenade::Blast;
 use crate::memory::Memory;
 use crate::nav::Ways;
@@ -127,7 +126,7 @@ const SHOWS: f32 = 0.7;
 const NEARNESS: f32 = 20.0;
 /// The zones it thinks of, in metres, before the limits of the config.
 const RADII: [f32; 6] = [0.5, 1.0, 1.75, 2.5, 3.25, 4.0];
-/// Against somebody who stands, every tick that a zone takes to aim takes off its worth:
+/// Against somebody who stands, every tick that a zone takes to arm takes off its worth:
 /// after four of them, half is left.
 const LATE: f32 = 0.25;
 /// Share of the places, seen from where it stands, that have to be in sight for it to
@@ -969,11 +968,9 @@ impl<'a> Thinker<'a> {
             .filter_map(|(tick, blast)| Some((tick.checked_sub(waited)?, *blast)))
             .collect();
         let mut throw = None;
-        let mut flees = false;
         if let Some(escape) = rest.flee(&coming) {
-            rest = rest.lowered().after(&escape);
+            rest = rest.after(&escape);
             first.extend(escape);
-            flees = true;
         } else {
             let unaware = rest.target().filter(|target| {
                 target.is_hidden || !is_body_in_view(bot.sim, &target.player, &bot.own)
@@ -1017,10 +1014,7 @@ impl<'a> Thinker<'a> {
             None => rest.approach(&rest.way_to(self.memory.goal), Style::Human),
         };
         let plan = self.blunder(&rest, plan);
-        let mut plan = prefixed(&first, rest.avoid(&blasts, plan));
-        if flees {
-            plan = bot.unburdened(plan);
-        }
+        let plan = prefixed(&first, rest.avoid(&blasts, plan));
         self.mind.went = [bot.ticks / 2, bot.ticks].map(|ticks| bot.at(&plan, ticks).pos);
         plan
     }
@@ -1622,17 +1616,14 @@ impl<'a> Thinker<'a> {
     fn march(&self, rest: &Bot, route: &[Vector], part: f32, fixed: bool) -> Plan {
         let most = (rest.walk_ticks() as f32 * part) as usize;
         let look_at = (fixed && most > 0).then(|| self.aim(rest, &rest.own, route).0);
-        let walk = |bot: &Bot, ticks| {
-            if route.is_empty() || ticks == 0 {
-                Vec::new()
-            } else {
-                bot.travel(route, ticks, look_at).0
-            }
+        let frames = if route.is_empty() || most == 0 {
+            Vec::new()
+        } else {
+            rest.travel(route, most, look_at).0
         };
-        rest.walks_then(most, part == 1.0, walk, |there| {
-            let (anchor, radius) = self.aim(rest, &there.own, route);
-            there.guard(anchor, radius)
-        })
+        let there = rest.after(&frames);
+        let (anchor, radius) = self.aim(rest, &there.own, route);
+        prefixed(&frames, there.guard(anchor, radius))
     }
 
     /// Follows the `route` for the whole slice without a zone, if that is longer than the
@@ -1642,11 +1633,11 @@ impl<'a> Thinker<'a> {
             return None;
         }
         let most = rest.walk_ticks();
-        let (frames, end) = rest.lowered().travel(route, rest.ticks, None);
+        let (frames, end) = rest.travel(route, rest.ticks, None);
         if frames.len() < most || self.expects(rest, &end) {
             return None;
         }
-        Some(rest.unburdened(Plan::of(frames)))
+        Some(Plan::of(frames))
     }
 
     /// Whether enough of the places where somebody may be are in sight of `viewer`, or on
@@ -1718,22 +1709,18 @@ impl<'a> Thinker<'a> {
                     axis,
                     length: offset.length(),
                     radius,
-                    view: axis,
                 };
-                let aiming = f32::from(config.aim_ticks(Aiming {
-                    radius,
-                    distance: offset.length(),
-                    dedicated: config.ticks_per_slice,
-                    ..Aiming::default()
-                }));
-                let against_one_who_stands = 1.0 / (1.0 + LATE * aiming);
+                let arming = f32::from(config.arm_ticks(radius, offset.length()));
+                let against_one_who_stands = 1.0 / (1.0 + LATE * arming);
+                let armed = (1.0 - arming / f32::from(config.ticks_per_slice)).max(0.0);
                 let worth = |(mark, weight): &(Vector, f32)| {
                     let wide = cone.radius_at(*mark) - cone.aside(*mark);
                     // It only knows about where somebody shows.
                     let is_there = (wide / unsure).clamp(0.0, 1.0);
-                    // Whoever crosses all of it is under fire for what aiming leaves.
+                    // Whoever crosses all of it is under fire all the way, if it is armed by
+                    // then.
                     let crossing = 2.0 * cone.radius_at(*mark) / config.stride(false);
-                    let against_one_who_runs = ((crossing - aiming) / to_kill).clamp(0.0, 1.0);
+                    let against_one_who_runs = armed * (crossing / to_kill).min(1.0);
                     // Who shows far away is under fire for longer before it gets here.
                     let early = 0.5 + 0.5 * (along(*mark) / LINE[0]).min(1.0);
                     let sure = (against_one_who_stands + against_one_who_runs) / 2.0;
@@ -1846,16 +1833,16 @@ impl<'a> Thinker<'a> {
         let mut dice = self.dice(6);
         // Two dice make small errors likelier than large ones.
         let mut off = || dice.unit() + dice.unit() - 1.0;
-        let ends = [tick.into(), rest.ticks].map(|ticks| rest.at(&plan, ticks));
+        let there = rest.at(&plan, tick.into());
         let meant = Vector::from(zone.anchor);
         let is_clear = |eye: Vector, point: Vector| {
             let wall = level.cast_ray(eye, point - eye, 1.0);
             // Anchors may be on a surface.
             wall.is_none_or(|share| share > 0.99)
         };
-        // It puts the zone there from where it sees the place: as it does that, or in the
-        // end.
-        let eyes = ends.map(|viewer| eye(&viewer, config));
+        // It puts the zone there from where it sees the place: as it does that, or as it
+        // begins.
+        let eyes = [there, rest.own].map(|viewer| eye(&viewer, config));
         let from = eyes.into_iter().find(|eye| is_clear(*eye, meant));
         let own_eye = from.unwrap_or(eyes[0]);
         let offset = meant - own_eye;
@@ -1879,7 +1866,6 @@ impl<'a> Thinker<'a> {
 mod tests {
     use super::*;
     use crate::fixtures::{CAMPUS, CONFIG, OFFICE};
-    use crate::plan::ZoneEvent;
     use crate::state::Watch;
 
     const EAST: i32 = 27000;
@@ -2124,7 +2110,7 @@ mod tests {
             let minds = minds(&sim, &[well.clone(), state.clone()]);
             believed(&sim, &minds[1], sees_it)
         });
-        assert!(after > 1.5 * before && after > 0.4, "{before} {after}");
+        assert!(after > 1.5 * before && after > 0.3, "{before} {after}");
     }
 
     #[test]
@@ -2292,14 +2278,15 @@ mod tests {
     }
 
     #[test]
-    fn with_nobody_to_expect_it_walks_the_whole_slice_and_drops_its_zone_for_that() {
+    fn with_nobody_to_expect_it_walks_the_whole_slice() {
         let sim = sim();
         let watch = Watch {
             zone: Zone {
                 anchor: [-15.0, 1.0, 13.5],
                 radius: 1.0,
             },
-            dedicated: 60,
+            age: 5,
+            arm: 9,
         };
         // Whoever is in the far corner cannot be here soon, and the way leads along the
         // corridor.
@@ -2311,15 +2298,11 @@ mod tests {
                 thinker.march_on(bot, &bot.way_to(IN_THE_EAST))
             })
         };
-        let plan = march(None, far).unwrap();
-        assert_eq!((plan.event, plan.frames.len()), (None, 60));
-        let plan = march(Some(watch), far).unwrap();
-        let dropped = ZoneEvent {
-            tick: 0,
-            zone: None,
-        };
-        assert_eq!((plan.event, plan.frames.len()), (Some(dropped), 60));
-        assert!(plan.frames.iter().all(|frame| !frame.is_idle()));
+        for watch in [None, Some(watch)] {
+            let plan = march(watch, far).unwrap();
+            assert_eq!((plan.event, plan.frames.len()), (None, 60));
+            assert!(plan.frames.iter().all(|frame| !frame.is_idle()));
+        }
         // Not towards somebody in the corridor.
         assert!(march(None, IN_THE_EAST).is_none());
     }

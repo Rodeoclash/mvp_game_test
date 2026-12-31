@@ -14,8 +14,8 @@ use crate::grenade;
 use crate::plan::{self, Frame, Input, Plan};
 use crate::spawning;
 use crate::state::{Player, State, Watch, state_hash};
-use crate::trace::{Aim, Event, Shown, Trace};
-use crate::zone::Cone;
+use crate::trace::{Aim, Event, Shown, Trace, arm_progress};
+use crate::zone::{Cone, eye};
 
 /// The outcome of one slice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimErr
             player,
             aim: tick.aims[index],
             zone_live: tick.zones_live[index],
-            zone_up: tick.zones_up[index],
+            arming: tick.armings[index],
             is_burst: tick.inputs[index].is_burst,
         });
         trace.push(
@@ -94,14 +94,13 @@ pub struct Tick<'a> {
     /// By player, how it aims at its target, if there is one.
     pub aims: &'a [Option<Aim>],
     pub zones_live: &'a [bool],
-    pub zones_up: &'a [bool],
+    pub armings: &'a [Option<u8>],
     pub events: &'a [Event],
 }
 
 /// Plays all ticks of a slice by valid plans, one per player, and shows each to
-/// `watch`. A zone that is up in the end has the whole of the next slice. What else comes
-/// between two slices is left out: the dead stay dead, and nothing is banked, nor does
-/// anyone get a new grenade.
+/// `watch`. What else comes between two slices is left out: the dead stay dead, and nothing
+/// is banked, nor does anyone get a new grenade.
 ///
 /// Each tick has six steps, and every player is through one before the next begins:
 /// all living players put up their zones or take them down, turn and throw, then they
@@ -122,7 +121,7 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
     let mut velocities = vec![Vector::ZERO; player_count];
     let mut aims = vec![None; player_count];
     let mut zones_live = vec![false; player_count];
-    let mut zones_up = vec![false; player_count];
+    let mut armings = vec![None; player_count];
     let mut events = Vec::new();
 
     for tick in 0..usize::from(config.ticks_per_slice) {
@@ -132,7 +131,7 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
             let frame = plan.frames.get(tick).filter(|_| player.is_alive());
             change_zone(player, plan, tick, config);
             *input = begin_tick(player, frame.copied().unwrap_or_default());
-            zones_up[index] = player.watch.is_some();
+            armings[index] = player.watch.as_ref().map(arm_progress);
             if input.frame.throw {
                 grenade::throw(index, state, config);
             }
@@ -171,14 +170,14 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
             inputs: &inputs,
             aims: &aims,
             zones_live: &zones_live,
-            zones_up: &zones_up,
+            armings: &armings,
             events: &events,
         });
         events.clear();
-    }
-    let watches = state.players.iter_mut();
-    for watch in watches.filter_map(|player| player.watch.as_mut()) {
-        watch.dedicated = config.ticks_per_slice;
+        let players = state.players.iter_mut();
+        for watch in players.filter_map(|player| player.watch.as_mut()) {
+            watch.grow_older();
+        }
     }
 }
 
@@ -190,24 +189,31 @@ fn change_zone(player: &mut Player, plan: &Plan, tick: usize, config: &Config) {
     }
     let event = plan.event.filter(|event| usize::from(event.tick) == tick);
     if let Some(event) = event {
-        // Whom it aimed at with the last one it aims at anew.
-        player.focus = None;
+        let own_eye = eye(player, config);
         player.watch = event.zone.map(|zone| Watch {
             zone,
-            dedicated: config.ticks_per_slice - event.tick,
+            age: 0,
+            arm: config.arm_ticks(zone.radius, own_eye.distance(zone.anchor.into())),
         });
     }
 }
 
-/// Turns `player` as a tick with this frame begins, and spends its banked time.
+/// Turns `player` as a tick with this frame begins, and spends its banked time. Whoever
+/// does anything takes its zone down.
 fn begin_tick(player: &mut Player, frame: Frame) -> Input {
+    if !frame.is_idle() {
+        player.watch = None;
+    }
     let is_burst = frame.spend(&mut player.banked);
     player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
-    Input {
-        frame,
-        is_burst,
-        is_watching: player.watch.is_some(),
-    }
+    Input { frame, is_burst }
+}
+
+/// What a tick of a [`Ghost`] was like.
+pub struct Step {
+    is_burst: bool,
+    /// The [`arm_progress`] of its zone, if it had one up.
+    arming: Option<u8>,
 }
 
 /// One player walking ahead while the others stand where they are.
@@ -232,9 +238,8 @@ impl<'a> Ghost<'a> {
         }
     }
 
-    /// Moves by one tick with this frame, and with the zone up that it has. The dead stay
-    /// where they are. Returns whether that was a burst frame.
-    pub fn step(&mut self, frame: Frame) -> bool {
+    /// Moves by one tick with this frame. The dead stay where they are.
+    pub fn step(&mut self, frame: Frame) -> Step {
         let Sim {
             config,
             level,
@@ -242,9 +247,13 @@ impl<'a> Ghost<'a> {
             ..
         } = self.sim;
         if !self.player.is_alive() {
-            return false;
+            return Step {
+                is_burst: false,
+                arming: None,
+            };
         }
         let input = begin_tick(&mut self.player, frame);
+        let arming = self.player.watch.as_ref().map(arm_progress);
         let is_crowded =
             blocking::is_crowded(mover, &self.player, self.index, self.players, config);
         let obstacles = if is_crowded {
@@ -255,7 +264,13 @@ impl<'a> Ghost<'a> {
             level.queries()
         };
         mover.step(&obstacles, &mut self.player, input);
-        input.is_burst
+        if let Some(watch) = &mut self.player.watch {
+            watch.grow_older();
+        }
+        Step {
+            is_burst: input.is_burst,
+            arming,
+        }
     }
 
     /// Plays the first `ticks` of a plan, whether or not it has frames for them.
@@ -310,12 +325,12 @@ pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Prev
     let mut trace = Trace::new(1, plan.frames.len() as u16);
     for (tick, frame) in plan.frames.iter().enumerate() {
         change_zone(&mut ghost.player, &plan, tick, config);
-        let is_burst = ghost.step(*frame);
+        let Step { is_burst, arming } = ghost.step(*frame);
         let shown = Shown {
             player: &ghost.player,
             aim: None,
             zone_live: is_live(&ghost.player),
-            zone_up: ghost.player.watch.is_some(),
+            arming,
             is_burst,
         };
         trace.push([shown], &[], &[], &[]);

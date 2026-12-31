@@ -20,15 +20,12 @@ pub const CAMPUS: &str = "campus01";
 pub const HEADQUARTERS: &str = "office02";
 pub const MAPS: [&str; 4] = [OFFICE, ARENA, CAMPUS, HEADQUARTERS];
 
-/// Constants under which every zone fires as soon as it can, one tick after there is a
-/// target.
-pub const AT_ONCE: [(&str, f64); 6] = [
+/// Constants under which every zone is armed as soon as it can be, one tick after it is
+/// placed.
+pub const AT_ONCE: [(&str, f64); 3] = [
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
-    ("aim_off_centre_ticks", 0.0),
     ("aim_distance_ticks", 0.0),
-    ("aim_self_speed_ticks", 0.0),
-    ("aim_commit_ticks", 0.0),
 ];
 
 /// Ticks in one slice under the fixture config.
@@ -117,7 +114,7 @@ impl Plan {
         self
     }
 
-    /// Places a zone after the frames so far. Those that are added later go on under it.
+    /// Places a zone after the frames so far. Only idle ones may be added later.
     pub fn watch(mut self, anchor: [f32; 3], radius: f32) -> Plan {
         let zone = Zone { anchor, radius };
         self.event = Some((self.frames.len() as u16, Some(zone)));
@@ -211,7 +208,7 @@ pub struct TracePoint {
     pub pitch: i32,
     /// Yaw and pitch.
     pub aim: (i32, i32),
-    pub aim_progress: u8,
+    pub arm_progress: u8,
     pub grounded: bool,
     pub health: u32,
     pub alive: bool,
@@ -271,18 +268,19 @@ impl Reader<'_> {
     fn player(&mut self) -> TracePoint {
         let (pos, yaw, pitch) = (self.vector(), self.i32(), self.i32());
         let aim = (self.i32(), self.i32());
-        let aim_progress = self.u8();
+        let arm_progress = self.u8();
         let health = self.u32();
         let flags = self.u8();
         assert_eq!(flags & !(GROUNDED | ALIVE | ZONE_LIVE | BURST | ZONE_UP), 0);
-        // One that is live is up.
+        // One that is live is up, and only one that is up arms.
         assert!(flags & ZONE_LIVE == 0 || flags & ZONE_UP != 0);
+        assert_eq!(flags & ZONE_UP != 0, arm_progress > 0);
         TracePoint {
             pos,
             yaw,
             pitch,
             aim,
-            aim_progress,
+            arm_progress,
             grounded: flags & GROUNDED != 0,
             health,
             alive: flags & ALIVE != 0,
@@ -425,7 +423,6 @@ pub fn player(pos: [f32; 3], yaw: i32) -> Player {
         frags: 0,
         cooldown: 0,
         banked: 0,
-        focus: None,
         watch: None,
     }
 }
@@ -584,8 +581,7 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
 }
 
 /// Players 0 and 1 kill players 2 and 3 along the side walls. Those respawn at
-/// the ends of the middle aisle, 34 m apart, and fight there across slices, in the end
-/// as they walk with their zones up.
+/// the ends of the middle aisle, 34 m apart, and fight there across slices.
 fn combat() -> Vec<Vec<Plan>> {
     let strafe_left = Frame { strafe: -1, ..IDLE };
     let north = [0.0, 0.9, -16.0];
@@ -607,12 +603,12 @@ fn combat() -> Vec<Vec<Plan>> {
             forward(60),
             forward(20),
             idle().watch(south, 4.0),
-            idle().watch(north, 1.5).hold(strafe_left, 20),
+            idle().hold(strafe_left, 20).watch(north, 1.5),
         ],
         vec![
             idle(),
             idle().hold(JUMP, 1),
-            forward(10).watch(south, 3.0).hold(FORWARD, 30),
+            forward(10).watch(south, 3.0),
             idle().hold(RIGHT, 40),
         ],
     ]
@@ -674,8 +670,8 @@ const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
 /// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
 /// than it otherwise could. Player 1 waits before it puts up a zone, and spends that on
-/// jumps and turns, under it and then without it. Player 2 shoots at both, and player 3
-/// banks beside a throw.
+/// jumps and turns. Then it puts up another one and drops it, to bank time. Player 2 shoots
+/// at both, and player 3 banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
     let curve = |yaw_delta| Frame {
         yaw_delta,
@@ -699,7 +695,6 @@ fn burst() -> Vec<Vec<Plan>> {
                 .hold(JUMP, 1)
                 .hold(curve(-BURST_TURN_CAP), 10)
                 .hold(curve(BURST_TURN_CAP), 10)
-                .lower()
                 .hold(RIGHT, 20),
             idle().hold(BACK, 30),
             idle().hold(BACK, 24).hold(FORWARD, 30),
@@ -710,7 +705,16 @@ fn burst() -> Vec<Vec<Plan>> {
             idle().turn(18000, 0).watch([-16.0, 0.9, 16.0], 0.5),
             forward(40),
         ],
-        vec![idle().hold(BACK, 60), forward(60), forward(60), idle()],
+        vec![
+            idle().hold(BACK, 60),
+            idle()
+                .hold(IDLE, 10)
+                .lower()
+                .hold(IDLE, 20)
+                .hold(FORWARD, 20),
+            forward(60),
+            idle(),
+        ],
     ]
 }
 

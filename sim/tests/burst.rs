@@ -61,7 +61,7 @@ fn idle_ticks_are_banked_and_those_with_a_zone_up_are_not() {
         (idle().watch(anchor, 4.0), 0),
         (idle().hold(IDLE, 36).watch(anchor, 2.25), 36),
         (forward(10).hold(IDLE, 5).watch(anchor, 2.25), 5),
-        (idle().hold(IDLE, 7).watch(anchor, 1.0).hold(FORWARD, 9), 7),
+        (idle().hold(IDLE, 7).watch(anchor, 1.0).hold(IDLE, 9), 7),
         // There is none to drop.
         (idle().lower(), 60),
     ] {
@@ -78,9 +78,11 @@ fn whoever_holds_a_zone_banks_nothing_until_it_is_down() {
     for (plan, expected) in [
         (idle(), 0),
         (idle().hold(IDLE, 60), 0),
-        // Not even beside other things.
-        (idle().hold(IDLE, 20).hold(FORWARD, 10), 0),
+        // It drops with the first step.
+        (idle().hold(IDLE, 20).hold(FORWARD, 10), 30),
+        // Without that it takes an event.
         (idle().lower(), 60),
+        (idle().hold(IDLE, 20).lower(), 40),
         (idle().hold(IDLE, 20).lower().hold(FORWARD, 10), 30),
     ] {
         let told = sim().burst(&held.encode(), 0, &plan.encode()).unwrap();
@@ -229,7 +231,6 @@ fn the_core_tells_how_a_plan_may_go_on() {
             left,
             turn_cap,
             banks,
-            speed: if left > 0 { 10.5 } else { 7.0 },
         };
         assert_eq!(sim.burst(&state, 0, &plan.encode()), Ok(expected));
         // A previewed state gives the same answer for an empty plan.
@@ -239,71 +240,6 @@ fn the_core_tells_how_a_plan_may_go_on() {
     }
     let (end, _) = play(&sim, &rested(3), &[plan]);
     assert_eq!(end.players[0].banked, 55);
-}
-
-#[test]
-fn a_zone_halves_the_walk_and_nothing_else() {
-    let sim = sim();
-    let anchor = [-16.0, 1.6, 2.0];
-    let leap = Frame {
-        jump: true,
-        ..FORWARD
-    };
-    let height = |ticks: &[Tick]| {
-        let heights = ticks.iter().map(|tick| tick.players[0].pos[1]);
-        heights.fold(0.0, f32::max)
-    };
-    for (banked, plan, walked, speed) in [
-        (0, idle().watch(anchor, 1.0).hold(FORWARD, 60), 3.5, 3.5),
-        // A burst is slowed as much.
-        (60, idle().watch(anchor, 1.0).hold(FORWARD, 60), 5.25, 3.5),
-        (
-            0,
-            forward(20).watch(anchor, 1.0).hold(FORWARD, 40),
-            14.0 / 3.0,
-            3.5,
-        ),
-        // Also in the air.
-        (
-            0,
-            idle().watch(anchor, 1.0).hold(leap, 1).hold(FORWARD, 59),
-            3.5,
-            3.5,
-        ),
-        // There is none to drop.
-        (0, forward(59).lower().hold(FORWARD, 1), 7.0, 7.0),
-    ] {
-        let state = rested(banked);
-        let (end, ticks) = play(&sim, &state, std::slice::from_ref(&plan));
-        let actual = 16.0 - end.players[0].pos[2];
-        assert!((actual - walked).abs() < 0.03, "{actual} {walked}");
-        // The ghost walks exactly like that, and the core tells how fast it goes on.
-        let preview = sim.preview(&state.encode(), 0, &plan.encode()).unwrap();
-        let ghost = State::decode(&preview.state).unwrap().players[0];
-        assert_eq!((ghost.pos, ghost.banked), (end.players[0].pos, 0));
-        let told = sim.burst(&state.encode(), 0, &plan.encode()).unwrap();
-        assert_eq!(told.speed, speed);
-        if plan.frames[0].jump {
-            let free = idle().hold(leap, 1).hold(FORWARD, 59);
-            let (_, free) = play(&sim, &state, &[free]);
-            assert!((height(&ticks) - height(&free)).abs() < 1e-3);
-        }
-    }
-
-    // Turning is as fast as ever.
-    let turning = idle().watch(anchor, 1.0).hold(turn(TURN_CAP, 0), 10);
-    let (held, _) = play(&sim, &rested(0), &[turning]);
-    assert_eq!(held.players[0].yaw, 6000);
-    // The zone is carried over with all that, until it is dropped.
-    let told = |plan: Plan| sim.burst(&held.encode(), 0, &plan.encode()).unwrap();
-    assert_eq!(told(idle()).speed, 3.5);
-    assert_eq!(told(forward(5)).speed, 3.5);
-    assert_eq!(told(forward(5).lower()).speed, 7.0);
-    // Not yet.
-    assert_eq!(told(forward(5).lower().hold(FORWARD, 1)).speed, 7.0);
-    let mut later = forward(5);
-    later.event = Some((6, None));
-    assert_eq!(told(later).speed, 3.5);
 }
 
 #[test]

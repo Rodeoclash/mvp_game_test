@@ -76,12 +76,6 @@ pub fn respawn_dead(players: &mut [Player], spawns: &[Spawn], rng: &mut Rng, con
         if players[index].is_alive() {
             continue;
         }
-        // Whoever had it in the zone does not keep it there.
-        for player in players.iter_mut() {
-            player
-                .focus
-                .take_if(|focus| usize::from(focus.target) == index);
-        }
         let spawn = if has_sides(spawns) {
             draw(players, index, spawns, rng)
         } else {

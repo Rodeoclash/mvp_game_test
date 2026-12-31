@@ -29,7 +29,6 @@ fn preview_equals_resolve_for_a_lone_player() {
                 let alone = State {
                     players: vec![Player {
                         cooldown: 0,
-                        focus: None,
                         ..*player
                     }],
                     bullets: vec![],
@@ -47,12 +46,6 @@ fn preview_equals_resolve_for_a_lone_player() {
                 assert_eq!(u32::from(ghost.banked), burst.left);
                 assert_eq!(u32::from(end.banked), burst.banks);
                 end.banked = ghost.banked;
-                // The zone gets the whole slice only as the next one begins.
-                assert_eq!(ghost.watch.is_some(), end.watch.is_some());
-                if let (Some(ghost), Some(end)) = (&ghost.watch, &mut end.watch) {
-                    assert_eq!(end.dedicated, 60);
-                    end.dedicated = ghost.dedicated;
-                }
                 assert_eq!(ghost, end);
                 let players = |trace: &[u8]| {
                     let ticks = decode_trace(trace).into_iter();
@@ -153,25 +146,10 @@ fn preview_reports_when_the_zone_is_live() {
     assert!(preview.zone_live);
     let without = idle().turn(9000, 0).encode();
     assert!(!sim.preview(&state, 0, &without).unwrap().zone_live);
-
-    // One that goes up before the turn is live as soon as it is in the view, which reaches
-    // 45 degrees to each side: after 8 ticks of 6.
-    let plan = idle().watch(WEST, 1.0).turn(9000, 0);
-    let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
-    let points = decode_trace(&preview.trace);
-    let live = points.iter().map(|tick| tick.players[0].zone_live);
-    assert_eq!(
-        live.collect::<Vec<_>>(),
-        [[false; 7].as_slice(), &[true; 8]].concat()
-    );
-    assert!(points.iter().all(|tick| tick.players[0].zone_up));
-    assert!(preview.zone_live);
-    let watch = State::decode(&preview.state).unwrap().players[0].watch;
-    assert_eq!(watch.unwrap().dedicated, 60);
 }
 
 #[test]
-fn a_zone_that_is_held_stays_in_the_preview_until_the_plan_drops_it() {
+fn a_zone_that_is_held_stays_in_the_preview_until_the_ghost_moves() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
     let watching = idle().watch([-16.0, 1.6, 2.0], 1.0);
@@ -189,18 +167,19 @@ fn a_zone_that_is_held_stays_in_the_preview_until_the_plan_drops_it() {
     assert_eq!((is_live, up), (true, vec![true]));
     assert_eq!(State::decode(&waited).unwrap().players[0].watch, watch);
     let (walked, is_live, up) = preview(&waited, forward(1));
-    assert_eq!((is_live, up), (true, vec![true]));
-    assert_eq!(State::decode(&walked).unwrap().players[0].watch, watch);
-    let (dropped, is_live, up) = preview(&walked, forward(2).lower().hold(FORWARD, 1));
+    assert_eq!((is_live, up), (false, vec![false]));
+    assert_eq!(State::decode(&walked).unwrap().players[0].watch, None);
+    let two = || idle().hold(IDLE, 2);
+    let (dropped, is_live, up) = preview(&waited, two().lower().hold(IDLE, 1));
     assert_eq!((is_live, up), (false, vec![true, true, false]));
     assert_eq!(State::decode(&dropped).unwrap().players[0].watch, None);
     // It has happened when the plan ends right before it, and not when that is earlier.
-    let (dropped, is_live, up) = preview(&walked, forward(2).lower());
+    let (dropped, is_live, up) = preview(&waited, two().lower());
     assert_eq!((is_live, up), (false, vec![true, true]));
     assert_eq!(State::decode(&dropped).unwrap().players[0].watch, None);
-    let mut later = forward(2);
+    let mut later = two();
     later.event = Some((3, None));
-    let (kept, is_live, _) = preview(&walked, later);
+    let (kept, is_live, _) = preview(&waited, later);
     assert!(is_live);
     assert_eq!(State::decode(&kept).unwrap().players[0].watch, watch);
     // That of the plan comes first.
@@ -314,6 +293,10 @@ fn bad_input_is_rejected() {
             SimError::PlanNoTimeForZone,
         ),
         (throws_twice.encode(), SimError::PlanBadThrow),
+        (
+            idle().watch([0.0; 3], 1.0).hold(FORWARD, 1).encode(),
+            SimError::PlanActsAfterZone,
+        ),
         (forward(TICKS).turn(1, 0).encode(), SimError::PlanTooLong),
     ] {
         assert_eq!(sim.preview(&state, 0, &plan), Err(error));

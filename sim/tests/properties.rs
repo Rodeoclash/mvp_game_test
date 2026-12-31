@@ -55,8 +55,8 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
     })
 }
 
-/// A plan that at any time places a zone in the middle of the arena, or now and then
-/// drops the one that is up.
+/// A plan that at any time places a zone in the middle of the arena and then does nothing
+/// else, or now and then drops the one that is up.
 fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
     let anchor = (-5f32..5.0, 0f32..2.0, -9f32..3.0);
     let zone = (anchor, 0.5f32..=4.0).prop_map(|((x, y, z), radius)| Zone {
@@ -64,13 +64,16 @@ fn valid_plan_with_zone() -> impl Strategy<Value = Plan> {
         radius,
     });
     let zone = prop::option::weighted(0.8, zone);
-    (valid_plan(), 0..TICKS as u16, zone).prop_map(|(plan, tick, zone)| Plan {
-        event: Some((tick, zone)),
-        ..plan
+    (valid_plan(), 0..TICKS as u16, zone).prop_map(|(mut plan, tick, zone)| {
+        if zone.is_some() {
+            plan.frames.truncate(tick.into());
+        }
+        plan.event = Some((tick, zone));
+        plan
     })
 }
 
-/// Such a plan that throws a grenade at any time.
+/// Such a plan that throws a grenade at any time before the zone.
 fn valid_plan_with_throw() -> impl Strategy<Value = Plan> {
     let position = any::<prop::sample::Index>();
     (valid_plan_with_zone(), position).prop_map(|(mut plan, position)| {
@@ -310,7 +313,7 @@ proptest! {
             // Until its death, a player walks and sees as if it were alone, if
             // nobody comes near.
             for (index, plan) in plans.iter().enumerate() {
-                let alone = State { players: vec![Player { focus: None, ..state.players[index] }], ..state.clone() };
+                let alone = State { players: vec![state.players[index]], ..state.clone() };
                 let alone = State { bullets: vec![], grenades: vec![], ..alone };
                 let preview = sim.preview(&alone.encode(), 0, &plan.encode()).unwrap();
                 let undisturbed = ticks_alone(&state, &ticks, index);
@@ -356,6 +359,21 @@ proptest! {
         let mut points = decode_trace(&first.trace);
         points.extend(decode_trace(&second.trace));
         prop_assert_eq!(points, decode_trace(&whole.trace));
+    }
+
+    #[test]
+    fn whoever_acts_after_placing_a_zone_is_rejected(
+        plan in valid_plan(),
+        tick in 0..TICKS as u16,
+    ) {
+        let sim = sim();
+        let state = sim.initial_state(1, 0).unwrap();
+        let acts = plan.frames.iter().skip(tick.into()).any(|frame| !frame.is_idle());
+        let zone = Zone { anchor: [0.0; 3], radius: 1.0 };
+        let plan = Plan { event: Some((tick, Some(zone))), ..plan }.encode();
+        let expected = if acts { Err(SimError::PlanActsAfterZone) } else { Ok(()) };
+        prop_assert_eq!(sim.validate_plan(&state, 0, &plan), expected);
+        prop_assert_eq!(sim.resolve(&state, &plan).map(drop), expected);
     }
 
     #[test]

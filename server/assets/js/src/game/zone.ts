@@ -16,13 +16,13 @@ import type { ShownZone } from "./session";
 
 const LIVE_COLOR = 0x35ff7a;
 const DEAD_COLOR = 0xff3b30;
-const AIMING_COLOR = 0xffd23f;
-const LOCKED_COLOR = 0xffffff;
+const ARMING_COLOR = 0xffd23f;
+const ARMED_COLOR = 0xffffff;
 const OUTLINE_COLOR = 0x0b1016;
 const SIDES = 64;
 const METER_SIDES = 120;
 const METER_WIDTH = 5;
-const LOCKED_WIDTH = 8;
+const ARMED_WIDTH = 8;
 // The meter goes around the ring, but never gets too small to read or larger than
 // the screen. All in metres for each metre of distance.
 const METER_GAP = 0.018;
@@ -38,8 +38,8 @@ const UP = new Vector3(0, 1, 0);
 
 /**
  * The firing cone: a ring around the anchor, and faint sides leading to it. A meter
- * around the ring is about the aim. While planning, its length is the time that the
- * zone takes to aim. In the playback, it fills up until the user fires.
+ * around the ring is about the arming. While the zone is being placed, its length is the
+ * time that this takes. After that, it fills up until the zone can fire.
  */
 export class ZoneCone {
   readonly group = new Group();
@@ -63,7 +63,7 @@ export class ZoneCone {
   readonly #anchor = new Mesh(new OctahedronGeometry(1), this.#anchorMaterial);
   readonly #meter = new Group();
   readonly #meterArc = circleGeometry(METER_SIDES);
-  readonly #meterMaterial = overlayMaterial(AIMING_COLOR, METER_WIDTH);
+  readonly #meterMaterial = overlayMaterial(ARMING_COLOR, METER_WIDTH);
   #meterShare = 0;
 
   readonly #center = new Vector3();
@@ -136,14 +136,14 @@ export class ZoneCone {
       .setPosition(this.#tip);
   }
 
-  #updateMeter({ radius, aimed, aimTicks }: ShownZone, distance: number): void {
-    const share = aimed ?? (aimTicks ? aimTicks.now / aimTicks.worst : 0);
+  #updateMeter({ radius, armed, arming }: ShownZone, distance: number): void {
+    const share = armed ?? (arming ? arming.ticks / arming.worst : 0);
     this.#meterShare = share;
     this.#meter.visible = share > 0;
     this.#meterArc.instanceCount = Math.ceil(share * METER_SIDES);
-    const isLocked = aimed === 1;
-    this.#meterMaterial.color.setHex(isLocked ? LOCKED_COLOR : AIMING_COLOR);
-    this.#meterMaterial.linewidth = isLocked ? LOCKED_WIDTH : METER_WIDTH;
+    const isArmed = armed === 1;
+    this.#meterMaterial.color.setHex(isArmed ? ARMED_COLOR : ARMING_COLOR);
+    this.#meterMaterial.linewidth = isArmed ? ARMED_WIDTH : METER_WIDTH;
     this.#meter.position.copy(this.#center);
     this.#meter.quaternion.copy(this.#rotation);
     const wanted = radius / distance + METER_GAP;

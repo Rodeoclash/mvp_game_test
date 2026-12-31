@@ -63,11 +63,11 @@ defmodule FpsGameWeb.GameComponents do
         <dt>F (hold)</dt>
         <dd>Wait, which banks time for a burst</dd>
         <dt>Left click</dt>
-        <dd>Put a zone up, or move it here; throw if one is armed</dd>
+        <dd>End the plan with a zone, or move it; throw if one is armed</dd>
         <dt>Wheel</dt>
         <dd>Size of the zone</dd>
         <dt>Right click</dt>
-        <dd>Take the zone back, or drop the one from the last slice</dd>
+        <dd>Take the zone back and plan on, or drop the last slice's</dd>
         <dt>G</dt>
         <dd>Arm a throw, or take it back. Look up a little to throw farther</dd>
         <dt>R</dt>
@@ -101,7 +101,7 @@ defmodule FpsGameWeb.GameComponents do
           <div class="sandbox-readout">
             <span data-testid="seconds-used"></span>
             / <span data-testid="seconds-per-slice"></span>
-            s <small data-testid="seconds-for-zone"></small>
+            s <small data-testid="seconds-armed"></small>
           </div>
           <div>
             <span data-testid="ticks-used"></span> / <span data-testid="ticks-per-slice"></span> ticks
@@ -115,10 +115,11 @@ defmodule FpsGameWeb.GameComponents do
           <span><i data-kind="moving"></i>Moving</span>
           <span><i data-kind="turning"></i>Turning</span>
           <span><i data-kind="waiting"></i>Waiting</span>
-          <span><i data-kind="airborne"></i>Airborne</span>
+          <span><i data-kind="airborne"></i>In air</span>
           <span><i data-kind="throwing"></i>Throw</span>
-          <span><i data-kind="unspent"></i>Unspent</span>
-          <span><i data-kind="zone"></i>Zone up</span>
+          <span><i data-kind="unspent"></i>Free</span>
+          <span><i data-kind="arming"></i>Arming</span>
+          <span><i data-kind="armed"></i>Armed</span>
           <span><i data-kind="burst"></i>Burst</span>
         </div>
       </div>
@@ -128,11 +129,12 @@ defmodule FpsGameWeb.GameComponents do
           Zone <span data-testid="zone-radius"></span>
           <strong data-testid="zone-status"></strong>
         </div>
-        <div class="sandbox-zone-aim" data-testid="zone-aim"></div>
-        <div class="sandbox-zone-hold">Right click drops it</div>
+        <div class="sandbox-zone-arming" data-testid="zone-arming"></div>
+        <div class="sandbox-zone-reason" data-testid="zone-reason"></div>
+        <div class="sandbox-zone-hold">Holds until you move</div>
         <div data-testid="zone-next"></div>
-        <div class="sandbox-zone-aim" data-testid="zone-next-aim"></div>
-        <div class="sandbox-walk-speed" data-testid="walk-speed"></div>
+        <div class="sandbox-zone-arming" data-testid="zone-next-arming"></div>
+        <div class="sandbox-looking" data-testid="looking-around"></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>

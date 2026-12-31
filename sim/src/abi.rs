@@ -13,9 +13,9 @@ use std::{ptr, slice};
 use crate::error::SimError;
 use crate::plan::Zone;
 use crate::state::{State, put_vector};
-use crate::{AimTicks, BotPlan, Burst, Preview, Resolved, Sim, Trail};
+use crate::{Arming, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 16;
+const ABI_VERSION: u32 = 17;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -89,31 +89,21 @@ pub extern "C" fn sim_turn_cap() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
 }
 
-/// Outputs, as `5 x u32` and then `f32`, little-endian, for how many ticks a zone of
-/// `radius` around the point `x`, `y`, `z` has to be on the same target before it fires at
-/// it, for the player at index `player` from where it is in the state:
-///
-/// - if it goes up after so many `frames` of a plan, for one who stands, and a target in
-///   the middle of the view,
-/// - the same for one who walks, slowed by the zone but not in a burst,
-/// - the same as the first if the whole slice is given to it, like to a zone that is
-///   carried over from the slice before,
-/// - at its worst, for a scale: for the largest zone 50 m away, put up in the last tick,
-///   for one who walks, and a target at the edge of the view, but not less than the second.
-///
-/// Then how many ticks of the slice are left after the `frames`, and so given to the zone,
-/// and how many metres it is from the eye to the point.
+/// Outputs, as `2 x u32` and then `f32`, little-endian, how many ticks a zone of `radius`
+/// around the point `x`, `y`, `z` takes to arm if the player at index `player` places it
+/// from where it is in the state, how many the largest zone 50 m away takes, for a scale,
+/// but not less than the first, and how many metres it is from the eye to the point. A zone
+/// placed in tick `k` that takes `n` ticks can fire from tick `k + n` on. The state holds
+/// the age and the arm time of a zone that is up.
 ///
 /// # Safety
 ///
 /// `state_ptr` must be valid for reads of `state_len` bytes.
 #[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments, reason = "C passes no structs here")]
-pub unsafe extern "C" fn sim_aim_ticks(
+pub unsafe extern "C" fn sim_arm_ticks(
     state_ptr: *const u8,
     state_len: usize,
     player: u32,
-    frames: u32,
     x: f32,
     y: f32,
     z: f32,
@@ -124,17 +114,18 @@ pub unsafe extern "C" fn sim_aim_ticks(
     let anchor = [x, y, z];
     let zone = Zone { anchor, radius };
     status(
-        with_sim(|sim| sim.aim_ticks(state, player, frames, &zone)).map(|ticks| {
-            let AimTicks {
-                now,
-                walking,
-                whole,
+        with_sim(|sim| sim.arming(state, player, &zone)).map(|arming| {
+            let Arming {
+                ticks,
                 worst,
-                dedicated,
                 distance,
-            } = ticks;
-            let ticks = [now, walking, whole, worst, dedicated].map(u32::to_le_bytes);
-            OUTPUT.set([ticks.as_flattened(), &distance.to_le_bytes()].concat());
+            } = arming;
+            let output = [
+                ticks.to_le_bytes(),
+                worst.to_le_bytes(),
+                distance.to_le_bytes(),
+            ];
+            OUTPUT.set(output.concat());
         }),
     )
 }
@@ -242,12 +233,11 @@ pub unsafe extern "C" fn sim_grenade_path(
     )
 }
 
-/// Outputs, as `3 x u32` and then `f32`, little-endian, what a plan so far makes of the
-/// time that the player has banked: the banked ticks that it has not spent, the largest
-/// view delta of its next frame in centidegrees, and the ticks that it would bank for the
-/// next slice if nothing were added. Then how fast the next frame walks, in metres per
-/// second, in a burst or not, with a zone up or not. A plan without frames asks about the
-/// state itself, which may also come from [`sim_preview`].
+/// Outputs, as `3 x u32`, little-endian, what a plan so far makes of the time that the
+/// player has banked: the banked ticks that it has not spent, the largest view delta of its
+/// next frame in centidegrees, and the ticks that it would bank for the next slice if
+/// nothing were added. A plan without frames asks about the state itself, which may also
+/// come from [`sim_preview`].
 ///
 /// # Safety
 ///
@@ -272,10 +262,8 @@ pub unsafe extern "C" fn sim_burst(
             left,
             turn_cap,
             banks,
-            speed,
         } = burst;
-        let ticks = [left, turn_cap, banks].map(u32::to_le_bytes);
-        OUTPUT.set([ticks.as_flattened(), &speed.to_le_bytes()].concat());
+        OUTPUT.set([left, turn_cap, banks].map(u32::to_le_bytes).concat());
     }))
 }
 
@@ -507,10 +495,7 @@ mod tests {
             let (ptr, len) = (bytes.as_ptr(), bytes.len());
             assert_eq!(sim_initial_state(1, 0), 1);
             // SAFETY: `ptr` is valid for `len` bytes.
-            assert_eq!(
-                unsafe { sim_aim_ticks(ptr, len, 0, 0, 0.0, 0.0, 0.0, 1.0) },
-                1
-            );
+            assert_eq!(unsafe { sim_arm_ticks(ptr, len, 0, 0.0, 0.0, 0.0, 1.0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_trails(ptr, len, 0) }, 1);
             // SAFETY: `ptr` is valid for `len` bytes.
@@ -555,7 +540,7 @@ mod tests {
 
             assert_eq!(sim_initial_state(9, 0), 6);
             assert_eq!(sim_initial_state(1, 0), 0);
-            assert_eq!(sim_out_len(), 24 + 58);
+            assert_eq!(sim_out_len(), 24 + 57);
         });
     }
 
@@ -575,9 +560,9 @@ mod tests {
 
             let expected = sim.resolve(&state, &plans).unwrap();
             let output = output();
-            let state_end = 12 + 24 + 58 * 2;
+            let state_end = 12 + 24 + 57 * 2;
             assert_eq!(output[..8], expected.hash.to_le_bytes());
-            assert_eq!(output[8..12], (24 + 58 * 2u32).to_le_bytes());
+            assert_eq!(output[8..12], (24 + 57 * 2u32).to_le_bytes());
             assert_eq!(output[12..state_end], expected.state);
             assert_eq!(output[state_end..], expected.trace);
             assert_eq!(expected.trace.len(), 3 + (34 * 2 + 9) * 60);
@@ -611,8 +596,8 @@ mod tests {
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
             let output = output();
-            let state_end = 4 + 24 + 58 * 2;
-            assert_eq!(output[..4], (24 + 58 * 2u32).to_le_bytes());
+            let state_end = 4 + 24 + 57 * 2;
+            assert_eq!(output[..4], (24 + 57 * 2u32).to_le_bytes());
             assert_eq!(output[4..state_end], expected.state);
             assert_eq!(output[state_end], 0);
             assert_eq!(output[state_end + 1..], expected.trace);
@@ -765,40 +750,35 @@ mod tests {
     }
 
     #[test]
-    fn aim_ticks_are_output_for_now_the_whole_slice_and_at_their_worst() {
+    fn arm_ticks_are_output_for_a_zone_and_at_their_worst() {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
             let state = Sim::new(CONFIG, MAP).unwrap().initial_state(1, 0).unwrap();
             let [x, y, z] = State::decode(&state).unwrap().players[0].pos;
-            let aim = |state: &[u8], player, frames, metres: f32, radius| {
+            let arm = |state: &[u8], player, metres: f32, radius| {
                 let (ptr, len) = (state.as_ptr(), state.len());
                 // SAFETY: the slice is readable.
-                unsafe { sim_aim_ticks(ptr, len, player, frames, x, y + 1.6, z - metres, radius) }
+                unsafe { sim_arm_ticks(ptr, len, player, x, y + 1.6, z - metres, radius) }
             };
-            // 14, 3 for every 10 m, 6 for the middle size, and less 12 for a whole slice.
-            // Walking adds 3.
-            for (radius, frames, metres, now, walking, whole, worst) in [
-                (0.5, 0, 0.5, 2u32, 5u32, 2u32, 48u32),
-                (0.5, 0, 10.0, 5, 8, 5, 48),
-                (0.5, 30, 10.0, 11, 14, 5, 48),
-                (0.5, 59, 40.0, 26, 29, 14, 48),
-                (2.25, 30, 20.0, 20, 23, 14, 48),
-                (4.0, 59, 100.0, 56, 59, 44, 59),
+            // 6, 3 for every 10 m, and 6 for the middle size.
+            for (radius, metres, ticks, worst) in [
+                (0.5, 0.5, 6u32, 33u32),
+                (0.5, 10.0, 9, 33),
+                (0.5, 40.0, 18, 33),
+                (2.25, 20.0, 18, 33),
+                (4.0, 100.0, 48, 48),
             ] {
-                assert_eq!(aim(&state, 0, frames, metres, radius), 0);
+                assert_eq!(arm(&state, 0, metres, radius), 0);
                 let output = output();
-                let expected = [now, walking, whole, worst, 60 - frames].map(u32::to_le_bytes);
-                assert_eq!(output[..20], *expected.as_flattened(), "{radius} {frames}");
-                let distance = f32::from_le_bytes(output[20..].try_into().unwrap());
+                let expected = [ticks, worst].map(u32::to_le_bytes);
+                assert_eq!(output[..8], *expected.as_flattened(), "{radius} {metres}");
+                let distance = f32::from_le_bytes(output[8..].try_into().unwrap());
                 assert!((distance - metres).abs() < 1e-3);
             }
-            assert_eq!(aim(&state, 0, 0, 1.0, 4.5), 12);
-            assert_eq!(aim(&state, 0, 0, f32::NAN, 1.0), 12);
-            assert_eq!(aim(&state, 1, 0, 1.0, 1.0), 11);
-            assert_eq!(aim(&state[1..], 0, 0, 1.0, 1.0), 4);
-            for frames in [60, u32::MAX] {
-                assert_eq!(aim(&state, 0, frames, 1.0, 1.0), 13);
-            }
+            assert_eq!(arm(&state, 0, 1.0, 4.5), 12);
+            assert_eq!(arm(&state, 0, f32::NAN, 1.0), 12);
+            assert_eq!(arm(&state, 1, 1.0, 1.0), 11);
+            assert_eq!(arm(&state[1..], 0, 1.0, 1.0), 4);
         });
     }
 
@@ -847,6 +827,8 @@ mod tests {
                 (&zone(0, 0, 0.0), 12),
                 (&frames(&zone(60, 59, 4.0), 60, [0; 7]), 0),
                 (&frames(&zone(60, 60, 4.0), 60, [0; 7]), 13),
+                (&frames(&zone(2, 1, 4.0), 2, [1, 0, 0, 0, 0, 0, 0]), 17),
+                (&frames(&zone(2, 2, 4.0), 2, [1, 0, 0, 0, 0, 0, 0]), 0),
                 (&[0, 0, 2, 59, 0], 0),
                 (&[0, 0, 2, 60, 0], 13),
                 (&[0, 0, 3], 5),
@@ -878,28 +860,16 @@ mod tests {
             let throw = [0, 0, 2, 0, 0, 0, 0];
             let plan =
                 |frames: &[[u8; 7]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
-            let output_of = |ticks: [u32; 3], speed: f32| {
-                let ticks = ticks.map(u32::to_le_bytes);
-                [ticks.as_flattened(), &speed.to_le_bytes()].concat()
-            };
-            for (player, frames, ticks, speed) in [
-                (0, &[][..], [2, 900, 60], 10.5),
-                (0, &[walk, [0; 7]], [1, 900, 59], 10.5),
-                (0, &[turn, throw], [0, 600, 58], 7.0),
-                (0, &[walk; 3], [0, 600, 57], 7.0),
-                (1, &[walk], [0, 600, 59], 7.0),
+            for (player, frames, expected) in [
+                (0, &[][..], [2u32, 900, 60]),
+                (0, &[walk, [0; 7]], [1, 900, 59]),
+                (0, &[turn, throw], [0, 600, 58]),
+                (0, &[walk; 3], [0, 600, 57]),
+                (1, &[walk], [0, 600, 59]),
             ] {
                 assert_eq!(burst(&state, player, &plan(frames)), 0);
-                assert_eq!(output(), output_of(ticks, speed));
+                assert_eq!(output(), expected.map(u32::to_le_bytes).concat());
             }
-            // A zone after three ticks halves the walk from then on.
-            let zone = [1.0, 1.0, 1.0, 1.0].map(f32::to_le_bytes);
-            let zone = [&[0, 0, 1, 3, 0], zone.as_flattened()].concat();
-            assert_eq!(burst(&state, 0, &zone), 0);
-            assert_eq!(output(), output_of([2, 900, 3], 10.5));
-            let zone = [&[0, 0, 1, 0], &zone[4..]].concat();
-            assert_eq!(burst(&state, 0, &zone), 0);
-            assert_eq!(output(), output_of([2, 900, 0], 5.25));
             assert_eq!(burst(&state, 0, &[1, 0, 0]), 5);
             assert_eq!(burst(&state, 2, &plan(&[])), 11);
             assert_eq!(burst(&state[1..], 0, &plan(&[])), 4);

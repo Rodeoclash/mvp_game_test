@@ -26,7 +26,8 @@ defmodule FpsGame.Sim do
     13 => :plan_no_time_for_zone,
     14 => :plan_bad_throw,
     15 => :bad_bot_style,
-    16 => :bad_trace
+    16 => :bad_trace,
+    17 => :plan_acts_after_zone
   }
 
   # In the order of their numbers in the compiled module.
@@ -58,6 +59,7 @@ defmodule FpsGame.Sim do
           | :plan_bad_throw
           | :bad_bot_style
           | :bad_trace
+          | :plan_acts_after_zone
 
   @typedoc "The outcome of one slice. `hash` is the state hash as 16 lowercase hex digits."
   @type resolved :: %{state: binary(), trace: binary(), hash: String.t()}

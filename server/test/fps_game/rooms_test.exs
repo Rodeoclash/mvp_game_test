@@ -786,7 +786,7 @@ defmodule FpsGame.RoomsTest do
       # It is there by the time that the players see the result.
       demo = read_demo(dir, room_id, 1)
       assert demo["map"] == "office01"
-      assert {demo["build"], demo["state_version"]} == {"a-commit", 10}
+      assert {demo["build"], demo["state_version"]} == {"a-commit", 11}
       assert demo["config"] == JSON.decode!(Sim.config_json())
 
       assert demo["players"] == [
