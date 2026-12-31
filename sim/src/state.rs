@@ -90,7 +90,8 @@ pub struct Player {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watch {
     pub zone: Zone,
-    /// Ticks since it was placed, up to `arm`.
+    /// Ticks since it was placed, up to `arm`. One that was placed while another was up
+    /// begins older.
     pub age: u16,
     /// The age from which on it fires.
     pub arm: u16,

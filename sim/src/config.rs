@@ -22,9 +22,8 @@ const MIN_BODY_RADIUS: f32 = 0.01;
 pub struct Config {
     pub action_seconds: f32,
     pub tick_rate: u32,
-    pub turn_rate_deg_per_s: f32,
     pub move_speed: f32,
-    /// What `move_speed` and the turn rate are multiplied by in a burst frame.
+    /// What `move_speed` is multiplied by in a burst frame.
     pub burst_factor: f32,
     pub jump_velocity: f32,
     pub gravity: f32,
@@ -35,17 +34,25 @@ pub struct Config {
     pub max_slope_deg: f32,
     /// From the feet to the eye, which sees and shoots.
     pub eye_height: f32,
-    /// Angle across the whole view.
+    /// Angle across the whole view. No rule goes by it, only the client.
     pub fov_deg: f32,
     pub zone_min_radius: f32,
     pub zone_max_radius: f32,
-    /// How long the smallest zone takes to arm after it was placed right in front of the
-    /// shooter. The next two add to it.
+    /// How long a zone takes to arm after it was placed, at least. The next three add to it.
     pub aim_base_ticks: u16,
-    /// For the largest zone.
+    /// For a zone that looks as wide as `aim_zone_full_deg` or wider, and in proportion
+    /// for a narrower one.
     pub aim_zone_radius_ticks: u16,
-    /// For every 10 m to the anchor.
+    /// From the middle of a zone to its edge, seen from the shooter's eye.
+    pub aim_zone_full_deg: f32,
+    /// For every 20 m to the anchor.
     pub aim_distance_ticks: u16,
+    /// How far another zone has to be from the one that is up, seen from the shooter's
+    /// eye, to take as long to arm as without that one.
+    pub aim_adjust_deg: f32,
+    /// How far a shot misses its direction at most if the target moves at `move_speed`. In
+    /// proportion for a slower or faster one.
+    pub spread_target_speed_deg: f32,
     pub fire_interval_ticks: u16,
     pub bullet_speed: f32,
     pub bullet_damage: u32,
@@ -80,23 +87,16 @@ pub struct Config {
     /// Derived: seconds per tick.
     #[serde(skip)]
     pub dt: f32,
-    /// Derived: longest view delta allowed in one tick, in centidegrees.
-    #[serde(skip)]
-    pub turn_cap: i64,
-    /// Derived: the same in a burst frame.
-    #[serde(skip)]
-    pub burst_turn_cap: i64,
 }
 
 /// Metres to the anchor for which `aim_distance_ticks` are added.
-const AIM_DISTANCE: f32 = 10.0;
+const AIM_DISTANCE: f32 = 20.0;
 
 impl Config {
     pub fn parse(json: &[u8]) -> Result<Config, SimError> {
         let mut config: Config = serde_json::from_slice(json).map_err(|_| SimError::BadConfig)?;
         let positive = [
             config.action_seconds,
-            config.turn_rate_deg_per_s,
             config.move_speed,
             config.jump_velocity,
             config.gravity,
@@ -109,12 +109,15 @@ impl Config {
             config.fov_deg,
             config.zone_min_radius,
             config.zone_max_radius,
+            config.aim_zone_full_deg,
+            config.aim_adjust_deg,
             config.bullet_speed,
             config.grenade_speed,
             config.grenade_radius,
             config.grenade_body_radius,
         ];
         let not_negative = [
+            config.spread_target_speed_deg,
             config.grenade_restitution,
             config.grenade_friction,
             config.grenade_roll_damping,
@@ -156,20 +159,7 @@ impl Config {
         }
         config.ticks_per_slice = ticks as u16;
         config.dt = 1.0 / config.tick_rate as f32;
-        let turn_rate = f64::from(config.turn_rate_deg_per_s) * 100.0;
-        let burst_turn_rate = turn_rate * f64::from(config.burst_factor);
-        config.turn_cap = (turn_rate / tick_rate).floor() as i64;
-        config.burst_turn_cap = (burst_turn_rate / tick_rate).floor() as i64;
         Ok(config)
-    }
-
-    /// Longest view delta of the next frame of a player with `banked` ticks left.
-    pub fn next_turn_cap(&self, banked: u16) -> i64 {
-        if banked > 0 {
-            self.burst_turn_cap
-        } else {
-            self.turn_cap
-        }
     }
 
     /// Metres that a player walks in one tick.
@@ -178,25 +168,26 @@ impl Config {
         self.move_speed * factor * self.dt
     }
 
-    /// Angle from the centre of the view to its edge, in radians.
-    pub fn half_fov(&self) -> f32 {
-        self.fov_deg * (PI / 360.0)
-    }
-
-    /// Where `radius` lies between the smallest zone, 0, and the largest, 1.
-    pub fn zone_size(&self, radius: f32) -> f64 {
-        let [radius, min, max] =
-            [radius, self.zone_min_radius, self.zone_max_radius].map(f64::from);
-        (radius - min) / (max - min)
-    }
-
-    /// How many ticks a zone takes to arm that is placed `distance` metres from the eye.
-    /// Rounded, half a tick up, and at least 1.
-    pub fn arm_ticks(&self, radius: f32, distance: f32) -> u16 {
+    /// How many ticks a zone takes to arm that is placed `distance` metres from the eye,
+    /// without another one that is up. `half_width` is the angle from its middle to its
+    /// edge, in degrees. Rounded, half a tick up, and at least 1.
+    pub fn arm_ticks(&self, half_width: f32, distance: f32) -> u16 {
         let ticks = f64::from(self.aim_base_ticks)
-            + f64::from(self.aim_zone_radius_ticks) * self.zone_size(radius)
+            + self.width_ticks(half_width)
             + f64::from(self.aim_distance_ticks) * f64::from(distance) / f64::from(AIM_DISTANCE);
         libm::round(ticks).max(1.0) as u16
+    }
+
+    /// The part of [`Config::arm_ticks`] that is for the width of the zone, not rounded.
+    pub fn width_ticks(&self, half_width: f32) -> f64 {
+        let width = (half_width / self.aim_zone_full_deg).min(1.0);
+        f64::from(self.aim_zone_radius_ticks) * f64::from(width)
+    }
+
+    /// How far a shot at somebody of this speed misses its direction at most, in radians.
+    pub fn spread(&self, target_speed: f32) -> f32 {
+        let degrees = self.spread_target_speed_deg * target_speed / self.move_speed;
+        degrees.min(180.0) * (PI / 180.0)
     }
 
     /// Whether a zone can be that large.
@@ -222,14 +213,11 @@ mod tests {
         assert_eq!(config.move_speed, 7.0);
         assert_eq!(config.ticks_per_slice, 60);
         assert_eq!(config.dt, 1.0 / 60.0);
-        assert_eq!(config.turn_cap, 600);
-        assert_eq!(config.burst_turn_cap, 900);
     }
 
     #[test]
     fn a_burst_is_never_slower_and_stays_finite() {
         let config = parse_with("burst_factor", json!(1.0)).unwrap();
-        assert_eq!(config.burst_turn_cap, config.turn_cap);
         assert_eq!(config.stride(true), config.stride(false));
         for factor in [0.99, 0.0, -1.5, 3e38, 1e39] {
             assert_eq!(
@@ -238,27 +226,15 @@ mod tests {
                 "{factor}"
             );
         }
-        // A third of 166.67 centidegrees more, rounded down on its own.
-        let mut slow: Value = serde_json::from_slice(CONFIG).unwrap();
-        slow["turn_rate_deg_per_s"] = json!(100.0);
-        slow["burst_factor"] = json!(1.33);
-        let config = Config::parse(slow.to_string().as_bytes()).unwrap();
-        assert_eq!((config.turn_cap, config.burst_turn_cap), (166, 221));
     }
 
     #[test]
-    fn derived_values_round_ticks_and_floor_the_turn_cap() {
+    fn ticks_per_slice_are_rounded() {
         assert_eq!(
             parse_with("action_seconds", json!(0.99))
                 .unwrap()
                 .ticks_per_slice,
             59
-        );
-        assert_eq!(
-            parse_with("turn_rate_deg_per_s", json!(100.0))
-                .unwrap()
-                .turn_cap,
-            166
         );
     }
 
@@ -281,14 +257,13 @@ mod tests {
     fn unknown_key_is_rejected() {
         assert_eq!(parse_with("extra", json!(1)), Err(SimError::BadConfig));
         // Derived values are not inputs either.
-        assert_eq!(parse_with("turn_cap", json!(1)), Err(SimError::BadConfig));
+        assert_eq!(parse_with("dt", json!(1)), Err(SimError::BadConfig));
     }
 
     #[test]
     fn every_float_must_be_finite_and_positive() {
         for key in [
             "action_seconds",
-            "turn_rate_deg_per_s",
             "move_speed",
             "jump_velocity",
             "gravity",
@@ -301,6 +276,8 @@ mod tests {
             "fov_deg",
             "zone_min_radius",
             "zone_max_radius",
+            "aim_zone_full_deg",
+            "aim_adjust_deg",
             "bullet_speed",
             "grenade_speed",
             "grenade_radius",
@@ -320,6 +297,7 @@ mod tests {
     #[test]
     fn weights_may_be_zero_but_not_negative() {
         for key in [
+            "spread_target_speed_deg",
             "grenade_restitution",
             "grenade_friction",
             "grenade_roll_damping",
@@ -416,24 +394,38 @@ mod tests {
             json[key] = json!(ticks);
         }
         let config = Config::parse(json.to_string().as_bytes()).unwrap();
-        for (radius, distance, ticks) in [
-            (0.5, 0.0, 15),
-            (4.0, 0.0, 25),
-            (0.5, 10.0, 19),
-            (4.0, 40.0, 41),
+        for (half_width, distance, ticks) in [
+            (0.0, 0.0, 15),
+            (20.0, 0.0, 25),
+            // No more than at the full width.
+            (90.0, 0.0, 25),
+            (0.0, 20.0, 19),
+            (20.0, 80.0, 41),
             // In proportion between them, and rounded.
-            (2.25, 0.0, 20),
-            (0.5, 25.0, 25),
-            (0.5, 1.2, 15),
-            (0.5, 1.3, 16),
+            (10.0, 0.0, 20),
+            (0.0, 50.0, 25),
+            (0.0, 2.4, 15),
+            (0.0, 2.6, 16),
         ] {
-            let actual = config.arm_ticks(radius, distance);
-            assert_eq!(actual, ticks, "{radius} {distance}");
+            let actual = config.arm_ticks(half_width, distance);
+            assert_eq!(actual, ticks, "{half_width} {distance}");
         }
         // It never takes less than a tick.
         json["aim_base_ticks"] = json!(0);
         let config = Config::parse(json.to_string().as_bytes()).unwrap();
-        assert_eq!(config.arm_ticks(0.5, 0.0), 1);
+        assert_eq!(config.arm_ticks(0.0, 0.0), 1);
+    }
+
+    #[test]
+    fn shots_miss_by_the_speed_of_the_target() {
+        let config = parse_with("spread_target_speed_deg", json!(2.0)).unwrap();
+        for (speed, degrees) in [(0.0, 0.0), (3.5, 1.0), (7.0, 2.0), (10.5, 3.0)] {
+            let actual = config.spread(speed) * 180.0 / PI;
+            assert!((actual - degrees).abs() < 1e-5, "{speed}: {actual}");
+        }
+        // Never by more than a half turn.
+        let config = parse_with("spread_target_speed_deg", json!(500.0)).unwrap();
+        assert_eq!(config.spread(7.0), PI);
     }
 
     #[test]

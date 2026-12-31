@@ -7,9 +7,10 @@ mod common;
 
 use common::{
     AT_ONCE, EAST, FORWARD, IDLE, JUMP, NORTH, Plan, RIGHT, SOUTH, TICKS, Tick, WEST, bullet,
-    forward, idle, length, match_of, play, player, scenarios, sim, sim_with,
+    distance, forward, idle, length, match_of, play, player, scenarios, sim, sim_with,
 };
 use fps_sim::plan::{Frame, Zone};
+use fps_sim::rng::Rng;
 use fps_sim::state::{Bullet, Player, State, Watch};
 use fps_sim::trace::{Event, EventKind};
 use fps_sim::{Sim, SimError};
@@ -354,18 +355,67 @@ fn the_same_plans_always_give_the_same_shots() {
         let plans = [
             idle().hold(FORWARD, 20).watch(AT_TARGET, 2.0),
             idle(),
-            idle().hold(strafe, 5),
+            idle().hold(IDLE, 33).hold(strafe, 15),
         ];
         let (end, ticks) = play(&sim, &state, &plans);
-        // Nothing draws from the generator.
-        assert_eq!(end.rng, state.rng);
-        shots(&ticks)
+        let shots = shots(&ticks);
+        // Each shot has drawn twice.
+        let mut rng = state.rng;
+        for _ in 0..2 * shots.len() {
+            rng.unit();
+        }
+        assert_eq!(end.rng, rng);
+        shots
     };
     let first = shots_with(1);
     assert!(first.len() > 3);
     assert_eq!(first, shots_with(1));
-    // Whatever the seed.
-    assert_eq!(first, shots_with(2));
+    // They depend on the seed, as the target moves.
+    let other = shots_with(2);
+    assert_eq!(first[0].0, other[0].0);
+    assert_ne!(first, other);
+}
+
+#[test]
+fn shots_miss_by_more_the_faster_the_target_moves() {
+    let sim = sim_with(&[("bullet_speed", 400.0), ("player_health", 1000.0)]);
+    // The most and the least degrees between the aim and the shots.
+    let missed_by = |banked, frame: Frame| {
+        let back = Frame {
+            forward: -frame.forward,
+            strafe: -frame.strafe,
+            ..frame
+        };
+        let runs = (0..3).fold(idle(), |plan, _| plan.hold(frame, 10).hold(back, 10));
+        let mut angles = Vec::new();
+        for seed in 0..20 {
+            let mut state = tough_duel();
+            state.rng = Rng(seed);
+            state.players[1].banked = banked;
+            let plans = [idle().watch(AT_TARGET, 4.0), runs.clone()];
+            for (_, tick) in play(&sim, &state, &plans).1.iter().enumerate().skip(12) {
+                let (yaw, pitch) = tick.players[0].aim;
+                let [yaw, pitch] = [yaw, pitch].map(|angle| (angle as f32 / 100.0).to_radians());
+                let aim = [
+                    -yaw.sin() * pitch.cos(),
+                    pitch.sin(),
+                    -yaw.cos() * pitch.cos(),
+                ];
+                for event in &tick.events {
+                    if let EventKind::Shot { direction, .. } = event.kind {
+                        angles.push(distance(direction, aim).to_degrees());
+                    }
+                }
+            }
+        }
+        assert!(angles.len() > 100);
+        angles.into_iter().fold(0.0, f32::max)
+    };
+    assert!(missed_by(0, IDLE) < 0.02);
+    let walking = missed_by(0, RIGHT);
+    assert!((1.3..1.52).contains(&walking), "{walking}");
+    let running = missed_by(60, RIGHT);
+    assert!((2.0..2.27).contains(&running), "{running}");
 }
 
 #[test]
@@ -424,17 +474,17 @@ fn a_zone_arms_by_its_size_and_distance_from_when_it_is_placed() {
     };
     let near = [-16.0, 0.0, 10.0];
     for (off, target, waited, radius, arming) in [
-        // 6, and 4 for the 14 m.
-        (0, TARGET, 0, 0.5, 10),
-        // 6 and 12 more.
-        (0, TARGET, 0, 2.25, 16),
-        (0, TARGET, 0, 4.0, 22),
-        // 2 for 6 m.
-        (0, near, 0, 0.5, 8),
-        // It makes no difference when it is placed, nor where in the view.
-        (0, TARGET, 30, 0.5, 10),
-        (0, TARGET, 30, 4.0, 22),
-        (4470, TARGET, 0, 0.5, 10),
+        // 6, 2.1 for the 14 m, and 0.6 for each degree from the middle to the edge: 2,
+        // 9.1 and 15.9 of them.
+        (0, TARGET, 0, 0.5, 9),
+        (0, TARGET, 0, 2.25, 14),
+        (0, TARGET, 0, 4.0, 18),
+        // Closer it looks wider: 4.7 degrees.
+        (0, near, 0, 0.5, 10),
+        // It makes no difference when it is placed, nor where its owner looks.
+        (0, TARGET, 30, 0.5, 9),
+        (0, TARGET, 30, 4.0, 18),
+        (18000, TARGET, 0, 0.5, 9),
     ] {
         let state = tough(looking(off), target);
         let anchor = [target[0], 0.9, target[2]];
@@ -449,7 +499,7 @@ fn a_zone_arms_by_its_size_and_distance_from_when_it_is_placed() {
     // Nor what the time before was spent on.
     let state = tough(looking(0), TARGET);
     let plans = [forward(10).watch(AT_TARGET, 0.5), idle()];
-    assert_eq!(shot_ticks(&play(&sim, &state, &plans).1)[0], 10 + 10);
+    assert_eq!(shot_ticks(&play(&sim, &state, &plans).1)[0], 10 + 9);
 }
 
 /// The ticks in which the first player aims elsewhere than along its view, which is when
@@ -510,8 +560,8 @@ fn a_zone_lasts_until_its_owner_does_something_or_drops_it() {
         ..player([-10.0, 0.0, 2.0], WEST)
     };
     let start = match_of(&[looking(0), far]);
-    // Put up too late to arm in its slice: that takes 6 ticks, 2 for the size and 4 for the
-    // 14 m.
+    // Put up too late to arm in its slice: that takes 6 ticks, 2.4 for the width and 2.1
+    // for the 14 m.
     let late = idle().hold(IDLE, 55).watch(AT_TARGET, 1.0);
     let (held, _) = play(&sim, &start, &[late.clone(), idle()]);
     let first_shot = |plan: Plan| {
@@ -521,19 +571,19 @@ fn a_zone_lasts_until_its_owner_does_something_or_drops_it() {
         (comes, shot, end.players[0].watch, zones(&ticks))
     };
     let age = |watch: Option<Watch>| watch.map(|watch| (watch.age, watch.arm));
-    assert_eq!(age(held.players[0].watch), Some((5, 12)));
+    assert_eq!(age(held.players[0].watch), Some((5, 11)));
     // It needs no input, and waiting is none.
     let (comes, shot, watch, up) = first_shot(idle());
     assert_eq!(first_shot(idle().hold(IDLE, 60)).1, shot);
     assert_eq!(up, [(true, true); 60]);
-    assert_eq!(age(watch), Some((12, 12)));
+    assert_eq!(age(watch), Some((11, 11)));
     // By then it is armed.
-    assert!(comes.unwrap() > 7);
+    assert!(comes.unwrap() > 6);
     assert_eq!(shot, comes);
 
     // It is gone from the first tick in which its owner does something, or drops it.
     let ten = || idle().hold(IDLE, 10);
-    let acts = [FORWARD, JUMP, common::THROW, common::turn(1, 0)];
+    let acts = [FORWARD, JUMP, common::THROW];
     let acts = acts.map(|frame| ten().hold(frame, 1));
     for plan in acts.into_iter().chain([ten().lower()]) {
         let (_, shot, watch, up) = first_shot(plan);
@@ -541,7 +591,7 @@ fn a_zone_lasts_until_its_owner_does_something_or_drops_it() {
         assert_eq!((shot, watch, up), (None, None, expected));
     }
 
-    // Another one takes over without a gap, and arms anew.
+    // Another one takes over without a gap.
     let other = [-16.0, 0.9, 3.0];
     let plan = idle().hold(IDLE, 10).watch(other, 2.0);
     let (.., watch, up) = first_shot(plan);
@@ -552,8 +602,9 @@ fn a_zone_lasts_until_its_owner_does_something_or_drops_it() {
         &held,
         &[idle().hold(IDLE, 57).watch(other, 2.0), idle()],
     );
-    // 6, 5 for the size and 4 for the 13 m.
-    assert_eq!(age(end.players[0].watch), Some((3, 15)));
+    // 6, 5.2 for the width and 2 for the 13 m, of which it needs only the last 3 ticks, as it
+    // is right beside the first and wider by that much.
+    assert_eq!(age(end.players[0].watch), Some((13, 13)));
 }
 
 #[test]
@@ -614,41 +665,6 @@ fn the_trace_tells_how_far_the_zone_has_armed() {
 }
 
 #[test]
-fn view_is_a_circle() {
-    let eye = [0.0f32, 1.6, 0.0];
-    let at = |yaw: f32, pitch: f32| {
-        let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
-        [
-            eye[0] - 2.0 * yaw.sin() * pitch.cos(),
-            eye[1] + 2.0 * pitch.sin(),
-            eye[2] - 2.0 * yaw.cos() * pitch.cos(),
-        ]
-    };
-    for (yaw, pitch, live) in [
-        (0.0, 0.0, true),
-        (44.9, 0.0, true),
-        (45.1, 0.0, false),
-        (-44.9, 0.0, true),
-        (-45.1, 0.0, false),
-        (0.0, 44.9, true),
-        (0.0, 45.1, false),
-        (180.0, 0.0, false),
-        // Within 45 degrees each way, but acos(cos(40)^2) = 54 degrees off.
-        (40.0, 40.0, false),
-    ] {
-        assert_eq!(
-            is_live([0.0; 3], NORTH, 0, at(yaw, pitch)),
-            live,
-            "{yaw} {pitch}"
-        );
-    }
-    // The view is what counts, not the direction of the body.
-    assert!(is_live([0.0; 3], 4500, 4000, at(45.0, 60.0)));
-    // Right at the eye there is no direction to look in.
-    assert!(!is_live([0.0; 3], NORTH, 0, eye));
-}
-
-#[test]
 fn level_blocks_a_zone_but_the_anchors_own_surface_does_not() {
     // Facing the pillar whose faces are at x = -9 and x = -7.
     let from = [-12.0, 0.0, 4.0];
@@ -664,6 +680,8 @@ fn level_blocks_a_zone_but_the_anchors_own_surface_does_not() {
         assert_eq!(is_live(from, EAST, 0, [x, 1.6, 4.0]), live, "{x}");
     }
     assert!(is_live([0.0; 3], NORTH, 0, [0.0, 0.0, -5.0]));
+    // Right at the eye there is no direction to aim in.
+    assert!(!is_live([0.0; 3], NORTH, 0, [0.0, 1.6, 0.0]));
 }
 
 #[test]
@@ -723,15 +741,17 @@ fn first_shot(shooter: Player, zone: ([f32; 3], f32), targets: &[[f32; 3]]) -> O
 }
 
 #[test]
-fn targets_just_past_the_anchor_count_but_no_farther() {
-    // The anchor is 6.04 m from the eye and the zone goes 1 m farther.
+fn whoever_is_seen_through_the_ring_counts_however_far_away() {
+    // The anchor is 6.04 m from the eye, right above a target there.
     let zone = ([-16.0, 0.9, 10.0], 1.0);
     let shooter = player(SHOOTER, NORTH);
-    // Centres 6.84 and 7.53 m from the eye.
-    assert!(first_shot(shooter, zone, &[[-16.0, 0.0, 9.2]]).is_some());
-    assert!(first_shot(shooter, zone, &[[-16.0, 0.0, 8.5]]).is_none());
-    // And beside the cone.
-    assert!(first_shot(shooter, zone, &[[-14.8, 0.0, 10.0]]).is_none());
+    for z in [13.0, 9.2, 8.5, 2.0] {
+        let shot = first_shot(shooter, zone, &[[-16.0, 0.0, z]]);
+        assert!(shot.is_some(), "{z}");
+    }
+    // Beside the cone, but for an arm, and wholly.
+    assert!(first_shot(shooter, zone, &[[-14.7, 0.0, 10.0]]).is_some());
+    assert!(first_shot(shooter, zone, &[[-14.5, 0.0, 10.0]]).is_none());
 }
 
 #[test]
@@ -746,18 +766,11 @@ fn targets_behind_geometry_are_not_shot_at() {
 }
 
 #[test]
-fn no_shots_without_a_live_zone() {
-    let target = [TARGET];
+fn a_zone_fires_wherever_its_owner_looks() {
     let behind = player(SHOOTER, SOUTH);
-    assert!(first_shot(behind, (AT_TARGET, 4.0), &target).is_none());
-    // The turn from west to north takes 15 ticks.
-    let mut state = duel();
-    state.players[0].yaw = WEST;
-    let plans = [idle().turn(-9000, 0).watch(AT_TARGET, 1.0), idle()];
-    let (_, ticks) = play(&quick_sim(), &state, &plans);
-    let live_from = ticks.iter().position(|tick| tick.players[0].zone_live);
-    assert_eq!(live_from, Some(15));
-    assert_eq!(shot_ticks(&ticks)[0], 16);
+    let ahead = first_shot(player(SHOOTER, NORTH), (AT_TARGET, 1.0), &[TARGET]);
+    assert!(ahead.is_some());
+    assert_eq!(first_shot(behind, (AT_TARGET, 1.0), &[TARGET]), ahead);
 }
 
 #[test]
@@ -1045,6 +1058,34 @@ fn arming_goes_on_over_a_slice_boundary() {
     });
     let first_shot = |plan| shot_ticks(&play(&sim, &state, &[plan, idle()]).1)[0];
     assert_eq!(first_shot(idle()), 10);
-    // With another zone it starts again, also with one at the same place.
-    assert_eq!(first_shot(watching[0].clone()), ARMING);
+    // Another one at the same place lacks as much.
+    assert_eq!(first_shot(watching[0].clone()), 10);
+}
+
+#[test]
+fn a_zone_next_to_the_one_that_is_up_arms_sooner() {
+    let sim = slow_sim();
+    // How long the second zone takes, from the first one `degrees` beside it.
+    let first_shot = |degrees: f32, waited, second: Plan| {
+        let across = 14f32.hypot(0.7) * degrees.to_radians().tan();
+        let beside = [AT_TARGET[0] - across, AT_TARGET[1], AT_TARGET[2]];
+        // It looks at nobody.
+        let first = idle().hold(IDLE, TICKS - waited).watch(beside, 0.5);
+        let (held, ticks) = play(&sim, &tough_duel(), &[first, idle()]);
+        assert_eq!(shot_ticks(&ticks).len(), 0);
+        let (_, ticks) = play(&sim, &held, &[second, idle()]);
+        shot_ticks(&ticks)[0]
+    };
+    let again = || idle().watch(AT_TARGET, 0.5);
+    // 12 of 30 degrees, of 15 ticks.
+    assert_eq!(first_shot(12.0, 20, again()), 6);
+    assert_eq!(first_shot(20.0, 20, again()), 10);
+    assert_eq!(first_shot(40.0, 20, again()), ARMING);
+    // The first one still lacks 5 ticks.
+    assert_eq!(first_shot(12.0, 10, again()), 11);
+    // It may turn and wait before it does that, but not drop the first one or step aside.
+    let turned = idle().turn(9000, 0).hold(IDLE, 5).watch(AT_TARGET, 0.5);
+    assert_eq!(first_shot(12.0, 20, turned), 5 + 6);
+    let steps = idle().hold(RIGHT, 1).watch(AT_TARGET, 0.5);
+    assert_eq!(first_shot(12.0, 20, steps), 1 + ARMING);
 }

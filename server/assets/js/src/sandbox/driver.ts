@@ -1,6 +1,6 @@
 import { Session, type SessionOptions } from "../game/session";
 import type { Sim } from "../sim";
-import { encodePlan, type Frame, MAX_FRAME_TURN } from "../wire";
+import { encodePlan, type Frame } from "../wire";
 import { type DummyKind, PLAYER, scriptFrames, sliceOfScript } from "./dummies";
 
 // The same every time, so a change of constants is not mixed up with luck.
@@ -32,11 +32,7 @@ export class SandboxSession extends Session {
     );
     this.#sim = sim;
     this.#state = state;
-    // They never stand idle in between, so they never have a burst.
-    const turnCap = Math.min(sim.turnCap(), MAX_FRAME_TURN);
-    this.#scripts = dummies.map((kind) =>
-      scriptFrames(kind, options.tickRate, turnCap),
-    );
+    this.#scripts = dummies.map((kind) => scriptFrames(kind, options.tickRate));
   }
 
   #resolve(plan: Uint8Array): void {

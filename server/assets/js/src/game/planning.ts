@@ -1,4 +1,4 @@
-import type { Frame, Turn } from "../wire";
+import type { Frame } from "../wire";
 
 /** The keys that act on one tick. */
 export interface Controls {
@@ -16,12 +16,7 @@ export const IDLE: Readonly<Controls> = {
 };
 
 /** What a tick of the slice was spent on. */
-export type TickKind =
-  | "moving"
-  | "turning"
-  | "waiting"
-  | "airborne"
-  | "throwing";
+export type TickKind = "moving" | "waiting" | "airborne" | "throwing";
 
 export type SegmentKind = TickKind | "unspent";
 
@@ -51,31 +46,6 @@ export interface Spending {
   armsIn: number | null;
 }
 
-/** Shortens `turn` to at most `cap`, in the same direction. */
-export function clampTurn(turn: Turn, cap: number): Turn {
-  const length = Math.hypot(turn.yaw, turn.pitch);
-  if (length <= cap) return turn;
-  // Multiplies first, so that a turn along one axis reaches the cap exactly.
-  return {
-    yaw: (turn.yaw * cap) / length,
-    pitch: (turn.pitch * cap) / length,
-  };
-}
-
-/**
- * Splits `pending` into the whole centidegrees that one tick can turn, at most
- * `cap` long, and the rest.
- */
-export function takeTurn(pending: Turn, cap: number): [Turn, Turn] {
-  const { yaw, pitch } = clampTurn(pending, cap);
-  const turn = { yaw: Math.trunc(yaw), pitch: Math.trunc(pitch) };
-  const rest = {
-    yaw: pending.yaw - turn.yaw,
-    pitch: pending.pitch - turn.pitch,
-  };
-  return [turn, rest];
-}
-
 /** Whether the keys alone make the clock run. */
 export function spendsTime(controls: Controls): boolean {
   const { forward, strafe, jump, wait } = controls;
@@ -83,15 +53,14 @@ export function spendsTime(controls: Controls): boolean {
 }
 
 /**
- * What the tick of `frame` went to. Turning comes free with anything else that a frame
- * does, so it only counts when there is nothing else. `grounded` is whether the player
- * stood on the ground before the tick.
+ * What the tick of `frame` went to. `grounded` is whether the player stood on the ground
+ * before the tick.
  */
 export function frameKind(frame: Frame, grounded: boolean): TickKind {
   if (frame.throws) return "throwing";
   if (frame.forward !== 0 || frame.strafe !== 0) return "moving";
   if (frame.jump || !grounded) return "airborne";
-  return frame.yaw !== 0 || frame.pitch !== 0 ? "turning" : "waiting";
+  return "waiting";
 }
 
 /** The radius of a zone after `steps` turns of the wheel, within its limits. */

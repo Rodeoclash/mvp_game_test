@@ -46,9 +46,8 @@ config :fps_game, FpsGame.Sim,
   constants: [
     action_seconds: 1.5,
     tick_rate: 60,
-    turn_rate_deg_per_s: 720.0,
     move_speed: 10.5,
-    # Walking speed and turn rate are multiplied by this while a player spends the time
+    # Walking speed is multiplied by this while a player spends the time
     # that it left unused in the slice before
     burst_factor: 1.5,
     jump_velocity: 6.0,
@@ -64,13 +63,22 @@ config :fps_game, FpsGame.Sim,
     fov_deg: 90.0,
     zone_min_radius: 0.5,
     zone_max_radius: 4.0,
-    # Ticks that a zone takes to arm once it is placed, for the smallest one right in front
-    # of the player. The next two add to it. An armed zone fires at once at whoever is in it.
-    aim_base_ticks: 6,
-    # Added for the largest zone
-    aim_zone_radius_ticks: 12,
-    # Added for every 10 m from the eye to the anchor
+    # Ticks that a zone takes to arm once it is placed, at least. The next three add to it.
+    # An armed zone fires at once at whoever is in it.
+    aim_base_ticks: 3,
+    # Added for a zone that looks as wide as the next value or wider, and in proportion for
+    # a narrower one
+    aim_zone_radius_ticks: 6,
+    # Degrees from the middle of a zone to its edge, seen from the eye
+    aim_zone_full_deg: 20.0,
+    # Added for every 20 m from the eye to the anchor
     aim_distance_ticks: 3,
+    # Placing another zone while one is up takes the part of the whole arm time that the
+    # angle between the two is of this, and what it takes more for being wider
+    aim_adjust_deg: 30.0,
+    # Degrees by which a shot misses at most if its target moves at walking speed, and in
+    # proportion for a slower or faster one
+    spread_target_speed_deg: 1.5,
     fire_interval_ticks: 6,
     bullet_speed: 400.0,
     bullet_damage: 40,

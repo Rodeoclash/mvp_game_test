@@ -14,7 +14,6 @@ const map = readPriv("static/maps/arena01.json");
 
 const FORWARD: Controls = { ...IDLE, forward: 1 };
 const JUMP: Controls = { ...IDLE, jump: true };
-const WAIT: Controls = { ...IDLE, wait: true };
 
 // A power of two, so that adding up ticks is exact.
 const TICK_RATE = 64;
@@ -68,98 +67,12 @@ test("a jump runs the clock until the ghost lands", () => {
   expect(path.at(-1)?.grounded).toBe(true);
 });
 
-test("the view follows the hand before the turn costs anything", () => {
-  session.turn(-250, 125.5);
-  expect(session.pose).toMatchObject({ yaw: 35_750, pitch: 125.5 });
-  plan(10, IDLE);
-  expect(session.pose).toMatchObject({ yaw: 35_750, pitch: 125.5 });
-  expect(session.slice.kinds).toEqual([]);
-});
-
-test("the view does not jump when a slow turn spends a tick", () => {
-  let turned = 0;
-  for (let i = 0; i < 100; i++) {
-    session.turn(50, 0);
-    turned += 50;
-    session.update(0.25 / TICK_RATE, () => IDLE);
-    expect(session.pose.yaw).toBeCloseTo(turned);
-  }
-  expect(session.slice.kinds).toHaveLength(8);
-});
-
-test("the view leads a flick by no more than one tick", () => {
-  session.turn(9000, 0);
-  expect(session.pose.yaw).toBe(600);
-  plan(1, IDLE);
-  expect(session.pose.yaw).toBe(600);
-  session.update(0.5 / TICK_RATE, () => IDLE);
-  expect(session.pose.yaw).toBe(900);
-});
-
-test.each([
-  ["moving", FORWARD],
-  // Nothing of it is banked, so it does not count as waiting.
-  ["turning", WAIT],
-  ["airborne", JUMP],
-])("a tick spent %s carries the pending turn for free", (kind, controls) => {
-  session.turn(500, 0);
-  plan(5, IDLE);
-  plan(1, controls);
-  expect(session.slice.kinds).toEqual([kind]);
-  expect(session.slice.path.at(-1)?.yaw).toBe(500);
-  session.turn(599, 0);
-  plan(1, controls);
-  expect(session.slice.kinds).toHaveLength(2);
-  expect(session.slice.path.at(-1)?.yaw).toBe(1099);
-});
-
-test("committing spends one tick on the pending turn", () => {
-  session.turn(1500, -100);
-  plan(10, IDLE);
-  expect(session.slice.kinds).toHaveLength(2);
-  const { yaw, pitch } = session.pose;
-  session.commit();
-  expect(session.slice.kinds).toEqual(Array(3).fill("turning"));
-  finishPlayback();
-  expect(session.pose).toMatchObject({ yaw, pitch });
-  plan(5, WAIT);
-  expect(session.pose).toMatchObject({ yaw, pitch });
-});
-
-test("a full slice drops the rest of a flick", () => {
-  plan(59, WAIT);
-  session.turn(1000, 0);
-  expect(session.pose.yaw).toBe(600);
-  plan(1, WAIT);
-  expect(session.pose.yaw).toBe(600);
-  session.commit();
-  expect(session.slice.kinds).toHaveLength(60);
-  finishPlayback();
-  expect(session.pose.yaw).toBe(600);
-});
-
-test("a cap beyond what a frame can hold does not overflow it", () => {
-  const constants = JSON.parse(new TextDecoder().decode(config));
-  constants.turn_rate_deg_per_s = 600 * constants.tick_rate;
-  sim.init(new TextEncoder().encode(JSON.stringify(constants)), map);
-  session = new Session(sim, OPTIONS);
-  session.turn(35_000, 0);
-  plan(1, IDLE);
-  expect(session.slice.path.at(-1)?.yaw).toBe(32_767);
-  plan(5, IDLE);
-  expect(session.slice.kinds).toHaveLength(1);
-  expect(session.pose.yaw).toBe(35_000);
-});
-
-test("looking past the pitch limit costs no time", () => {
+test("nobody looks past the pitch limit", () => {
   session.turn(0, 20_000);
   plan(30, IDLE);
   expect(session.pose.pitch).toBe(8900);
-  expect(session.slice.kinds).toHaveLength(14);
   session.turn(0, 5000);
-  plan(5, IDLE);
   expect(session.pose.pitch).toBe(8900);
-  expect(session.slice.kinds).toHaveLength(14);
   // Looking back down starts at the limit, not at where the hand went.
   session.turn(0, -100);
   expect(session.pose.pitch).toBe(8800);
@@ -202,7 +115,7 @@ test("playback runs at the playback speed and ignores input", () => {
   expect(session.slice.kinds).toEqual([]);
 });
 
-test("rewinding clears the plan and any turn still owed", () => {
+test("rewinding clears the plan and turns back", () => {
   const start = session.pose;
   session.turn(30_000, 0);
   plan(10, FORWARD);
@@ -238,8 +151,7 @@ test("the first zone is the smallest, and is live", () => {
   // The ramp behind the dummy.
   expect(session.zone?.anchor.z).toBeCloseTo(-5.4, 0);
   expect(session.zone).toMatchObject({ radius: 0.5, live: true });
-  // To look down.
-  expect(session.slice.kinds).toEqual(["turning"]);
+  expect(session.slice.kinds).toEqual([]);
 });
 
 test("a zone can be up in the sky", () => {
@@ -254,17 +166,6 @@ test("a zone can be up in the sky", () => {
   expect(session.phase).toBe("action");
   finishPlayback();
   expect(session.zone).toMatchObject({ anchor, isHeld: true });
-});
-
-test("a zone behind the player is up, but not live", () => {
-  watchDummy();
-  // Moved behind the player, who does not turn any more.
-  session.turn(9000, 0);
-  session.place();
-  expect(session.zone).toMatchObject({ live: false, isHeld: false });
-  session.commit();
-  finishPlayback();
-  expect(session.zone).toMatchObject({ live: false, isHeld: true });
 });
 
 test("a zoned dummy is shot, dies and respawns", () => {

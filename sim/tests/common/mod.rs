@@ -21,19 +21,16 @@ pub const HEADQUARTERS: &str = "office02";
 pub const MAPS: [&str; 4] = [OFFICE, ARENA, CAMPUS, HEADQUARTERS];
 
 /// Constants under which every zone is armed as soon as it can be, one tick after it is
-/// placed.
-pub const AT_ONCE: [(&str, f64); 3] = [
+/// placed, and every shot flies where it is aimed.
+pub const AT_ONCE: [(&str, f64); 4] = [
     ("aim_base_ticks", 0.0),
     ("aim_zone_radius_ticks", 0.0),
     ("aim_distance_ticks", 0.0),
+    ("spread_target_speed_deg", 0.0),
 ];
 
 /// Ticks in one slice under the fixture config.
 pub const TICKS: usize = 60;
-/// Largest view delta of a frame under the fixture config, in centidegrees.
-pub const TURN_CAP: i16 = 600;
-/// The same in a burst frame.
-pub const BURST_TURN_CAP: i16 = 900;
 
 pub const IDLE: Frame = Frame {
     forward: 0,
@@ -105,12 +102,20 @@ pub struct Plan {
     pub frames: Vec<Frame>,
     /// The tick, and the zone that it places, or `None` to drop the one that is up.
     pub event: Option<(u16, Option<Zone>)>,
+    /// Yaw and pitch, after the last frame.
+    pub end_turn: [i16; 2],
 }
 
 impl Plan {
     /// Appends `ticks` copies of `frame`.
     pub fn hold(mut self, frame: Frame, ticks: usize) -> Plan {
+        let next = self.frames.len();
         self.frames.extend(std::iter::repeat_n(frame, ticks));
+        if let Some(next) = self.frames.get_mut(next) {
+            let [yaw, pitch] = std::mem::take(&mut self.end_turn);
+            next.yaw_delta += yaw;
+            next.pitch_delta += pitch;
+        }
         self
     }
 
@@ -137,32 +142,25 @@ impl Plan {
         self.hold(THROW, 1)
     }
 
-    /// Appends the frames that turn by this much on the spot, as fast as the fixture
-    /// config allows: 15 for a quarter turn.
+    /// Turns by this much after the frames so far, which takes no time: with the next frame
+    /// that is added, or else at the end.
     pub fn turn(mut self, yaw_delta: i16, pitch_delta: i16) -> Plan {
-        let [yaw, pitch] = [yaw_delta, pitch_delta].map(i32::from);
-        // A turn on both axes is a little slower, to leave room for rounding.
-        let is_straight = yaw == 0 || pitch == 0;
-        let cap = f64::from(TURN_CAP) - if is_straight { 0.0 } else { 2.0 };
-        let ticks = (f64::from(yaw).hypot(f64::from(pitch)) / cap).ceil() as i32;
-        for tick in 0..ticks {
-            let part = |whole: i32| (whole * (tick + 1) / ticks - whole * tick / ticks) as i16;
-            self.frames.push(turn(part(yaw), part(pitch)));
-        }
+        self.end_turn[0] += yaw_delta;
+        self.end_turn[1] += pitch_delta;
         self
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = (self.frames.len() as u16).to_le_bytes().to_vec();
-        match self.event {
-            None => bytes.push(0),
-            Some((tick, None)) => {
-                bytes.push(2);
-                bytes.extend(tick.to_le_bytes());
-            }
-            Some((tick, Some(Zone { anchor, radius }))) => {
-                bytes.push(1);
-                bytes.extend(tick.to_le_bytes());
+        bytes.push(match self.event {
+            None => 0,
+            Some((_, Some(_))) => 1,
+            Some((_, None)) => 2,
+        });
+        bytes.extend(self.end_turn.map(i16::to_le_bytes).as_flattened());
+        if let Some((tick, zone)) = self.event {
+            bytes.extend(tick.to_le_bytes());
+            if let Some(Zone { anchor, radius }) = zone {
                 for value in anchor.into_iter().chain([radius]) {
                     bytes.extend(value.to_le_bytes());
                 }
@@ -575,7 +573,7 @@ fn six_players_mixed() -> Vec<Vec<Plan>> {
     let mut random = Lcg(1);
     let mut plan = || Plan {
         frames: (0..TICKS).map(|_| random.frame()).collect(),
-        event: None,
+        ..idle()
     };
     (0..5).map(|_| (0..6).map(|_| plan()).collect()).collect()
 }
@@ -658,7 +656,7 @@ fn grenades() -> Vec<Vec<Plan>> {
     slices[3][0] = lob(idle().hold(BACK, 30));
     let walking = Frame {
         throw: true,
-        yaw_delta: TURN_CAP,
+        yaw_delta: 600,
         ..RIGHT
     };
     slices[3][2] = idle().turn(3000, 2000).hold(RIGHT, 20).hold(walking, 1);
@@ -668,9 +666,8 @@ fn grenades() -> Vec<Vec<Plan>> {
 /// The middle of player 2's body as it starts on the arena.
 const AT_2: [f32; 3] = [-16.0, 0.9, 2.0];
 
-/// Player 0 banks a whole slice and runs up to player 2 in a burst, turning faster
-/// than it otherwise could. Player 1 waits before it puts up a zone, and spends that on
-/// jumps and turns. Then it puts up another one and drops it, to bank time. Player 2 shoots
+/// Player 0 banks a whole slice and runs up to player 2 in a burst. Player 1 waits before it puts up a zone, and spends that on
+/// jumps and curves. Then it puts up another one and drops it, to bank time. Player 2 shoots
 /// at both, and player 3 banks beside a throw.
 fn burst() -> Vec<Vec<Plan>> {
     let curve = |yaw_delta| Frame {
@@ -689,12 +686,12 @@ fn burst() -> Vec<Vec<Plan>> {
             idle()
                 .hold(IDLE, 5)
                 .hold(FORWARD, 30)
-                .hold(curve(BURST_TURN_CAP), 20)
-                .hold(curve(-TURN_CAP), 5),
+                .hold(curve(900), 20)
+                .hold(curve(-600), 5),
             idle()
                 .hold(JUMP, 1)
-                .hold(curve(-BURST_TURN_CAP), 10)
-                .hold(curve(BURST_TURN_CAP), 10)
+                .hold(curve(-900), 10)
+                .hold(curve(900), 10)
                 .hold(RIGHT, 20),
             idle().hold(BACK, 30),
             idle().hold(BACK, 24).hold(FORWARD, 30),
@@ -802,7 +799,9 @@ pub fn informed_plan(
 pub fn decode_plan(bytes: &[u8]) -> Plan {
     let mut reader = Reader(bytes);
     let count = u16::from_le_bytes(reader.bytes());
-    let event = match reader.u8() {
+    let kind = reader.u8();
+    let end_turn = [(); 2].map(|()| i16::from_le_bytes(reader.bytes()));
+    let event = match kind {
         0 => None,
         kind @ 1..=2 => {
             let tick = u16::from_le_bytes(reader.bytes());
@@ -829,7 +828,11 @@ pub fn decode_plan(bytes: &[u8]) -> Plan {
         })
         .collect();
     assert!(reader.0.is_empty());
-    Plan { event, frames }
+    Plan {
+        event,
+        end_turn,
+        frames,
+    }
 }
 
 /// 64-bit linear congruential generator, so the recorded plans depend on no

@@ -25,7 +25,7 @@ defmodule FpsGame.RoomsTest do
     map: "arena01"
   ]
 
-  @empty_plan <<0::16, 0>>
+  @empty_plan <<0::56>>
 
   # Waits for a message to the player whose payload matches, and returns the payload.
   defmacrop assert_message(player, event, payload) do
@@ -308,21 +308,6 @@ defmodule FpsGame.RoomsTest do
 
       slice = assert_message(ann, :slice, %{index: 1})
       assert slice.hash == resolve_hash(state, [walk(10), @empty_plan])
-    end
-
-    test "checks a draft against the time that its player has banked" do
-      [ann, bob] = players = start_match(create(), 2)
-      fast_turn = encode_plan([frame(0, 1800)])
-      assert put_plan(ann, fast_turn) == {:error, :plan_turn_rate}
-
-      # Only the first player leaves time unused.
-      %{state: state} = play(players, [@empty_plan, walk(90)])
-      submit([ann], [fast_turn])
-      assert put_plan(bob, fast_turn) == {:error, :plan_turn_rate}
-      Enum.each(players, &set_ready/1)
-
-      slice = assert_message(ann, :slice, %{index: 2})
-      assert slice.hash == resolve_hash(state, [fast_turn, @empty_plan])
     end
 
     test "gives a thrower the next grenade two slices after the slice of the throw" do
@@ -820,8 +805,8 @@ defmodule FpsGame.RoomsTest do
       assert_message(ann, :finished, %{})
 
       walk = Base.encode16(walk(10), case: :lower)
-      assert [%{"plans" => [^walk, "000000", ^walk]}] = read_demo(dir, room_id, 1)["slices"]
-      assert [%{"plans" => ["000000", "000000"]}] = read_demo(dir, room_id, 2)["slices"]
+      assert [%{"plans" => [^walk, "00000000000000", ^walk]}] = read_demo(dir, room_id, 1)["slices"]
+      assert [%{"plans" => ["00000000000000", "00000000000000"]}] = read_demo(dir, room_id, 2)["slices"]
     end
 
     test "is written when everyone has left and the room closes", %{tmp_dir: dir} do
@@ -1001,7 +986,7 @@ defmodule FpsGame.RoomsTest do
   defp turn_and_walk(ticks), do: encode_plan(List.duplicate(frame(1, 5 * ticks), ticks))
 
   defp watch_spawn_2 do
-    <<0::16, 1, 0::16, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, 1.0::little-float-32>>
+    <<0::16, 1, 0::32, 0::16, -16.0::little-float-32, 0.9::little-float-32, 2.0::little-float-32, 1.0::little-float-32>>
   end
 
   defp plan do
@@ -1010,7 +995,7 @@ defmodule FpsGame.RoomsTest do
     end
   end
 
-  defp encode_plan(frames), do: IO.iodata_to_binary([<<length(frames)::little-16, 0>> | frames])
+  defp encode_plan(frames), do: IO.iodata_to_binary([<<length(frames)::little-16, 0::40>> | frames])
 
   defp frame(forward, yaw), do: <<forward::signed-8, 0, 0, yaw::little-signed-16, 0::16>>
 

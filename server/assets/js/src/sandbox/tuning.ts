@@ -25,11 +25,11 @@ type Values = Record<string, number | string>;
 // Constants that match nothing here end up in a group of their own.
 const SIM_SECTIONS: [string, RegExp][] = [
   ["Time and level", /^(action_seconds|tick_rate|arena_scale)$/],
-  ["Movement", /^(turn|move|burst|jump|gravity|step|max_slope)/],
+  ["Movement", /^(move|burst|jump|gravity|step|max_slope)/],
   ["Player and view", /^(player|eye|fov|trail)/],
   ["Zone", /^zone/],
   ["Aim", /^aim/],
-  ["Weapon", /^(fire|bullet)/],
+  ["Weapon", /^(fire|bullet|spread)/],
   ["Grenade", /^grenade/],
 ];
 

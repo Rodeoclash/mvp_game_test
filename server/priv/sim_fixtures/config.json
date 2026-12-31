@@ -1,7 +1,6 @@
 {
   "action_seconds": 1.0,
   "tick_rate": 60,
-  "turn_rate_deg_per_s": 360.0,
   "move_speed": 7.0,
   "burst_factor": 1.5,
   "jump_velocity": 6.0,
@@ -17,7 +16,10 @@
   "zone_max_radius": 4.0,
   "aim_base_ticks": 6,
   "aim_zone_radius_ticks": 12,
+  "aim_zone_full_deg": 20.0,
   "aim_distance_ticks": 3,
+  "aim_adjust_deg": 30.0,
+  "spread_target_speed_deg": 1.5,
   "fire_interval_ticks": 6,
   "bullet_speed": 60.0,
   "bullet_damage": 25,

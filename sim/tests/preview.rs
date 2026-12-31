@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    FORWARD, IDLE, JUMP, NORTH, Plan, SOUTH, TICKS, TURN_CAP, decode_trace, encode_plans, forward,
-    idle, match_of, player, scenarios, sim, sim_on,
+    FORWARD, IDLE, JUMP, NORTH, Plan, SOUTH, TICKS, decode_trace, encode_plans, forward, idle,
+    match_of, player, scenarios, sim, sim_on,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
@@ -127,15 +127,15 @@ fn a_plan_without_frames_changes_nothing() {
     assert_eq!(preview.trace, [1, 0, 0]);
 }
 
-/// The west wall straight ahead, once the player has turned left.
+/// On the west wall, and behind it.
 const WEST: [f32; 3] = [-20.0, 1.6, 16.0];
+const HIDDEN: [f32; 3] = [-30.0, 1.6, 16.0];
 
 #[test]
 fn preview_reports_when_the_zone_is_live() {
     let sim = sim();
     let state = sim.initial_state(1, 0).unwrap();
-    // The anchor is 90 degrees to the left.
-    let plan = idle().turn(9000, 0).watch(WEST, 1.0);
+    let plan = forward(15).watch(WEST, 1.0);
     let preview = sim.preview(&state, 0, &plan.encode()).unwrap();
     let live: Vec<_> = decode_trace(&preview.trace)
         .iter()
@@ -144,8 +144,10 @@ fn preview_reports_when_the_zone_is_live() {
     // It goes up after the frames.
     assert_eq!(live, [false; 15]);
     assert!(preview.zone_live);
-    let without = idle().turn(9000, 0).encode();
-    assert!(!sim.preview(&state, 0, &without).unwrap().zone_live);
+    for other in [forward(15), forward(15).watch(HIDDEN, 1.0)] {
+        let preview = sim.preview(&state, 0, &other.encode()).unwrap();
+        assert!(!preview.zone_live);
+    }
 }
 
 #[test]
@@ -183,7 +185,7 @@ fn a_zone_that_is_held_stays_in_the_preview_until_the_ghost_moves() {
     assert!(is_live);
     assert_eq!(State::decode(&kept).unwrap().players[0].watch, watch);
     // That of the plan comes first.
-    let (_, is_live, _) = preview(&waited, idle().watch(WEST, 1.0));
+    let (_, is_live, _) = preview(&waited, idle().watch(HIDDEN, 1.0));
     assert!(!is_live);
 }
 
@@ -200,12 +202,10 @@ fn a_plan_without_frames_reports_the_zone_right_now() {
         assert_eq!(after.encode(), state);
         preview.zone_live
     };
-    assert!(!zone_live(&state, WEST));
+    assert!(!zone_live(&state, HIDDEN));
     assert!(zone_live(&state, [-16.0, 1.6, 2.0]));
-    let turned = sim
-        .preview(&state, 0, &idle().turn(9000, 0).encode())
-        .unwrap();
-    assert!(zone_live(&turned.state, WEST));
+    // It does not have to look there.
+    assert!(zone_live(&state, WEST));
 }
 
 #[test]
@@ -273,12 +273,8 @@ fn bad_input_is_rejected() {
 
     let ending_in = |frame: Frame| forward(1).hold(frame, 1).encode();
     let mut bad_flags = valid.clone();
-    bad_flags[5] = 4;
+    bad_flags[fps_sim::plan::HEADER_LEN + 2] = 4;
     let bad_move = ending_in(Frame { forward: 2, ..IDLE });
-    let fast_turn = ending_in(Frame {
-        yaw_delta: TURN_CAP + 1,
-        ..IDLE
-    });
     let throws_twice = idle().throw().hold(FORWARD, 1).throw();
     for (plan, error) in [
         (valid[..valid.len() - 1].to_vec(), SimError::BadPlanEncoding),
@@ -286,7 +282,6 @@ fn bad_input_is_rejected() {
         (forward(TICKS + 1).encode(), SimError::PlanTooLong),
         (bad_move, SimError::PlanBadMove),
         (bad_flags, SimError::PlanBadFlags),
-        (fast_turn, SimError::PlanTurnRate),
         (idle().watch([0.0; 3], 0.4).encode(), SimError::PlanBadZone),
         (
             forward(TICKS).watch([0.0; 3], 4.0).encode(),
@@ -297,7 +292,6 @@ fn bad_input_is_rejected() {
             idle().watch([0.0; 3], 1.0).hold(FORWARD, 1).encode(),
             SimError::PlanActsAfterZone,
         ),
-        (forward(TICKS).turn(1, 0).encode(), SimError::PlanTooLong),
     ] {
         assert_eq!(sim.preview(&state, 0, &plan), Err(error));
     }

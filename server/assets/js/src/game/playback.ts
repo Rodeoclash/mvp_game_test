@@ -170,51 +170,76 @@ export function grenadesAt(
 }
 
 /**
- * The same ticks with everyone looking where they aim. A view takes `easeTicks` to
- * turn onto a target or back. It ends on the planned view, from which the next slice
- * starts.
+ * The same ticks with everyone looking where they aim, which is along the planned view
+ * without a target. The rules let a view turn in no time. Here it takes `easeTicks`, so
+ * that one can follow it. It begins with the views of `start` and ends with those of
+ * `end`, the states before and after the slice.
  */
-export function easeAims(ticks: readonly Tick[], easeTicks: number): Tick[] {
+export function easeViews(
+  ticks: readonly Tick[],
+  easeTicks: number,
+  start: Bodies,
+  end: Bodies,
+): Tick[] {
   const span = Math.max(1, Math.round(easeTicks));
-  const playerCount = ticks[0]?.players.length ?? 0;
-  const turns = Array.from({ length: playerCount }, (_, player) =>
-    easedTurns(
-      ticks.map(({ players }) => aimTurn(players[player])),
-      span,
-    ),
-  );
+  const views = start.map((body, player) => {
+    const wanted = ticks.flatMap(({ players }) => players[player]?.aim ?? []);
+    // Somebody can be missing from the trace.
+    if (!body || wanted.length < ticks.length) return null;
+    // Who has died starts the next slice somewhere else.
+    const last = ticks.at(-1)?.players[player]?.alive
+      ? end[player]?.pose
+      : null;
+    return easedViews(body.pose, wanted, last ?? null, span);
+  });
   return ticks.map((tick, index) => ({
     ...tick,
     players: tick.players.map((body, player) => {
-      const { yaw, pitch } = turns[player][index];
-      if (yaw === 0 && pitch === 0) return body;
-      const { pose } = body;
-      const view = { yaw: wrapYaw(pose.yaw + yaw), pitch: pose.pitch + pitch };
-      return { ...body, pose: { ...pose, ...view } };
+      const view = views[player]?.[index];
+      return view ? { ...body, pose: { ...body.pose, ...view } } : body;
     }),
   }));
 }
 
-/** The turn from the planned view to the aim. */
-function aimTurn({ pose, aim }: TracePlayer): Turn {
-  return {
-    yaw: yawBetween(pose.yaw, aim.yaw),
-    pitch: aim.pitch - pose.pitch,
-  };
-}
-
-function easedTurns(turns: readonly Turn[], span: number): Turn[] {
-  const wanted = turns.slice(0, -span);
+function easedViews(
+  start: Turn,
+  wanted: readonly Turn[],
+  end: Turn | null,
+  span: number,
+): Turn[] {
+  // Without a jump at north.
+  let yaw = start.yaw;
+  const track = [...wanted, ...(end ? [end] : [])].map((view) => {
+    yaw += yawBetween(wrapYaw(yaw), view.yaw);
+    return { yaw, pitch: view.pitch };
+  });
   // The mean of the latest ticks turns a jump into an even turn.
-  return turns.map((_, index) => {
+  const views = wanted.map((_, index) => {
     const mean = { yaw: 0, pitch: 0 };
-    const latest = wanted.slice(Math.max(0, index - span + 1), index + 1);
-    for (const { yaw, pitch } of latest) {
-      mean.yaw += yaw / span;
-      mean.pitch += pitch / span;
+    for (let i = index - span + 1; i <= index; i++) {
+      const view = track[i] ?? start;
+      mean.yaw += view.yaw / span;
+      mean.pitch += view.pitch / span;
     }
     return mean;
   });
+  const last = views.at(-1);
+  const goal = end && track.at(-1);
+  if (last && goal) {
+    // What is still missing at the end is made up for in the last ticks.
+    const missing = {
+      yaw: goal.yaw - last.yaw,
+      pitch: goal.pitch - last.pitch,
+    };
+    const first = Math.max(0, views.length - span);
+    const steps = views.length - first;
+    for (let i = first; i < views.length; i++) {
+      const share = (i - first + 1) / steps;
+      views[i].yaw += missing.yaw * share;
+      views[i].pitch += missing.pitch * share;
+    }
+  }
+  return views.map(({ yaw, pitch }) => ({ yaw: wrapYaw(yaw), pitch }));
 }
 
 /**

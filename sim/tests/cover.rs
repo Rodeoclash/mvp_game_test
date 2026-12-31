@@ -200,7 +200,16 @@ fn whoever_shows_nothing_is_not_shot_at() {
         let sim = quick_sim_on(map);
         let mut hidden = 0;
         for (from, to) in pairs(map) {
-            if mark(&sim, from, to, 0.05).is_some() {
+            // Its knees and its sides do not show either.
+            let away = distance(from, to);
+            let side = [to[2] - from[2], 0.0, from[0] - to[0]].map(|axis| 0.28 * axis / away);
+            let sides = [-1.0, 1.0].map(|sign| {
+                let to = [0, 1, 2].map(|axis| to[axis] + sign * side[axis]);
+                above(to, MIDDLE)
+            });
+            let mut others = sides.into_iter().chain([above(to, 0.45)]);
+            let shows = others.any(|point| past(&sim, from, point).is_some());
+            if shows || mark(&sim, from, to, 0.05).is_some() {
                 continue;
             }
             hidden += 1;
@@ -223,8 +232,9 @@ fn a_small_zone_on_any_part_of_a_body_picks_it() {
         (MIDDLE, 0.0, true),
         (CHEST, 0.0, true),
         (HEAD, 0.0, true),
-        (MIDDLE, 0.5, false),
-        (HEAD, 0.5, false),
+        (MIDDLE, 0.5, true),
+        (MIDDLE, 0.7, false),
+        (HEAD, 0.7, false),
         (2.1, 0.0, false),
     ] {
         let mut point = above(to, height);

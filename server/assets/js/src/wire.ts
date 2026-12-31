@@ -1,7 +1,7 @@
 // Mirrors sim/src/plan.rs, sim/src/state.rs and sim/src/trace.rs. Change them
 // together.
 
-const PLAN_HEADER_BYTES = 3;
+const PLAN_HEADER_BYTES = 7;
 const EVENT_TICK_BYTES = 2;
 const ZONE_BYTES = 16;
 const FRAME_BYTES = 7;
@@ -39,9 +39,6 @@ const BLAST_HIT = 5;
 
 /** The `armProgress` of a zone that is armed. */
 export const ARMED = 0xff;
-
-/** The largest view delta that one frame can hold, in centidegrees. */
-export const MAX_FRAME_TURN = 0x7fff;
 
 /** The furthest up or down that a state can look, in centidegrees. */
 export const MAX_PITCH = 8900;
@@ -123,7 +120,7 @@ export interface Player {
    * previewed state, those that the plan has not spent.
    */
   banked: number;
-  /** The zone that is up, if one is. It stays up until its owner does anything. */
+  /** The zone that is up, if one is. It stays up until its owner walks, jumps or throws. */
   zone: ZoneUp | null;
 }
 
@@ -198,15 +195,22 @@ export interface Tick {
   events: TraceEvent[];
 }
 
+/**
+ * Turning takes no time. A frame turns before it does anything else, and `endTurn` comes
+ * after all of them.
+ */
 export function encodePlan(
   frames: readonly Frame[],
   event: ZoneEvent | null = null,
+  endTurn: Turn = { yaw: 0, pitch: 0 },
 ): Uint8Array {
   const zoneStart = PLAN_HEADER_BYTES + (event ? EVENT_TICK_BYTES : 0);
   const framesStart = zoneStart + (event?.zone ? ZONE_BYTES : 0);
   const bytes = new Uint8Array(framesStart + FRAME_BYTES * frames.length);
   const view = dataView(bytes);
   view.setUint16(0, frames.length, true);
+  view.setInt16(3, endTurn.yaw, true);
+  view.setInt16(5, endTurn.pitch, true);
   if (event) {
     view.setUint8(2, event.zone ? PLACE_EVENT : DROP_EVENT);
     view.setUint16(PLAN_HEADER_BYTES, event.tick, true);

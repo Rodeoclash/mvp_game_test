@@ -1,11 +1,14 @@
 //! Shots, bullets, and damage.
 
+use std::f32::consts::TAU;
+
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::RayCast;
 use rapier3d::prelude::{Capsule, Ray, Vector};
 
 use crate::config::Config;
 use crate::level::Level;
+use crate::rng::Rng;
 use crate::state::{Bullet, Player, State, Watch};
 use crate::trace::{Aim, Event, EventKind};
 use crate::zone::{Cone, facing};
@@ -13,6 +16,8 @@ use crate::zone::{Cone, facing};
 /// Metres below a point of a body that have to be in sight as well for it to be aimed
 /// at before the ones above it.
 const EDGE: f32 = 0.05;
+/// How far from its middle the sides of a body are aimed at, as a share of its radius.
+const SIDE: f32 = 0.7;
 
 /// The middle of the body that stands at `feet`.
 pub fn body_center(feet: Vector, config: &Config) -> Vector {
@@ -24,13 +29,24 @@ pub fn center(player: &Player, config: &Config) -> Vector {
     body_center(player.pos.into(), config)
 }
 
-/// What there is to see and to shoot at of the body that stands at `feet`, in the
-/// order in which it is aimed at: its middle, its head at the height of its eye, and
-/// before that its chest, half-way between the two.
-pub fn body_points(feet: Vector, config: &Config) -> [Vector; 3] {
+/// What somebody at `eye` can see and shoot at of the body that stands at `feet`, in the
+/// order in which it is aimed at: its middle, its chest, its head at the height of its
+/// eye, its knees, which show below a ceiling to somebody on a higher floor, and its two
+/// sides, which show past a corner. The chest and the knees are half-way from the middle to
+/// the head and to the feet.
+pub fn body_points(eye: Vector, feet: Vector, config: &Config) -> [Vector; 6] {
     let middle = body_center(feet, config);
     let head = feet + Vector::new(0.0, config.eye_height, 0.0);
-    [middle, middle.midpoint(head), head]
+    let across = (middle - eye).cross(Vector::Y).normalize_or(Vector::X);
+    let side = across * (SIDE * config.player_radius);
+    [
+        middle,
+        middle.midpoint(head),
+        head,
+        middle.midpoint(feet),
+        middle + side,
+        middle - side,
+    ]
 }
 
 /// The point of whoever stands at `feet` that someone at `eye` aims at: the first of
@@ -42,7 +58,7 @@ pub fn visible_point(eye: Vector, feet: Vector, config: &Config, level: &Level) 
     // The ray's parameter runs from 0 at the eye to 1 at the point.
     let is_clear = |point: Vector| level.cast_ray(eye, point - eye, 1.0).is_none();
     let mut grazed = None;
-    for point in body_points(feet, config) {
+    for point in body_points(eye, feet, config) {
         if is_clear(point) {
             if is_clear(point - Vector::Y * EDGE) {
                 return Some(point);
@@ -53,7 +69,7 @@ pub fn visible_point(eye: Vector, feet: Vector, config: &Config, level: &Level) 
     grazed
 }
 
-/// The nearest living enemy with some of its body inside `cone` who is in sight, and
+/// The nearest living enemy with any part of its body inside `cone` who is in sight, and
 /// the point of it to aim at. That one may lie outside the cone. Of several equally
 /// near, the one with the lowest index.
 pub fn find_target(
@@ -71,9 +87,8 @@ pub fn find_target(
         }
         let feet = Vector::from(player.pos);
         let distance = body_center(feet, config).distance(cone.eye);
-        let is_inside = |point: &Vector| cone.contains(*point);
         if distance < nearest_distance
-            && body_points(feet, config).iter().any(is_inside)
+            && cone.touches_body(feet, config)
             && let Some(point) = visible_point(cone.eye, feet, config, level)
         {
             nearest = Some((index, point));
@@ -81,6 +96,17 @@ pub fn find_target(
         }
     }
     nearest
+}
+
+/// Turns the unit vector `direction` by a random angle of at most `half_angle`,
+/// evenly spread over the disc that the cone cuts out. Always draws twice: first
+/// how far to turn, then which way.
+fn deviate(direction: Vector, half_angle: f32, rng: &mut Rng) -> Vector {
+    let angle = half_angle * libm::sqrtf(rng.unit());
+    let roll = TAU * rng.unit();
+    let (right, up) = direction.any_orthonormal_pair();
+    let sideways = right * libm::cosf(roll) + up * libm::sinf(roll);
+    direction * libm::cosf(angle) + sideways * libm::sinf(angle)
 }
 
 /// Runs the player's weapon for one tick: counts the cooldown down, then fires if it is
@@ -107,14 +133,17 @@ pub fn shoot(
         .is_some_and(Watch::is_armed);
     let fires = has_reloaded && is_armed;
     let offset = point - cone.eye;
+    let velocity = velocities[target];
     let flight_time = offset.length() / config.bullet_speed;
-    let direction = (offset + velocities[target] * flight_time).normalize_or(cone.axis);
-    let (yaw, pitch) = facing(direction);
+    let aimed = (offset + velocity * flight_time).normalize_or(cone.axis);
+    let (yaw, pitch) = facing(aimed);
     let aim = Some(Aim { yaw, pitch });
     if !fires {
         return aim;
     }
 
+    // Whoever moves is harder to hit.
+    let direction = deviate(aimed, config.spread(velocity.length()), &mut state.rng);
     let id = state.next_bullet_id;
     state.next_bullet_id = id.wrapping_add(1);
     state.players[shooter].cooldown = config.fire_interval_ticks;
@@ -235,5 +264,40 @@ pub fn move_bullets(
                 killed,
             },
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shots_fill_the_cone_around_their_direction_evenly() {
+        const HALF_ANGLE: f32 = 0.1;
+        let direction = Vector::new(1.0, -2.0, 0.5).normalize();
+        let mut rng = Rng(3);
+        let mut inner = 0;
+        let mut sum = Vector::ZERO;
+        for _ in 0..4000 {
+            let deviated = deviate(direction, HALF_ANGLE, &mut rng);
+            assert!((deviated.length() - 1.0).abs() < 1e-5);
+            let angle = libm::atan2f(direction.cross(deviated).length(), direction.dot(deviated));
+            assert!(angle <= HALF_ANGLE + 1e-5, "{angle}");
+            // Half as wide is a quarter of the disc.
+            inner += u32::from(angle < HALF_ANGLE / 2.0);
+            sum += deviated;
+        }
+        assert!((900..1100).contains(&inner), "{inner}");
+        assert!((sum / 4000.0 - direction).length() < 0.005);
+    }
+
+    #[test]
+    fn a_shot_draws_twice_even_if_it_cannot_miss() {
+        let (mut rng, mut expected) = (Rng(3), Rng(3));
+        let direction = deviate(Vector::X, 0.0, &mut rng);
+        assert!((direction - Vector::X).length() < 1e-6);
+        expected.unit();
+        expected.unit();
+        assert_eq!(rng, expected);
     }
 }

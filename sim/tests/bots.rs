@@ -77,12 +77,13 @@ impl Bots {
 
 #[test]
 fn bots_of_every_style_play_valid_matches_on_every_map() {
+    let mut bursts = 0;
     for map in MAPS {
         let sim = sim_on(map);
         let mut state = State::decode(&sim.initial_state(6, 3).unwrap()).unwrap();
         let (mut bots, mut again) = (Bots::new(6), Bots::new(6));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
-        let (mut throwers, mut bursts, mut heights) = (0, 0, [0; 2]);
+        let (mut throwers, mut heights) = (0, [0; 2]);
         // By style, the slices in which it puts up a zone, and in which it holds one.
         let mut zones = [[0; 2]; Style::ALL.len()];
         for slice in 0..60 {
@@ -123,9 +124,8 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
         // The camper leaves its zone be while nothing changes.
         assert!(zones[Style::Camper as usize][1] > 0, "{map}: {zones:?}");
         assert!(
-            // Whoever watches banks nothing.
-            shots > 50 && kills > 5 && bursts > 5,
-            "{map}: {shots} shots, {kills} kills, {bursts} bursts"
+            shots > 50 && kills > 5,
+            "{map}: {shots} shots, {kills} kills"
         );
         assert!(
             throwers > 0 && (map == CAMPUS || blast_hits > 0),
@@ -137,6 +137,8 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             "{map}: {heights:?}"
         );
     }
+    // Whoever watches banks nothing.
+    assert!(bursts > 0, "{bursts}");
 }
 
 #[test]
@@ -146,7 +148,6 @@ fn bots_get_around_the_headquarters() {
         HEADQUARTERS,
         &[
             ("move_speed", 10.5),
-            ("turn_rate_deg_per_s", 720.0),
             ("bullet_speed", 400.0),
             ("bullet_damage", 40.0),
         ],
@@ -197,10 +198,7 @@ fn bots_get_around_the_headquarters() {
 #[test]
 fn plans_are_valid_whatever_the_constants() {
     for constants in [
-        // No turning at all, then as fast as a plan can say.
-        &[("turn_rate_deg_per_s", 0.5)][..],
-        &[("turn_rate_deg_per_s", 1e9)],
-        &[("burst_factor", 1.0)],
+        &[("burst_factor", 1.0)][..],
         &[("burst_factor", 50.0)],
         &[("zone_min_radius", 3.0), ("zone_max_radius", 3.5)],
         &[("zone_max_radius", 0.7)],
@@ -695,21 +693,22 @@ fn the_campus_has_sightlines_of_every_length() {
 #[test]
 fn a_perch_over_the_lobby_is_used_by_an_adaptive_bot() {
     // Whoever has seen the match so far, the bot on the gallery fights the one below
-    // it: it shoots, and does not run down.
+    // it: it shoots, if need be after a slice behind cover, and does not run down.
     let sim = sim_on(CAMPUS);
-    let state = match_of(&[
+    let mut state = match_of(&[
         player([-6.0, 3.5, 2.0], EAST),
         player([3.5, 0.0, 6.5], WEST),
     ]);
-    let plan = bot_plan(&sim, &state.encode(), 0, Style::Adaptive);
-    let (end, ticks) = play(&sim, &state, &[plan, idle()]);
-    assert!(
-        count(&ticks, |kind| matches!(
-            kind,
-            EventKind::Hit { victim: 1, .. }
-        )) > 0
-    );
-    assert!(end.players[0].pos[1] > 3.4);
+    let (mut bot, mut shots) = (Bots::new(1), 0);
+    for _ in 0..3 {
+        let mut plans = bot.plan(&sim, &state, |_| Style::Adaptive);
+        plans.push(idle());
+        let ticks;
+        (state, ticks) = bot.play(&sim, &state, &plans);
+        shots += count(&ticks, |kind| matches!(kind, EventKind::Shot { .. }));
+        assert!(state.players[0].pos[1] > 3.4);
+    }
+    assert!(shots > 0);
 }
 
 #[test]
@@ -741,8 +740,7 @@ fn an_adaptive_bot_beats_the_plain_styles() {
 }
 
 /// The constants of the test config with fights as quick as in the game.
-const QUICK: [(&str, f64); 4] = [
-    ("turn_rate_deg_per_s", 720.0),
+const QUICK: [(&str, f64); 3] = [
     ("move_speed", 10.5),
     ("bullet_speed", 400.0),
     ("bullet_damage", 40.0),

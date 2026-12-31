@@ -197,11 +197,12 @@ test("after the zone, keys that would plan on are refused and say why", () => {
     session.update(1 / 60, () => keyboard.poll());
     expect(session.plan, code).toEqual(plan);
   }
-  // Looking around is not, and a click moves the zone.
+  // Turning is not, and a click moves the zone.
+  const { anchor } = session.zone ?? {};
   send(document, "mousemove", { movementX: 60, movementY: 0 });
-  expect(session.plan).toEqual(plan);
+  expect(session.pose.yaw).toBe(36_000 - 600);
   send(canvas, "mousedown", { button: LEFT });
-  expect(session.plan).not.toEqual(plan);
+  expect(session.zone?.anchor).not.toEqual(anchor);
   send(canvas, "mousedown", { button: RIGHT });
   press("KeyW");
   session.update(1 / 60, () => keyboard.poll());

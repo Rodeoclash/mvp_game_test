@@ -1,6 +1,5 @@
 .sandbox {
   --moving: #e6ebf0;
-  --turning: #3f8cff;
   --throwing: #ff5fb8;
   --waiting: #f2b632;
   --airborne: #b06bff;
@@ -130,11 +129,6 @@
 
 .sandbox-zone-reason {
   color: var(--zone-dead);
-}
-
-.sandbox-looking {
-  color: #6fd3ff;
-  font-weight: 700;
 }
 
 .sandbox-zone[data-zone="arming"],
@@ -412,10 +406,6 @@ body[data-pointer-locked] .sandbox-hint,
 /* A new kind of segment needs a colour here and an entry in the legend. */
 .sandbox [data-kind="moving"] {
   background: var(--moving);
-}
-
-.sandbox [data-kind="turning"] {
-  background: var(--turning);
 }
 
 .sandbox [data-kind="throwing"] {

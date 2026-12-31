@@ -98,9 +98,8 @@ test("two players meet in the lobby, walk, and agree on the outcome", async ({
   await expect(ann.getByTestId("player")).toContainText("Bob");
   await expect(bob.getByTestId("player")).toContainText("Ann");
 
-  // Which takes 7 ticks, and the rest comes with the walk.
   await look(ann, 90, 0);
-  await expect(ann.getByTestId("ticks-used")).toHaveText("7");
+  await expect(ann.getByTestId("ticks-used")).toHaveText("0");
   const annPlanned = await walk(ann, 30);
   const bobPlanned = await walk(bob, 20);
   await shoot(ann, "room-planning");
@@ -350,8 +349,7 @@ test("the arc of a throw follows the view in a room", async ({ matchOf }) => {
   const up = await drawnArc(ann);
   // It comes back a little from the wall at x = 12.
   expect(between(up.end, [10.47, 0.05, -14])).toBeLessThan(0.1);
-  // 12 degrees a tick.
-  await expect(ann.getByTestId("ticks-used")).toHaveText("1");
+  await expect(ann.getByTestId("ticks-used")).toHaveText("0");
 });
 
 test("nothing overlaps in the HUD of a full room", async ({ lobbyOf }) => {

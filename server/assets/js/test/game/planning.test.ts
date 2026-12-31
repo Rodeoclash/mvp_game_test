@@ -4,55 +4,15 @@ import {
   frameKind,
   resizeRadius,
   type TickKind,
-  takeTurn,
   type ZoneState,
 } from "../../src/game/planning";
 import { type Frame, IDLE_FRAME } from "../../src/wire";
-
-describe("takeTurn", () => {
-  test("spends a turn under the cap at once and keeps the fraction", () => {
-    const [turn, rest] = takeTurn({ yaw: 100.5, pitch: -20.25 }, 600);
-    expect(turn).toEqual({ yaw: 100, pitch: -20 });
-    expect(rest).toEqual({ yaw: 0.5, pitch: -0.25 });
-  });
-
-  test("a flick takes as many ticks as the cap demands", () => {
-    let pending = { yaw: -9000, pitch: 0 };
-    const spent: number[] = [];
-    while (pending.yaw !== 0) {
-      const [turn, rest] = takeTurn(pending, 600);
-      spent.push(turn.yaw);
-      pending = rest;
-    }
-    expect(spent).toEqual(Array(15).fill(-600));
-  });
-
-  test("clamps the length of a diagonal, not each axis", () => {
-    const [turn, rest] = takeTurn({ yaw: 3000, pitch: 4000 }, 600);
-    expect(turn).toEqual({ yaw: 360, pitch: 480 });
-    expect(rest).toEqual({ yaw: 2640, pitch: 3520 });
-  });
-
-  test("never exceeds the cap or loses any of the turn", () => {
-    for (let degrees = 0; degrees < 360; degrees++) {
-      const angle = (degrees * Math.PI) / 180;
-      const pending = {
-        yaw: 5000 * Math.cos(angle),
-        pitch: 5000 * Math.sin(angle),
-      };
-      const [turn, rest] = takeTurn(pending, 601);
-      expect(turn.yaw ** 2 + turn.pitch ** 2).toBeLessThanOrEqual(601 ** 2);
-      expect(turn.yaw + rest.yaw).toBeCloseTo(pending.yaw);
-      expect(turn.pitch + rest.pitch).toBeCloseTo(pending.pitch);
-    }
-  });
-});
 
 test.each<[TickKind, Partial<Frame>, boolean]>([
   ["moving", { forward: 1, yaw: 5 }, true],
   ["moving", { strafe: -1 }, false],
   ["waiting", {}, true],
-  ["turning", { pitch: -1 }, true],
+  ["waiting", { pitch: -1 }, true],
   ["airborne", { jump: true }, true],
   ["airborne", { yaw: 5 }, false],
   ["throwing", { throws: true, yaw: 5 }, true],

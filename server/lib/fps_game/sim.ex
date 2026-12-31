@@ -20,7 +20,6 @@ defmodule FpsGame.Sim do
     7 => :plan_too_long,
     8 => :plan_bad_move,
     9 => :plan_bad_flags,
-    10 => :plan_turn_rate,
     11 => :bad_player_index,
     12 => :plan_bad_zone,
     13 => :plan_no_time_for_zone,
@@ -52,7 +51,6 @@ defmodule FpsGame.Sim do
           | :plan_too_long
           | :plan_bad_move
           | :plan_bad_flags
-          | :plan_turn_rate
           | :bad_player_index
           | :plan_bad_zone
           | :plan_no_time_for_zone
@@ -144,12 +142,12 @@ defmodule FpsGame.Sim do
 
   @doc "The encoded plan of a player who does nothing for the whole slice."
   @spec empty_plan() :: binary()
-  def empty_plan, do: <<0::little-16, 0>>
+  def empty_plan, do: <<0::56>>
 
   @doc """
   Checks one player's encoded plan for the slice that starts from `state`.
 
-  `player` is the player's index. The state matters because banked time allows faster turns.
+  `player` is the player's index.
   """
   @spec validate_plan(t(), state :: binary(), player :: non_neg_integer(), plan :: binary()) ::
           :ok | {:error, error()}

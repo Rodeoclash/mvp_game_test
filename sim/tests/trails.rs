@@ -118,9 +118,9 @@ fn doorway(z: f32) -> State {
 }
 
 /// Whether the way over there is in sight through the doorway: the eye is 8 m from it, and
-/// the wall 6 m.
+/// the wall 6 m. A side of a body shows a little earlier than its middle.
 fn is_in_the_doorway(feet: [f32; 3]) -> bool {
-    (-1.9..0.9).contains(&feet[2])
+    (-2.2..1.2).contains(&feet[2])
 }
 
 /// The trails that player 0 is shown. Checks that each is where the player was then.
@@ -362,12 +362,8 @@ fn a_camper_watches_the_way_that_a_trail_leads() {
     let turned = |from, yaw| {
         let start = corridor(NORTH, player(from, yaw));
         let plan = after(&sim, Style::Camper, &start, &forward(20)).0;
-        let turned: i32 = plan
-            .frames
-            .iter()
-            .map(|frame| i32::from(frame.yaw_delta))
-            .sum();
-        turned
+        assert!(plan.frames.is_empty());
+        plan.end_turn[0]
     };
     let (east, west) = (
         turned([-2.0, 0.0, 13.5], EAST),

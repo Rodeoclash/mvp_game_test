@@ -1,3 +1,4 @@
+import type { Arming } from "../sim";
 import type { ZoneEvent } from "../wire";
 import { byTestId, setText } from "./dom";
 import { buildTimeline, type TickKind } from "./planning";
@@ -63,7 +64,6 @@ export class Hud {
   readonly #zoneArming: HTMLElement;
   readonly #zoneNext: HTMLElement;
   readonly #zoneNextArming: HTMLElement;
-  readonly #looking: HTMLElement;
   readonly #zoneReason: HTMLElement;
   readonly #grenade: HTMLElement;
   readonly #grenadeDistance: HTMLElement;
@@ -104,7 +104,6 @@ export class Hud {
     this.#zoneArming = byTestId(root, "zone-arming");
     this.#zoneNext = byTestId(root, "zone-next");
     this.#zoneNextArming = byTestId(root, "zone-next-arming");
-    this.#looking = byTestId(root, "looking-around");
     this.#zoneReason = byTestId(root, "zone-reason");
     this.#grenade = byTestId(root, "grenade");
     this.#grenadeDistance = byTestId(root, "grenade-distance");
@@ -170,20 +169,24 @@ export class Hud {
   }
 
   #updateZone(session: Session, constants: Constants): void {
-    const { zone, nextZone, phase, isLookingAround, dropsZone } = session;
+    const { zone, nextZone, phase, dropsZone } = session;
     const status = zoneStatus(zone);
     if (this.#zone.dataset.zone !== status) this.#zone.dataset.zone = status;
     setText(this.#zoneStatus, status);
     const seconds = (ticks: number) => (ticks / constants.tick_rate).toFixed(2);
-    // Words for a zone that does not get to fire in this slice.
-    const arms = (ticks: number, isInTime: boolean) =>
-      `Arms in ${seconds(ticks)} s${isInTime ? "" : ": next slice"}`;
+    // Says it for a zone that does not get to fire in this slice, and for one that is
+    // quicker, as the one before it is up.
+    const arms = ({ ticks, full }: Arming, isInTime: boolean) => {
+      const start = ticks < full ? "Re-aim: arms" : "Arms";
+      const end = isInTime ? "" : ": next slice";
+      return `${start} in ${seconds(ticks)} s${end}`;
+    };
     setText(this.#zoneRadius, zone ? zoneSize(zone) : "");
     const isPlanning = phase === "planning";
     let arming = "";
-    if (zone?.armed === null) {
-      arming = arms(zone.armTicks, session.armsInTime);
-    } else if (zone && zone.armed < 1) {
+    if (zone?.arming && zone.armed === null) {
+      arming = arms(zone.arming, session.armsInTime);
+    } else if (zone && zone.armed !== null && zone.armed < 1) {
       const { armed, armTicks } = zone;
       arming = `Arming ${seconds(armed * armTicks)} / ${seconds(armTicks)} s`;
     }
@@ -193,14 +196,10 @@ export class Hud {
     setText(this.#zoneNext, nextZone ? `Click: ${zoneSize(nextZone)}` : "");
     setText(
       this.#zoneNextArming,
-      nextZone ? arms(nextZone.arming.ticks, nextZone.isInTime) : "",
+      nextZone ? arms(nextZone.arming, nextZone.isInTime) : "",
     );
     const isHidden = phase === "planning" && zone?.live === false;
-    setText(this.#zoneReason, isHidden ? hiddenReason(session) : "");
-    setText(
-      this.#looking,
-      isLookingAround ? "Looking around: not planned" : "",
-    );
+    setText(this.#zoneReason, isHidden ? "Its point is out of sight" : "");
     if (dropsZone && !this.#saidDrop) this.#say(DROPPED);
     this.#saidDrop = dropsZone;
   }
@@ -298,13 +297,6 @@ export class Hud {
 function zoneSize({ radius, arming }: ShownZone | NextZone): string {
   const size = `${radius.toFixed(2)} m`;
   return arming ? `${size} at ${arming.distance.toFixed(0)} m` : size;
-}
-
-/** Why the zone would not fire from where the ghost is at the end of the plan. */
-function hiddenReason({ slice: { event, kinds } }: Session): string {
-  // It was in sight when it was placed, and only a fall can change that.
-  const isBeside = event !== null && event.tick === kinds.length;
-  return isBeside ? "Outside the planned view" : "Its point is out of sight";
 }
 
 function zoneStatus(zone: ShownZone | null): string {

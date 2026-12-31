@@ -3,8 +3,7 @@
 mod common;
 
 use common::{
-    Plan, TICKS, TURN_CAP, Tick, decode_trace, distance, encode_plans, match_of, player,
-    separation, sim,
+    Plan, TICKS, Tick, decode_trace, distance, encode_plans, match_of, player, separation, sim,
 };
 use fps_sim::SimError;
 use fps_sim::plan::{Frame, Zone};
@@ -15,7 +14,6 @@ use proptest::prelude::*;
 
 /// A frame whose view delta is within the cap on both axes at once.
 fn valid_frame() -> impl Strategy<Value = Frame> {
-    // 424^2 * 2 <= 600^2
     (
         -1i8..=1,
         -1i8..=1,
@@ -44,13 +42,16 @@ fn valid_plan() -> impl Strategy<Value = Plan> {
         };
         (frame, ticks)
     });
-    vec(prop_oneof![turning, straight], 0..6).prop_map(|segments| {
+    let end_turn = (any::<i16>(), any::<i16>());
+    let segments = vec(prop_oneof![turning, straight], 0..6);
+    (segments, end_turn).prop_map(|(segments, (yaw, pitch))| {
         let mut plan = segments
             .into_iter()
             .fold(Plan::default(), |plan, (frame, ticks)| {
                 plan.hold(frame, ticks)
             });
         plan.frames.truncate(TICKS);
+        plan.end_turn = [yaw, pitch];
         plan
     })
 }
@@ -154,19 +155,6 @@ fn ticks_alone(start: &State, ticks: &[Tick], index: usize) -> usize {
 fn valid_match() -> impl Strategy<Value = Vec<Vec<Plan>>> {
     (1usize..=6, 1usize..=4)
         .prop_flat_map(|(players, slices)| vec(vec(valid_plan(), players), slices))
-}
-
-fn frame_over_the_turn_cap() -> impl Strategy<Value = Frame> {
-    (valid_frame(), any::<i16>(), any::<i16>())
-        .prop_map(|(frame, yaw_delta, pitch_delta)| Frame {
-            yaw_delta,
-            pitch_delta,
-            ..frame
-        })
-        .prop_filter("within the turn cap", |frame| {
-            let square = |value: i16| i64::from(value) * i64::from(value);
-            square(frame.yaw_delta) + square(frame.pitch_delta) > square(TURN_CAP)
-        })
 }
 
 proptest! {
@@ -347,13 +335,15 @@ proptest! {
         let whole = sim.preview(&start, 0, &plan.encode()).unwrap();
 
         // What happens to the zone is in the first part, and in the state from then on.
-        let part =
-            |frames: &[Frame], event| Plan { frames: frames.to_vec(), event }.encode();
+        // The end turn comes with the second.
+        let part = |frames: &[Frame], event, end_turn| {
+            Plan { frames: frames.to_vec(), event, end_turn }.encode()
+        };
         let count = plan.frames.len();
         let tick = plan.event.map_or(0, |(tick, _)| usize::from(tick)).min(count);
         let (first, second) = plan.frames.split_at(tick + split.index(count - tick + 1));
-        let first = sim.preview(&start, 0, &part(first, plan.event)).unwrap();
-        let second = sim.preview(&first.state, 0, &part(second, None)).unwrap();
+        let first = sim.preview(&start, 0, &part(first, plan.event, [0; 2])).unwrap();
+        let second = sim.preview(&first.state, 0, &part(second, None, plan.end_turn)).unwrap();
         prop_assert_eq!(second.state, whole.state);
         prop_assert_eq!(second.zone_live, whole.zone_live);
         let mut points = decode_trace(&first.trace);
@@ -374,21 +364,5 @@ proptest! {
         let expected = if acts { Err(SimError::PlanActsAfterZone) } else { Ok(()) };
         prop_assert_eq!(sim.validate_plan(&state, 0, &plan), expected);
         prop_assert_eq!(sim.resolve(&state, &plan).map(drop), expected);
-    }
-
-    #[test]
-    fn turning_faster_than_the_cap_is_rejected(
-        plan in valid_plan(),
-        frame in frame_over_the_turn_cap(),
-        position in any::<prop::sample::Index>(),
-    ) {
-        let sim = sim();
-        let mut plan = plan;
-        plan.frames.truncate(TICKS - 1);
-        plan.frames.insert(position.index(plan.frames.len() + 1), frame);
-        let plan = plan.encode();
-        let state = sim.initial_state(1, 0).unwrap();
-        prop_assert_eq!(sim.validate_plan(&state, 0, &plan), Err(SimError::PlanTurnRate));
-        prop_assert_eq!(sim.resolve(&state, &plan), Err(SimError::PlanTurnRate));
     }
 }
