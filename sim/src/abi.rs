@@ -15,7 +15,7 @@ use crate::plan::Zone;
 use crate::state::{State, put_vector};
 use crate::{Arming, BotPlan, Burst, Preview, Resolved, Sim, Trail};
 
-const ABI_VERSION: u32 = 18;
+const ABI_VERSION: u32 = 19;
 
 thread_local! {
     static SIM: RefCell<Option<Sim>> = const { RefCell::new(None) };
@@ -81,12 +81,20 @@ pub extern "C" fn sim_ticks_per_slice() -> u32 {
     SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::ticks_per_slice))
 }
 
+/// Largest view delta in centidegrees of a frame that is no burst frame, or 0
+/// before a successful [`sim_init`]. [`sim_burst`] tells the cap of a certain
+/// frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_turn_cap() -> u32 {
+    SIM.with_borrow(|sim| sim.as_ref().map_or(0, Sim::turn_cap))
+}
+
 /// Outputs, as `3 x u32` and then `2 x f32`, little-endian, about a zone of `radius` around
 /// the point `x`, `y`, `z` that the player at index `player` places from where it is in the
 /// state: how many ticks it takes to arm, how many it would without the zone that is up in
-/// the state, how many the widest zone 50 m away takes, for a scale, but not less than
-/// the second, how many metres it is from the eye to the point, and how many degrees from
-/// there to the edge, seen from the eye. A zone placed in tick `k` that takes `n` ticks can
+/// the state or was only turned away from, how many the widest zone 50 m away takes, for a
+/// scale, but not less than the second, how many metres it is from the eye to the point, and
+/// how many degrees from there to the edge, seen from the eye. A zone placed in tick `k` that takes `n` ticks can
 /// fire from tick `k + n` on. One that is up in the state arms in the difference between
 /// its arm time and its age.
 ///
@@ -231,10 +239,11 @@ pub unsafe extern "C" fn sim_grenade_path(
     )
 }
 
-/// Outputs, as `2 x u32`, little-endian, what a plan so far makes of the time that the
-/// player has banked: the banked ticks that it has not spent, and the ticks that it would
-/// bank for the next slice if nothing were added. A plan without frames asks about the
-/// state itself, which may also come from [`sim_preview`].
+/// Outputs, as `3 x u32`, little-endian, what a plan so far makes of the time that the
+/// player has banked: the banked ticks that it has not spent, the largest view delta of its
+/// next frame in centidegrees, and the ticks that it would bank for the next slice if
+/// nothing were added. A plan without frames asks about the state itself, which may also
+/// come from [`sim_preview`].
 ///
 /// # Safety
 ///
@@ -255,8 +264,12 @@ pub unsafe extern "C" fn sim_burst(
         )
     };
     status(with_sim(|sim| sim.burst(state, player, plan)).map(|burst| {
-        let Burst { left, banks } = burst;
-        OUTPUT.set([left, banks].map(u32::to_le_bytes).concat());
+        let Burst {
+            left,
+            turn_cap,
+            banks,
+        } = burst;
+        OUTPUT.set([left, turn_cap, banks].map(u32::to_le_bytes).concat());
     }))
 }
 
@@ -311,7 +324,7 @@ pub unsafe extern "C" fn sim_bot_plan(
 }
 
 /// Checks a plan of the player at index `player` for the slice that begins with
-/// the given state.
+/// the given state. The state matters, because banked time allows faster turns.
 ///
 /// # Safety
 ///
@@ -365,7 +378,7 @@ pub unsafe extern "C" fn sim_resolve(
     }))
 }
 
-/// Advances one player by exactly the frames in its plan and its end turn. Outputs,
+/// Advances one player by exactly the frames in its plan. Outputs,
 /// little-endian: `u32 state_len`, the encoded state, in which the player has
 /// banked what the plan left of it, `u8` 0 or 1 for whether the zone that is up in that
 /// state is live there, then that player's trace. An event of the plan has happened in the
@@ -507,6 +520,7 @@ mod tests {
             // SAFETY: `ptr` is valid for `len` bytes.
             assert_eq!(unsafe { sim_burst(ptr, len, 0, ptr, len) }, 1);
             assert_eq!(sim_ticks_per_slice(), 0);
+            assert_eq!(sim_turn_cap(), 0);
             assert_eq!(sim_out_len(), 0);
         });
     }
@@ -548,7 +562,7 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
             // Player 0 moves forward for one tick, player 1 idles.
-            let plans = [&[1, 0, 0, 0, 0, 0, 0, 1][..], &[0; 13]].concat();
+            let plans = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(resolve(&state, &plans), 0);
 
             let expected = sim.resolve(&state, &plans).unwrap();
@@ -562,7 +576,7 @@ mod tests {
             assert_eq!(expected.trace[..3], [2, 60, 0]);
 
             assert_eq!(resolve(&state[1..], &plans), 4);
-            assert_eq!(resolve(&state, &plans[..19]), 5);
+            assert_eq!(resolve(&state, &plans[..11]), 5);
         });
     }
 
@@ -584,7 +598,7 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(2, 0).unwrap();
-            let plan = [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            let plan = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
             assert_eq!(preview(&state, 1, &plan), 0);
 
             let expected = sim.preview(&state, 1, &plan).unwrap();
@@ -596,7 +610,7 @@ mod tests {
             assert_eq!(output[state_end + 1..], expected.trace);
 
             assert_eq!(preview(&state[1..], 1, &plan), 4);
-            assert_eq!(preview(&state, 1, &plan[..13]), 5);
+            assert_eq!(preview(&state, 1, &plan[..9]), 5);
             assert_eq!(preview(&state, 2, &plan), 11);
         });
     }
@@ -619,6 +633,7 @@ mod tests {
         with_fresh_instance(|| {
             assert_eq!(init(CONFIG, MAP), 0);
             assert_eq!(sim_ticks_per_slice(), 60);
+            assert_eq!(sim_turn_cap(), 600);
         });
     }
 
@@ -634,7 +649,7 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(1, 0).unwrap();
             // 6 degrees up.
-            let throw = [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0x58, 0x02];
+            let throw = [1, 0, 0, 0, 0, 2, 0, 0, 0x58, 0x02];
             assert_eq!(path(&state, 0, &throw), 0);
             let expected = sim.grenade_path(&state, 0, &throw).unwrap();
             assert_eq!(expected.len(), 90);
@@ -644,11 +659,11 @@ mod tests {
             let positions: Vec<u8> = positions.flat_map(|value| value.to_le_bytes()).collect();
             assert_eq!(output[4..], positions);
 
-            assert_eq!(path(&state, 0, &[0; 7]), 0);
+            assert_eq!(path(&state, 0, &[0, 0, 0]), 0);
             // SAFETY: the output buffer is untouched since the last call.
             let nothing = unsafe { slice::from_raw_parts(sim_out_ptr(), sim_out_len()) };
             assert_eq!(nothing, [0; 4]);
-            assert_eq!(path(&state, 0, &throw[..13]), 5);
+            assert_eq!(path(&state, 0, &throw[..9]), 5);
             assert_eq!(path(&state, 1, &throw), 11);
             assert_eq!(path(&state[1..], 0, &throw), 4);
         });
@@ -677,13 +692,9 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let start = sim.initial_state(2, 0).unwrap();
             // The other one walks for the whole slice.
-            let walk = [
-                &[60, 0, 0, 0, 0, 0, 0][..],
-                &[1, 0, 0, 0, 0, 0, 0].repeat(60),
-            ]
-            .concat();
+            let walk = [&[60, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0].repeat(60)].concat();
             let Resolved { state, trace, .. } =
-                sim.resolve(&start, &[&[0; 7], &walk[..]].concat()).unwrap();
+                sim.resolve(&start, &[&[0; 3], &walk[..]].concat()).unwrap();
             for (number, style) in (0..7).zip(Style::ALL) {
                 let mut memory = vec![];
                 // The second time with the memory of the first.
@@ -706,7 +717,7 @@ mod tests {
             assert_eq!(bot_plan(&state, &trace[1..], 0, 0, &[]), 16);
             // Of a match with fewer players.
             let alone = sim.initial_state(1, 0).unwrap();
-            let other = sim.resolve(&alone, &[0; 7]).unwrap().trace;
+            let other = sim.resolve(&alone, &[0; 3]).unwrap().trace;
             assert_eq!(bot_plan(&state, &other, 0, 0, &[]), 16);
         });
     }
@@ -722,12 +733,8 @@ mod tests {
             let sim = Sim::new(CONFIG, MAP).unwrap();
             let state = sim.initial_state(3, 0).unwrap();
             // Only player 2 moves, in front of player 0.
-            let walk = [
-                &[60, 0, 0, 0, 0, 0, 0][..],
-                &[1, 0, 0, 0, 0, 0, 0].repeat(60),
-            ]
-            .concat();
-            let plans = [&[0; 7], &[0; 7], &walk[..]].concat();
+            let walk = [&[60, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0].repeat(60)].concat();
+            let plans = [&[0; 3], &[0; 3], &walk[..]].concat();
             let trace = sim.resolve(&state, &plans).unwrap().trace;
             assert_eq!(trails(&trace, 0), 0);
             let output = output();
@@ -828,46 +835,42 @@ mod tests {
             let frames = |header: &[u8], count: usize, frame: [u8; 7]| {
                 [header, frame.repeat(count).as_slice()].concat()
             };
-            let of = |count: u8, frame| frames(&[count, 0, 0, 0, 0, 0, 0], count.into(), frame);
             let zone = |count, tick, radius: f32| {
                 let anchor_and_radius = [0.0, 0.0, 0.0, radius].map(f32::to_le_bytes);
-                [
-                    &[count, 0, 1, 0, 0, 0, 0, tick, 0],
-                    anchor_and_radius.as_flattened(),
-                ]
-                .concat()
+                [&[count, 0, 1, tick, 0], anchor_and_radius.as_flattened()].concat()
             };
-            let state = Sim::new(CONFIG, MAP).unwrap().initial_state(2, 0).unwrap();
-            let nothing = [0; 7];
+            // 900 centidegrees to the left.
+            let fast = [1, 0, 0, 0, 0, 0, 0x84, 0x03, 0, 0];
+            let state = state_with_banked(2, 1);
             for (plan, code) in [
-                (&nothing[..], 0),
-                (&nothing[..6], 5),
-                (&of(1, [0; 7])[..13], 5),
-                (&of(61, [0; 7]), 7),
-                (&of(1, [2, 0, 0, 0, 0, 0, 0]), 8),
-                (&of(1, [0, 0, 4, 0, 0, 0, 0]), 9),
-                // Any turn will do.
-                (&of(1, [0, 0, 0, 0xff, 0x7f, 0, 0x80]), 0),
-                (&[0, 0, 0, 0xff, 0x7f, 0, 0x80], 0),
+                (&[0, 0, 0][..], 0),
+                (&[1, 0, 0], 5),
+                (&frames(&[61, 0, 0], 61, [0; 7]), 7),
+                (&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0], 8),
+                (&[1, 0, 0, 0, 0, 4, 0, 0, 0, 0], 9),
+                (&[1, 0, 0, 0, 0, 0, 0xff, 0x7f, 0, 0], 10),
                 (&zone(0, 0, 0.0), 12),
                 (&frames(&zone(60, 59, 4.0), 60, [0; 7]), 0),
                 (&frames(&zone(60, 60, 4.0), 60, [0; 7]), 13),
                 (&frames(&zone(2, 1, 4.0), 2, [1, 0, 0, 0, 0, 0, 0]), 17),
                 (&frames(&zone(2, 2, 4.0), 2, [1, 0, 0, 0, 0, 0, 0]), 0),
-                (&[0, 0, 2, 0, 0, 0, 0, 59, 0], 0),
-                (&[0, 0, 2, 0, 0, 0, 0, 60, 0], 13),
-                (&[0, 0, 3, 0, 0, 0, 0], 5),
-                (&of(2, [0, 0, 2, 0, 0, 0, 0]), 14),
+                (&[0, 0, 2, 59, 0], 0),
+                (&[0, 0, 2, 60, 0], 13),
+                (&[0, 0, 3], 5),
+                (&frames(&[2, 0, 0], 2, [0, 0, 2, 0, 0, 0, 0]), 14),
+                (&fast, 0),
             ] {
                 assert_eq!(validate_plan(&state, 0, plan), code, "{plan:?}");
             }
-            assert_eq!(validate_plan(&state, 2, &nothing), 11);
-            assert_eq!(validate_plan(&state[1..], 0, &nothing), 4);
+            // The other player has nothing banked.
+            assert_eq!(validate_plan(&state, 1, &fast), 10);
+            assert_eq!(validate_plan(&state, 2, &fast), 11);
+            assert_eq!(validate_plan(&state[1..], 0, &fast), 4);
         });
     }
 
     #[test]
-    fn burst_outputs_what_is_left_and_what_is_banked() {
+    fn burst_outputs_what_is_left_the_cap_and_what_is_banked() {
         with_fresh_instance(|| {
             let burst = |state: &[u8], player, plan: &[u8]| {
                 let (state_ptr, plan_ptr) = (state.as_ptr(), plan.as_ptr());
@@ -877,19 +880,17 @@ mod tests {
             assert_eq!(init(CONFIG, MAP), 0);
             let state = state_with_banked(2, 2);
             let walk = [1, 0, 0, 0, 0, 0, 0];
+            // Turns by one centidegree, and throws.
             let turn = [0, 0, 0, 1, 0, 0, 0];
             let throw = [0, 0, 2, 0, 0, 0, 0];
-            let plan = |frames: &[[u8; 7]]| {
-                let header = [frames.len() as u8, 0, 0, 0, 0, 0, 0];
-                [&header, frames.as_flattened()].concat()
-            };
+            let plan =
+                |frames: &[[u8; 7]]| [&[frames.len() as u8, 0, 0], frames.as_flattened()].concat();
             for (player, frames, expected) in [
-                (0, &[][..], [2u32, 60]),
-                (0, &[walk, [0; 7]], [1, 59]),
-                // Turning takes no time.
-                (0, &[turn, throw], [1, 59]),
-                (0, &[walk; 3], [0, 57]),
-                (1, &[walk], [0, 59]),
+                (0, &[][..], [2u32, 900, 60]),
+                (0, &[walk, [0; 7]], [1, 900, 59]),
+                (0, &[turn, throw], [0, 600, 58]),
+                (0, &[walk; 3], [0, 600, 57]),
+                (1, &[walk], [0, 600, 59]),
             ] {
                 assert_eq!(burst(&state, player, &plan(frames)), 0);
                 assert_eq!(output(), expected.map(u32::to_le_bytes).concat());

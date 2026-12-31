@@ -47,7 +47,8 @@ pub struct Preview {
 pub fn resolve(sim: &Sim, state: &[u8], plans: &[u8]) -> Result<Resolved, SimError> {
     let config = &sim.config;
     let mut state = State::decode(state)?;
-    let plans = plan::decode_all(plans, state.players.len(), config)?;
+    let banked = state.players.iter().map(|player| player.banked);
+    let plans = plan::decode_all(plans, banked, config)?;
     let before = state.players.iter().zip(&plans);
     let banks: Vec<u16> = before
         .map(|(player, plan)| plan.banks(player.watch.is_some(), config))
@@ -176,30 +177,21 @@ pub fn play(sim: &Sim, state: &mut State, plans: &[Plan], mut watch: impl FnMut(
             watch.grow_older();
         }
     }
-    for (player, plan) in state.players.iter_mut().zip(plans) {
-        if plan.frames.len() == usize::from(config.ticks_per_slice) {
-            turn_at_the_end(player, plan);
-        }
+    for player in &mut state.players {
+        player.lowered = None;
     }
 }
 
 /// Places or drops the zone of `player` if the plan does that as this tick begins.
 fn change_zone(player: &mut Player, plan: &Plan, tick: usize, config: &Config) {
     if !player.is_alive() {
-        player.watch = None;
+        (player.watch, player.lowered) = (None, None);
         return;
     }
     let event = plan.event.filter(|event| usize::from(event.tick) == tick);
     if let Some(event) = event {
         player.watch = event.zone.map(|zone| zone::place(player, zone, config));
-    }
-}
-
-/// Makes the end turn of `plan`. The dead do not turn.
-fn turn_at_the_end(player: &mut Player, plan: &Plan) {
-    if player.is_alive() {
-        let [yaw, pitch] = plan.end_turn.map(i32::from);
-        player.turn(yaw, pitch);
+        player.lowered = None;
     }
 }
 
@@ -210,17 +202,17 @@ fn begin_tick(player: &mut Player, plan: &Plan, tick: usize, config: &Config) ->
     if !player.is_alive() {
         return Input::default();
     }
-    if tick == plan.frames.len() {
-        turn_at_the_end(player, plan);
-    }
     begin_frame(player, plan.frames.get(tick).copied().unwrap_or_default())
 }
 
 /// Turns `player` as a tick with this frame begins, and spends its banked time. Whoever
-/// does anything but turn takes its zone down.
+/// does anything takes its zone down, but as long as it only turns, it can go on from there
+/// with the next one.
 fn begin_frame(player: &mut Player, frame: Frame) -> Input {
-    if !frame.is_idle() {
-        player.watch = None;
+    if frame.only_turns() {
+        player.lowered = player.watch.take().or(player.lowered);
+    } else if !frame.is_idle() {
+        (player.watch, player.lowered) = (None, None);
     }
     let is_burst = frame.spend(&mut player.banked);
     player.turn(frame.yaw_delta.into(), frame.pitch_delta.into());
@@ -321,8 +313,8 @@ pub fn grenade_path(
 ) -> Result<Vec<[f32; 3]>, SimError> {
     let Sim { config, level, .. } = sim;
     let mut state = State::decode(state)?;
-    state.player_mut(player)?;
-    let plan = Plan::decode(plan, config)?;
+    let banked = state.player_mut(player)?.banked;
+    let plan = Plan::decode(plan, banked, config)?;
     let throw = plan.frames.iter().position(|frame| frame.throw);
     let mut ghost = Ghost::new(sim, &state.players, player as usize);
     let Some(throw) = throw.filter(|_| ghost.player.is_alive()) else {
@@ -334,15 +326,15 @@ pub fn grenade_path(
     Ok(grenade::path(&ghost.player, config, level).collect())
 }
 
-/// Advances the player at index `player` by exactly the frames in `plan` and its end turn.
+/// Advances the player at index `player` by exactly the frames in `plan`.
 /// Nobody fires or throws, bullets and grenades stay where they are, and the others
 /// are in the way where they stand.
 pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
     let Sim { config, level, .. } = sim;
     let mut state = State::decode(state)?;
-    state.player_mut(player)?;
+    let banked = state.player_mut(player)?.banked;
     let index = player as usize;
-    let plan = Plan::decode(plan, config)?;
+    let plan = Plan::decode(plan, banked, config)?;
     let is_live = |player: &Player| {
         let watch = player.watch.as_ref();
         watch.is_some_and(|watch| Cone::live(player, &watch.zone, config, level).is_some())
@@ -363,7 +355,6 @@ pub fn preview(sim: &Sim, state: &[u8], player: u32, plan: &[u8]) -> Result<Prev
         trace.push([shown], &[], &[], &[]);
     }
     change_zone(&mut ghost.player, &plan, plan.frames.len(), config);
-    turn_at_the_end(&mut ghost.player, &plan);
     let player = ghost.player;
     state.players[index] = player;
     Ok(Preview {

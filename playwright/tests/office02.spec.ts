@@ -23,6 +23,9 @@ const MARKS = "objective extract_0 extract_1";
 /** Metres that a player walks in a tick, without a burst. */
 const STEP = 10.5 / TICK_RATE;
 
+/** Half a turn takes 15 ticks. */
+const TURN_TICKS = 15;
+
 /** Ends the slice that `page`, the only one in the room, is planning. */
 async function endSlice(page: Page): Promise<void> {
   const index = await page.getByTestId("slice-index").textContent();
@@ -36,7 +39,7 @@ async function walkTo(page: Page, [x, z]: number[]): Promise<void> {
     const [ownX, , ownZ] = await position(page);
     const ticks = Math.round(Math.hypot(x - ownX, z - ownZ) / STEP);
     if (ticks < 2) return;
-    if ((await ticksUsed(page)) >= SLICE_TICKS) {
+    if ((await ticksUsed(page)) >= SLICE_TICKS - TURN_TICKS) {
       await endSlice(page);
       continue;
     }

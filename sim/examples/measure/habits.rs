@@ -409,10 +409,8 @@ impl<'a> Watcher<'a> {
                 seat.fight(self.slice);
             }
             if now.alive {
-                let turns = plan.frames.iter();
-                let turns = turns.map(|frame| [frame.yaw_delta, frame.pitch_delta]);
-                let turns = turns.chain([plan.end_turn]).map(|turn| {
-                    let [yaw, pitch] = turn.map(f32::from);
+                let turns = plan.frames.iter().map(|frame| {
+                    let [yaw, pitch] = [frame.yaw_delta, frame.pitch_delta].map(f32::from);
                     yaw.hypot(pitch) / 100.0
                 });
                 let stands = now.walked < STANDING;

@@ -303,6 +303,6 @@ defmodule FpsGameWeb.RoomChannelTest do
 
   defp walk(ticks) do
     frame = <<1, 0, 0, 0::16, 0::16>>
-    IO.iodata_to_binary([<<ticks::little-16, 0::40>> | List.duplicate(frame, ticks)])
+    IO.iodata_to_binary([<<ticks::little-16, 0>> | List.duplicate(frame, ticks)])
   end
 end

@@ -57,7 +57,7 @@ defmodule FpsGameWeb.GameComponents do
         <dt>W A S D</dt>
         <dd>Move</dd>
         <dt>Mouse</dt>
-        <dd>Look and turn, which takes no time</dd>
+        <dd>Turn, which takes time while you stand</dd>
         <dt>Space</dt>
         <dd>Jump</dd>
         <dt>F (hold)</dt>
@@ -113,6 +113,7 @@ defmodule FpsGameWeb.GameComponents do
         </div>
         <div class="sandbox-legend">
           <span><i data-kind="moving"></i>Moving</span>
+          <span><i data-kind="turning"></i>Turning</span>
           <span><i data-kind="waiting"></i>Waiting</span>
           <span><i data-kind="airborne"></i>In air</span>
           <span><i data-kind="throwing"></i>Throw</span>
@@ -133,6 +134,7 @@ defmodule FpsGameWeb.GameComponents do
         <div class="sandbox-zone-hold">Holds until you move</div>
         <div data-testid="zone-next"></div>
         <div class="sandbox-zone-arming" data-testid="zone-next-arming"></div>
+        <div class="sandbox-looking" data-testid="looking-around"></div>
         <div class="sandbox-grenade" data-testid="grenade">
           Grenade <span data-testid="grenade-distance"></span>
           <strong data-testid="grenade-status"></strong>

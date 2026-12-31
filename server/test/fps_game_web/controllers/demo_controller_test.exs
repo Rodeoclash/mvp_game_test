@@ -19,13 +19,13 @@ defmodule FpsGameWeb.DemoControllerTest do
       Demos.record(dir, %{
         id: @id,
         build: @build,
-        abi_version: 18,
-        state_version: 11,
+        abi_version: 19,
+        state_version: 12,
         map: "office01",
         config_json: "{}",
         seed: 7,
         players: [%{style: nil, frags: 3}, %{style: :rusher, frags: -1}],
-        slices: [%{plans: ["00000000000000", "00000000000000"], hash: "0123456789abcdef"}]
+        slices: [%{plans: ["000000", "000000"], hash: "0123456789abcdef"}]
       })
   end
 

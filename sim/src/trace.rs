@@ -309,6 +309,7 @@ mod tests {
             cooldown: 2,
             banked: 1,
             watch: None,
+            lowered: None,
         };
         let bullet = Bullet {
             id: 0x0102_0304,

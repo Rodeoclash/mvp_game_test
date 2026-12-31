@@ -145,6 +145,8 @@ const LINE_WORTH: f32 = 60.0;
 const LINE_HOLD: u8 = 2;
 /// In how many directions it looks for a long line, over half a turn.
 const LINES: usize = 13;
+/// What a whole slice of turning costs of all that there is to watch.
+const TURNING: f32 = 0.8;
 /// Its zones are at least this many times as large as they are usually off.
 const MARGIN: f32 = 1.5;
 /// The zone that it puts up without anything to expect.
@@ -1680,10 +1682,12 @@ impl<'a> Thinker<'a> {
     }
 
     /// Where `viewer` best puts its zone, and how large: over as much as possible of what
-    /// may show, but not larger than that is worth. Without anything, on the way ahead.
+    /// may show, but not larger or farther to turn to than that is worth. Without
+    /// anything, on the way ahead.
     fn aim(&self, rest: &Bot, viewer: &Player, route: &[Vector]) -> (Vector, f32) {
         let config = &rest.sim.config;
         let shows = self.shows(rest, viewer);
+        let all: f32 = shows.iter().map(|(_, weight)| weight).sum();
         let own_eye = eye(viewer, config);
         let along = |mark: Vector| mark.distance(own_eye);
         let unsure = rest.sim.nav.patch_size() / 2.0;
@@ -1694,6 +1698,10 @@ impl<'a> Thinker<'a> {
         for (anchor, _) in &shows {
             let offset = *anchor - own_eye;
             let axis = offset.normalize_or(Vector::X);
+            let (yaw, pitch) = rest.towards(viewer, *anchor);
+            let turn = crate::bot::wrap(yaw - viewer.yaw).abs() + (pitch - viewer.pitch).abs();
+            let ticks = turn as f32 / config.turn_cap.max(1) as f32;
+            let turning = TURNING * all * (ticks / f32::from(config.ticks_per_slice)).min(2.0);
             for radius in RADII {
                 let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
                 let cone = Cone {
@@ -1724,7 +1732,7 @@ impl<'a> Thinker<'a> {
                     weight * is_there * early * sure
                 };
                 let covered = shows.iter().filter(|(mark, _)| cone.contains(*mark));
-                let value = covered.map(worth).sum::<f32>();
+                let value = covered.map(worth).sum::<f32>() - turning;
                 if value > best_value {
                     (best, best_value) = (Some((*anchor, radius)), value);
                 }

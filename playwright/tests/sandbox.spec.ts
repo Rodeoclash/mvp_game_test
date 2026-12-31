@@ -102,11 +102,22 @@ test("Enter plays the slice and V plays it again", async ({ page }) => {
   expect(await ticksUsed(page)).toBe(waited);
 });
 
-test("turning takes no time", async ({ page }) => {
+test("turning on the spot takes time, and the meter shows it", async ({
+  page,
+}) => {
+  const turning = page.locator(
+    '[data-testid="timeline-segment"][data-kind="turning"]',
+  );
+  // 12 degrees a tick, and what is less than that waits for the next one.
   await look(page, 90, 0);
-  await look(page, 6, 0);
-  await expect(page.getByTestId("ticks-used")).toHaveText("0");
-  await expect(page.getByTestId("burst-banks")).toHaveText("1.50");
+  await expect(page.getByTestId("ticks-used")).toHaveText("7");
+  await expect(turning).toHaveAttribute("data-ticks", "7");
+  // However slowly the hand moves.
+  for (let i = 0; i < 6; i++) await look(page, 1, 0);
+  await expect(page.getByTestId("ticks-used")).toHaveText("8");
+  await expect(turning).toHaveAttribute("data-ticks", "8");
+  await expect(page.getByTestId("seconds-used")).toHaveText("0.13");
+  await expect(page.getByTestId("burst-banks")).toHaveText("1.37");
 
   // The direction of a walk shows where that led.
   const [startX, , startZ] = await position(page);
@@ -259,6 +270,8 @@ test("a zone ends the plan, and nothing moves by a click for it", async ({
   page,
 }) => {
   const status = page.getByTestId("zone-status");
+  const looking = page.getByTestId("looking-around");
+  const reason = page.getByTestId("zone-reason");
   // Nobody in the way.
   await retune(page, { dummies: [], presentation: { playback_speed: 0.1 } });
   await expect(status).toHaveText("not placed");
@@ -266,6 +279,7 @@ test("a zone ends the plan, and nothing moves by a click for it", async ({
     /^Click: 0\.50 m at \d+ m$/,
   );
   await tapFor(page, "KeyW", 45);
+  // Less than a tick turns, which is still to be paid for.
   await look(page, 5, 3);
   await waitForFrames(page, 5);
   await shoot(page, "sandbox-zone-before");
@@ -288,8 +302,9 @@ test("a zone ends the plan, and nothing moves by a click for it", async ({
   /** The timeline for a zone that takes this many ticks to arm. */
   const planned = (ticks: number) => [
     ["moving", 45, "none"],
+    ["turning", 1, "none"],
     ["unspent", ticks, "arming"],
-    ["unspent", 45 - ticks, "armed"],
+    ["unspent", 44 - ticks, "armed"],
   ];
   const armTicks = async () => {
     const text = await page.getByTestId("zone-arming").textContent();
@@ -298,7 +313,7 @@ test("a zone ends the plan, and nothing moves by a click for it", async ({
   const ticks = await armTicks();
   expect(await shown()).toEqual(planned(ticks));
   await expect(page.getByTestId("seconds-armed")).toHaveText(
-    `${((45 - ticks) / TICK_RATE).toFixed(2)} s armed`,
+    `${((44 - ticks) / TICK_RATE).toFixed(2)} s armed`,
   );
   await expect(page.getByTestId("burst-banks")).toHaveText("0.00");
   await page.keyboard.press("w");
@@ -309,23 +324,32 @@ test("a zone ends the plan, and nothing moves by a click for it", async ({
   expect(await still()).toEqual(before);
   await shoot(page, "sandbox-zone-placed");
 
-  // Turning goes on, also away from the zone, and a click moves it.
+  // Looking around is no part of the plan, and a click moves the zone.
+  await expect(looking).toHaveText("");
   await look(page, 20, 0);
+  await expect(looking).toHaveText("Looking around: not planned");
   const aside = await still();
   await placeZone(page);
   await waitForFrames(page, 5);
   expect(await still()).toEqual(aside);
   expect(await shown()).toEqual(planned(await armTicks()));
+  await expect(reason).toHaveText("");
   await shoot(page, "sandbox-zone-moved");
-  await look(page, 120, 0);
-  await expect(status).toHaveText("placed");
-  await expect(page.getByTestId("zone-reason")).toHaveText("");
-  const away = await still();
+  await look(page, 60, 0);
+  const behind = await still();
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(status).toHaveText("not live");
+  await expect(reason).toHaveText("Outside the planned view");
+  await waitForFrames(page, 5);
+  await shoot(page, "sandbox-zone-not-live");
 
+  // The view stays, and the turn to it is paid for now.
   await takeBackZone(page);
   await waitForFrames(page, 10);
-  expect(await still()).toEqual(away);
-  await expect(page.getByTestId("ticks-used")).toHaveText("45");
+  expect(await still()).toEqual(behind);
+  await expect(looking).toHaveText("");
+  await expect(page.getByTestId("ticks-used")).toHaveText("52");
   await placeZone(page);
 
   const walking = seeFrame(page, {
@@ -373,10 +397,11 @@ test("a zone holds until its owner moves", async ({ page }) => {
   await rightClick(page);
   await expect(status).toHaveText("armed");
 
-  // Without a step, another one is quick.
+  // Without a step, another one is quick, with the tick that the turn takes.
   const next = page.getByTestId("zone-next-arming");
   await look(page, 5, 0);
   await expect(next).toHaveText(/^Re-aim: arms in 0\.\d\d s$/);
+  await expect(status).toHaveText("armed");
   await shoot(page, "sandbox-zone-re-aim");
 
   await tapFor(page, "KeyW", 5);

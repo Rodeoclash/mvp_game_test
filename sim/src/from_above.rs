@@ -131,6 +131,9 @@ fn shots_from_above_reach_whoever_they_are_fired_at() {
             let mut state = State::decode(&state).unwrap();
             state.players[0].pos = case.from.into();
             state.players[1].pos = case.to.into();
+            let shooter = &mut state.players[0];
+            let anchor = Vector::from(case.zone.anchor);
+            (shooter.yaw, shooter.pitch) = facing(anchor - eye(shooter, &sim.config));
             let plans = [Plan::default().placing(0, case.zone), Plan::default()];
             play(&sim, &mut state, &plans, |_| {});
             count += 1;

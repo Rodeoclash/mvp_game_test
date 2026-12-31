@@ -72,6 +72,8 @@ const WORST_DISTANCE: f32 = 50.0;
 pub struct Burst {
     /// Banked ticks that the plan has not spent.
     pub left: u32,
+    /// Largest view delta of the plan's next frame, in centidegrees.
+    pub turn_cap: u32,
     /// Ticks that the plan would bank for the next slice if nothing were added.
     pub banks: u32,
 }
@@ -116,23 +118,30 @@ impl Sim {
         self.config.ticks_per_slice.into()
     }
 
+    /// Largest view delta of a frame that is no burst frame, in centidegrees. See
+    /// [`Sim::burst`] for the cap of a certain frame.
+    pub fn turn_cap(&self) -> u32 {
+        saturated(self.config.turn_cap)
+    }
+
     /// What the encoded `plan` so far makes of the time that the player at index
-    /// `player` has banked in `state`.
+    /// `player` has banked in `state`, and how far its next frame may turn.
     pub fn burst(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Burst, SimError> {
         let player = *State::decode(state)?.player_mut(player)?;
         let mut left = player.banked;
-        let plan = Plan::decode(plan, &self.config)?;
+        let plan = Plan::decode(plan, left, &self.config)?;
         for frame in &plan.frames {
             frame.spend(&mut left);
         }
         Ok(Burst {
             left: left.into(),
+            turn_cap: saturated(self.config.next_turn_cap(left)),
             banks: plan.banks(player.watch.is_some(), &self.config).into(),
         })
     }
 
     /// How long `zone` takes to arm if the player at index `player` places it from where it
-    /// is in `state`, in place of the zone that it has up there, if there is one. Also how
+    /// is in `state`, in place of the zone that it has up there or has only turned away from, if there is one. Also how
     /// long one takes at worst. The state itself tells that of a zone that is up.
     pub fn arming(&self, state: &[u8], player: u32, zone: &Zone) -> Result<Arming, SimError> {
         let config = &self.config;
@@ -269,8 +278,8 @@ impl Sim {
     /// Checks an encoded plan of the player at index `player` for the slice that
     /// begins with `state`.
     pub fn validate_plan(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<(), SimError> {
-        State::decode(state)?.player_mut(player)?;
-        Plan::decode(plan, &self.config).map(drop)
+        let banked = State::decode(state)?.player_mut(player)?.banked;
+        Plan::decode(plan, banked, &self.config).map(drop)
     }
 
     /// Plays one slice from an encoded `state`. `plans` holds every player's
@@ -290,6 +299,11 @@ impl Sim {
     pub fn preview(&self, state: &[u8], player: u32, plan: &[u8]) -> Result<Preview, SimError> {
         resolve::preview(self, state, player, plan)
     }
+}
+
+/// Saturates at `i32::MAX`, far above any delta that a plan can encode.
+fn saturated(turn_cap: i64) -> u32 {
+    turn_cap.min(i32::MAX.into()) as u32
 }
 
 #[cfg(test)]
@@ -321,6 +335,7 @@ mod tests {
                 cooldown: 0,
                 banked: 0,
                 watch: None,
+                lowered: None,
             }
         );
     }
@@ -329,6 +344,10 @@ mod tests {
     fn derived_config_is_readable() {
         let sim = Sim::new(CONFIG, MAP).unwrap();
         assert_eq!(sim.ticks_per_slice(), 60);
+        assert_eq!(sim.turn_cap(), 600);
+        let unlimited = config_with("turn_rate_deg_per_s", json!(1e38));
+        let sim = Sim::new(&unlimited, MAP).unwrap();
+        assert_eq!(sim.turn_cap(), i32::MAX as u32);
     }
 
     #[test]

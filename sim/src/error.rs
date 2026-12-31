@@ -13,7 +13,7 @@ pub enum SimError {
     PlanTooLong = 7,
     PlanBadMove = 8,
     PlanBadFlags = 9,
-    // 10 was a turn that was too fast.
+    PlanTurnRate = 10,
     BadPlayerIndex = 11,
     PlanBadZone = 12,
     PlanNoTimeForZone = 13,

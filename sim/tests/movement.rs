@@ -4,7 +4,7 @@
 mod common;
 
 use common::{
-    BACK, FORWARD, IDLE, JUMP, Plan, RIGHT, TICKS, encode_plans, forward, idle, run, sim,
+    BACK, FORWARD, IDLE, JUMP, Plan, RIGHT, TICKS, TURN_CAP, encode_plans, forward, idle, run, sim,
 };
 use fps_sim::SimError;
 use fps_sim::plan::Frame;
@@ -174,12 +174,12 @@ fn deck_holds_players_above_and_stops_jumps_below() {
 #[test]
 fn pitch_clamps_and_yaw_wraps() {
     let look_up = Frame {
-        pitch_delta: 600,
+        pitch_delta: TURN_CAP,
         ..FORWARD
     };
     assert_eq!(run(0, &[idle().hold(look_up, 20)]).end.pitch, 8900);
     let turn_right = Frame {
-        yaw_delta: -600,
+        yaw_delta: -TURN_CAP,
         ..FORWARD
     };
     assert_eq!(run(0, &[idle().hold(turn_right, 1)]).end.yaw, 35400);

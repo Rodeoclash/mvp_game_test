@@ -30,11 +30,7 @@ const golden: Golden = JSON.parse(
 );
 
 function plan(...frames: number[][]): Uint8Array {
-  return Uint8Array.from([
-    frames.length,
-    ...Array(6).fill(0),
-    ...frames.flat(),
-  ]);
+  return Uint8Array.from([frames.length, 0, 0, ...frames.flat()]);
 }
 
 /** Checks a plan for a lone player who has nothing banked. */
@@ -44,14 +40,8 @@ function validate(plan: Uint8Array): void {
 
 /** Adds the idle frames that resolving plays after a short plan. */
 function padToSlice(plan: Uint8Array): Uint8Array {
-  const padded = new Uint8Array(7 + 7 * sim.ticksPerSlice());
+  const padded = new Uint8Array(3 + 7 * sim.ticksPerSlice());
   padded.set(plan);
-  // The turn at the end of the plan is made by the first of them.
-  const frames = new DataView(plan.buffer, plan.byteOffset).getUint16(0, true);
-  if (frames < sim.ticksPerSlice()) {
-    padded.copyWithin(7 + 7 * frames + 3, 3, 7);
-    padded.fill(0, 3, 7);
-  }
   new DataView(padded.buffer).setUint16(0, sim.ticksPerSlice(), true);
   return padded;
 }
@@ -79,11 +69,12 @@ beforeEach(async () => {
 });
 
 test("reports the ABI version", () => {
-  expect(sim.abiVersion()).toBe(18);
+  expect(sim.abiVersion()).toBe(19);
 });
 
 test("reports the derived config", () => {
   expect(sim.ticksPerSlice()).toBe(60);
+  expect(sim.turnCap()).toBe(600);
 });
 
 test.each(golden.scenarios)(
@@ -238,10 +229,13 @@ test("a preview reports when the zone is live", () => {
   expect(live).toMatchObject({ zoneLive: true });
   expect(sim.preview(state, 0, encodePlan([])).zoneLive).toBe(false);
 
-  // Also behind the player.
-  const turn = { ...IDLE_FRAME, yaw: 18_000 };
-  const behind = sim.preview(state, 0, encodePlan([turn], place(1, 1)));
-  expect(behind.zoneLive).toBe(true);
+  // Turning away at 6 degrees a tick, the anchor leaves the view past 45..
+  const turn = { ...IDLE_FRAME, yaw: 600 };
+  const isLive = [7, 8].map((ticks) => {
+    const plan = encodePlan(Array(ticks).fill(turn), place(1, ticks));
+    return sim.preview(state, 0, plan).zoneLive;
+  });
+  expect(isLive).toEqual([true, false]);
 });
 
 test("a zone goes up at its tick, and stays up until it is dropped", () => {
@@ -335,7 +329,7 @@ test("bullets in flight are frozen between slices", () => {
   }
 });
 
-test("throws take a tick, and turns take none", () => {
+test("turns and throws take a tick each, and are not idle", () => {
   const start = sim.initialState(1, 0n);
   const turn = { ...IDLE_FRAME, yaw: 600 };
   const plan = encodePlan([turn, turn, IDLE_FRAME, THROW]);
@@ -343,14 +337,11 @@ test("throws take a tick, and turns take none", () => {
   const { trace } = sim.preview(start, 0, plan);
   const yaws = decodeTrace(trace).map(({ players }) => players[0].pose.yaw);
   expect(yaws).toEqual([600, 1200, 1200, 1200]);
-  expect(sim.burst(start, 0, plan)).toEqual({ left: 0, banks: 59 });
-  const turned = encodePlan([], null, { yaw: -17_000, pitch: 300 });
-  const { state } = sim.resolve(start, [turned]);
-  expect(decodeState(state).players[0].pose).toMatchObject({
-    yaw: 19_000,
-    pitch: 300,
+  expect(sim.burst(start, 0, plan)).toEqual({
+    left: 0,
+    turnCap: 600,
+    banks: 57,
   });
-  expect(decodeState(state).players[0].banked).toBe(60);
 });
 
 test("the trace tells the view of the plan and the aim apart", () => {
@@ -421,20 +412,28 @@ test("banked time makes for a burst", () => {
   const start = sim.initialState(1, 0n);
   expect(sim.burst(start, 0, plan())).toEqual({
     left: 0,
+    turnCap: 600,
     banks: 60,
   });
   const { state } = sim.resolve(start, [plan(...Array(20).fill(FORWARD))]);
   expect(decodeState(state).players[0].banked).toBe(40);
+  const turn = { ...IDLE_FRAME, yaw: 900 };
+  const fast = encodePlan([...Array(39).fill(WALK), turn]);
   expect(sim.burst(state, 0, encodePlan([WALK]))).toEqual({
     left: 39,
+    turnCap: 900,
     banks: 59,
   });
-  // Only what is done takes some of it, and turning is not.
-  const turn = { ...IDLE_FRAME, yaw: 900 };
-  expect(sim.burst(state, 0, encodePlan([turn, WALK]))).toEqual({
-    left: 39,
-    banks: 59,
+  expect(sim.burst(state, 0, fast)).toEqual({
+    left: 0,
+    turnCap: 600,
+    banks: 20,
   });
+  // The same plan is only valid with the time for it.
+  sim.validatePlan(state, 0, fast);
+  expect(() => validate(fast)).toThrow(
+    expect.objectContaining({ name: "plan_turn_rate" }),
+  );
 
   const preview = sim.preview(state, 0, encodePlan(Array(50).fill(WALK)));
   expect(decodeState(preview.state).players[0].banked).toBe(0);
@@ -477,6 +476,7 @@ describe("errors", () => {
     ],
     ["plan_bad_move", 8, () => validate(plan([2, 0, 0, 0, 0, 0, 0]))],
     ["plan_bad_flags", 9, () => validate(plan([0, 0, 4, 0, 0, 0, 0]))],
+    ["plan_turn_rate", 10, () => validate(plan([0, 0, 0, 0xff, 0x7f, 0, 0]))],
     [
       "bad_player_index",
       11,

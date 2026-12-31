@@ -481,10 +481,10 @@ fn a_zone_arms_by_its_size_and_distance_from_when_it_is_placed() {
         (0, TARGET, 0, 4.0, 18),
         // Closer it looks wider: 4.7 degrees.
         (0, near, 0, 0.5, 10),
-        // It makes no difference when it is placed, nor where its owner looks.
+        // It makes no difference when it is placed, nor where in the view.
         (0, TARGET, 30, 0.5, 9),
         (0, TARGET, 30, 4.0, 18),
-        (18000, TARGET, 0, 0.5, 9),
+        (4470, TARGET, 0, 0.5, 9),
     ] {
         let state = tough(looking(off), target);
         let anchor = [target[0], 0.9, target[2]];
@@ -583,7 +583,7 @@ fn a_zone_lasts_until_its_owner_does_something_or_drops_it() {
 
     // It is gone from the first tick in which its owner does something, or drops it.
     let ten = || idle().hold(IDLE, 10);
-    let acts = [FORWARD, JUMP, common::THROW];
+    let acts = [FORWARD, JUMP, common::THROW, common::turn(1, 0)];
     let acts = acts.map(|frame| ten().hold(frame, 1));
     for plan in acts.into_iter().chain([ten().lower()]) {
         let (_, shot, watch, up) = first_shot(plan);
@@ -665,6 +665,41 @@ fn the_trace_tells_how_far_the_zone_has_armed() {
 }
 
 #[test]
+fn view_is_a_circle() {
+    let eye = [0.0f32, 1.6, 0.0];
+    let at = |yaw: f32, pitch: f32| {
+        let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+        [
+            eye[0] - 2.0 * yaw.sin() * pitch.cos(),
+            eye[1] + 2.0 * pitch.sin(),
+            eye[2] - 2.0 * yaw.cos() * pitch.cos(),
+        ]
+    };
+    for (yaw, pitch, live) in [
+        (0.0, 0.0, true),
+        (44.9, 0.0, true),
+        (45.1, 0.0, false),
+        (-44.9, 0.0, true),
+        (-45.1, 0.0, false),
+        (0.0, 44.9, true),
+        (0.0, 45.1, false),
+        (180.0, 0.0, false),
+        // Within 45 degrees each way, but acos(cos(40)^2) = 54 degrees off.
+        (40.0, 40.0, false),
+    ] {
+        assert_eq!(
+            is_live([0.0; 3], NORTH, 0, at(yaw, pitch)),
+            live,
+            "{yaw} {pitch}"
+        );
+    }
+    // The view is what counts, not the direction of the body.
+    assert!(is_live([0.0; 3], 4500, 4000, at(45.0, 60.0)));
+    // Right at the eye there is no direction to look in.
+    assert!(!is_live([0.0; 3], NORTH, 0, eye));
+}
+
+#[test]
 fn level_blocks_a_zone_but_the_anchors_own_surface_does_not() {
     // Facing the pillar whose faces are at x = -9 and x = -7.
     let from = [-12.0, 0.0, 4.0];
@@ -680,8 +715,6 @@ fn level_blocks_a_zone_but_the_anchors_own_surface_does_not() {
         assert_eq!(is_live(from, EAST, 0, [x, 1.6, 4.0]), live, "{x}");
     }
     assert!(is_live([0.0; 3], NORTH, 0, [0.0, 0.0, -5.0]));
-    // Right at the eye there is no direction to aim in.
-    assert!(!is_live([0.0; 3], NORTH, 0, [0.0, 1.6, 0.0]));
 }
 
 #[test]
@@ -766,11 +799,18 @@ fn targets_behind_geometry_are_not_shot_at() {
 }
 
 #[test]
-fn a_zone_fires_wherever_its_owner_looks() {
+fn no_shots_without_a_live_zone() {
+    let target = [TARGET];
     let behind = player(SHOOTER, SOUTH);
-    let ahead = first_shot(player(SHOOTER, NORTH), (AT_TARGET, 1.0), &[TARGET]);
-    assert!(ahead.is_some());
-    assert_eq!(first_shot(behind, (AT_TARGET, 1.0), &[TARGET]), ahead);
+    assert!(first_shot(behind, (AT_TARGET, 4.0), &target).is_none());
+    // The turn from west to north takes 15 ticks.
+    let mut state = duel();
+    state.players[0].yaw = WEST;
+    let plans = [idle().turn(-9000, 0).watch(AT_TARGET, 1.0), idle()];
+    let (_, ticks) = play(&quick_sim(), &state, &plans);
+    let live_from = ticks.iter().position(|tick| tick.players[0].zone_live);
+    assert_eq!(live_from, Some(15));
+    assert_eq!(shot_ticks(&ticks)[0], 16);
 }
 
 #[test]
@@ -1083,9 +1123,85 @@ fn a_zone_next_to_the_one_that_is_up_arms_sooner() {
     assert_eq!(first_shot(40.0, 20, again()), ARMING);
     // The first one still lacks 5 ticks.
     assert_eq!(first_shot(12.0, 10, again()), 11);
-    // It may turn and wait before it does that, but not drop the first one or step aside.
-    let turned = idle().turn(9000, 0).hold(IDLE, 5).watch(AT_TARGET, 0.5);
-    assert_eq!(first_shot(12.0, 20, turned), 5 + 6);
-    let steps = idle().hold(RIGHT, 1).watch(AT_TARGET, 0.5);
-    assert_eq!(first_shot(12.0, 20, steps), 1 + ARMING);
+    // It may wait before that, and turn, which costs the ticks of the turn and no more.
+    let turned = || idle().hold(IDLE, 3).turn(1200, 0).hold(IDLE, 2);
+    let at_target = |plan: Plan| plan.watch(AT_TARGET, 0.5);
+    assert_eq!(first_shot(12.0, 20, at_target(turned())), 7 + 6);
+    // The first one goes on with arming until the turn takes it down, and then lacks 2 ticks.
+    assert_eq!(first_shot(12.0, 10, at_target(turned())), 7 + 8);
+    // Whoever walks, jumps, or throws starts anew, before the turn or after it.
+    for frame in [RIGHT, JUMP, common::THROW] {
+        for plan in [idle().hold(frame, 1).turn(600, 0), turned().hold(frame, 1)] {
+            let ticks = plan.frames.len();
+            let shot = first_shot(12.0, 20, at_target(plan));
+            assert_eq!(shot, ticks + ARMING, "{frame:?}");
+        }
+    }
+}
+
+#[test]
+fn to_turn_and_place_again_is_quicker_than_to_place_from_nothing() {
+    // As in the game, but for shots that do not kill.
+    let sim = sim_with(&[
+        ("turn_rate_deg_per_s", 720.0),
+        ("aim_base_ticks", 3.0),
+        ("aim_zone_radius_ticks", 6.0),
+        ("player_health", 1000.0),
+    ]);
+    // It looks at a place 10 degrees beside the target.
+    let across = 14f32.hypot(0.7) * 10f32.to_radians().tan();
+    let beside = [AT_TARGET[0] - across, AT_TARGET[1], AT_TARGET[2]];
+    let mut start = tough_duel();
+    start.players[0].yaw = 1000;
+    // That is one tick to turn.
+    let turn = idle().hold(common::turn(-1000, 0), 1);
+    let again = turn.clone().watch(AT_TARGET, 1.0);
+    let first_shot = |first: Plan| {
+        let (held, _) = play(&sim, &start, &[first, idle()]);
+        let (_, ticks) = play(&sim, &held, &[again.clone(), idle()]);
+        let shot = shot_ticks(&ticks)[0];
+        // A host is told the same from the state before the turn and after it.
+        let held = held.encode();
+        let turned = sim.preview(&held, 0, &turn.encode()).unwrap().state;
+        for state in [held, turned] {
+            let told = sim.arming(&state, 0, &again.zone().unwrap()).unwrap();
+            assert_eq!((1 + told.ticks as usize, told.full), (shot, 6));
+        }
+        shot
+    };
+    // 3, 1.2 for the width and 2.1 for the distance, of which it takes a third after the turn.
+    assert_eq!(first_shot(idle().watch(beside, 1.0)), 1 + 2);
+    assert_eq!(first_shot(idle()), 1 + 6);
+}
+
+#[test]
+fn a_zone_that_was_turned_away_from_is_down_and_forgotten_with_the_slice() {
+    let sim = slow_sim();
+    let watching = [idle().watch(AT_TARGET, 0.5), idle()];
+    let (held, _) = play(&sim, &tough_duel(), &watching);
+    let watch = held.players[0].watch;
+    let ghost = |state: &State, plan: Plan| {
+        let preview = sim.preview(&state.encode(), 0, &plan.encode()).unwrap();
+        assert!(!preview.zone_live);
+        State::decode(&preview.state).unwrap()
+    };
+    let turn = |ticks| idle().hold(common::turn(1, 0), ticks);
+    let turned = ghost(&held, turn(1).hold(IDLE, 3));
+    let own = turned.players[0];
+    assert_eq!((own.watch, own.lowered), (None, watch));
+    // Through several parts of a plan.
+    let further = ghost(&turned, turn(2));
+    assert_eq!(further.players[0].lowered, watch);
+    let acts = [FORWARD, JUMP, common::THROW].map(|frame| idle().hold(frame, 1));
+    for plan in acts.into_iter().chain([idle().lower()]) {
+        assert_eq!(ghost(&further, plan).players[0].lowered, None);
+    }
+    // It fires at nobody, and the time without it is banked.
+    let mut held = held;
+    held.bullets.clear();
+    let (end, ticks) = play(&sim, &held, &[turn(1), idle()]);
+    assert_eq!(shot_ticks(&ticks).len(), 0);
+    assert_eq!(zones(&ticks), [(false, false); TICKS]);
+    let own = end.players[0];
+    assert_eq!((own.watch, own.lowered, own.banked), (None, None, 59));
 }

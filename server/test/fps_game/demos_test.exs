@@ -19,8 +19,8 @@ defmodule FpsGame.DemosTest do
       assert demo == %{
                "version" => 2,
                "build" => recording.build,
-               "abi_version" => 18,
-               "state_version" => 11,
+               "abi_version" => 19,
+               "state_version" => 12,
                "id" => recording.id,
                "map" => "office01",
                "config" => %{"move_speed" => 10.5, "tick_rate" => 60},
@@ -29,7 +29,7 @@ defmodule FpsGame.DemosTest do
                  %{"slot" => 0, "kind" => "human", "style" => nil},
                  %{"slot" => 1, "kind" => "bot", "style" => "adaptive"}
                ],
-               "slices" => [%{"plans" => ["00000000000000", "00000000000000"], "hash" => "00000000000000ff"}]
+               "slices" => [%{"plans" => ["000000", "000000"], "hash" => "00000000000000ff"}]
              }
     end
 
@@ -104,13 +104,13 @@ defmodule FpsGame.DemosTest do
     %{
       id: unique_id(),
       build: "0123456789abcdef0123456789abcdef01234567",
-      abi_version: 18,
-      state_version: 11,
+      abi_version: 19,
+      state_version: 12,
       map: "office01",
       config_json: ~s({"move_speed": 10.5, "tick_rate": 60}),
       seed: 0xFFFF_FFFF_FFFF_FFFF,
       players: [%{style: nil, frags: 2}, %{style: :adaptive, frags: -1}],
-      slices: [%{plans: ["00000000000000", "00000000000000"], hash: "00000000000000ff"}]
+      slices: [%{plans: ["000000", "000000"], hash: "00000000000000ff"}]
     }
   end
 

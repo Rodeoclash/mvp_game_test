@@ -362,8 +362,12 @@ fn a_camper_watches_the_way_that_a_trail_leads() {
     let turned = |from, yaw| {
         let start = corridor(NORTH, player(from, yaw));
         let plan = after(&sim, Style::Camper, &start, &forward(20)).0;
-        assert!(plan.frames.is_empty());
-        plan.end_turn[0]
+        let turned: i32 = plan
+            .frames
+            .iter()
+            .map(|frame| i32::from(frame.yaw_delta))
+            .sum();
+        turned
     };
     let (east, west) = (
         turned([-2.0, 0.0, 13.5], EAST),

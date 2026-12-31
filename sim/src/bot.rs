@@ -128,24 +128,8 @@ pub fn flat(vector: Vector) -> Vector {
 }
 
 /// The same angle in -18000..18000.
-fn wrap(centidegrees: i32) -> i32 {
+pub fn wrap(centidegrees: i32) -> i32 {
     (centidegrees + 18000).rem_euclid(36000) - 18000
-}
-
-/// By how much `viewer` turns to look along a yaw and pitch.
-fn turn_to(viewer: &Player, (yaw, pitch): (i32, i32)) -> [i16; 2] {
-    // At most half a turn each, which fits.
-    [wrap(yaw - viewer.yaw), pitch - viewer.pitch].map(|delta| delta as i16)
-}
-
-/// The frame in which `viewer` turns there and does nothing else.
-fn turning(viewer: &Player, angles: (i32, i32)) -> Frame {
-    let [yaw_delta, pitch_delta] = turn_to(viewer, angles);
-    Frame {
-        yaw_delta,
-        pitch_delta,
-        ..Frame::default()
-    }
 }
 
 /// The keys that walk most nearly along `direction` while looking along `yaw`,
@@ -560,8 +544,8 @@ impl<'a> Bot<'a> {
     }
 
     /// Stands, turns to `anchor`, and has a zone there for the rest of the slice. If it has
-    /// about the same one up, it does nothing, which holds that. Without a tick left there
-    /// is no zone.
+    /// about the same one up, it does nothing, which holds that. Without a tick left after
+    /// the turn there is no zone.
     pub fn guard(&self, anchor: Vector, radius: f32) -> Plan {
         let config = &self.sim.config;
         let radius = radius.clamp(config.zone_min_radius, config.zone_max_radius);
@@ -573,15 +557,14 @@ impl<'a> Bot<'a> {
         if is_alike {
             return Plan::default();
         }
-        let plan = Plan {
-            end_turn: turn_to(&self.own, self.towards(&self.own, anchor)),
-            ..Plan::default()
-        };
-        if self.ticks == 0 {
+        let turns = self.turns(self.own, self.towards(&self.own, anchor), self.ticks);
+        let turned = turns.len();
+        let plan = Plan::of(turns);
+        if turned == self.ticks {
             return plan;
         }
         let anchor = anchor.into();
-        plan.placing(0, Zone { anchor, radius })
+        plan.placing(turned as u16, Zone { anchor, radius })
     }
 
     /// The ticks that it walks at most if it is to have a zone up afterwards.
@@ -602,6 +585,39 @@ impl<'a> Bot<'a> {
         } else {
             (yaw, pitch)
         }
+    }
+
+    /// Turns `viewer` towards a yaw and pitch as far as one tick allows. The frame
+    /// holds that turn and nothing else.
+    fn turn(&self, viewer: &mut Player, (yaw, pitch): (i32, i32)) -> Frame {
+        let cap = self.sim.config.next_turn_cap(viewer.banked);
+        // No frame can say more, and its square still fits.
+        let cap = cap.min(i16::MAX.into()) as i32;
+        let yaw_delta = wrap(yaw - viewer.yaw).clamp(-cap, cap);
+        // Both share the cap.
+        let room = (cap * cap - yaw_delta * yaw_delta).isqrt();
+        let pitch_delta = (pitch - viewer.pitch).clamp(-room, room);
+        viewer.turn(yaw_delta, pitch_delta);
+        Frame {
+            yaw_delta: yaw_delta as i16,
+            pitch_delta: pitch_delta as i16,
+            ..Frame::default()
+        }
+    }
+
+    /// The frames in which `viewer` stands and turns to a yaw and pitch, but at most
+    /// `most`.
+    pub fn turns(&self, mut viewer: Player, angles: (i32, i32), most: usize) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        while frames.len() < most {
+            let frame = self.turn(&mut viewer, angles);
+            if frame.is_idle() {
+                break;
+            }
+            frame.spend(&mut viewer.banked);
+            frames.push(frame);
+        }
+        frames
     }
 
     /// Frames that walk along `path`, looking at `look_at`, or ahead without it, and
@@ -628,10 +644,10 @@ impl<'a> Bot<'a> {
             let look_at = look_at.unwrap_or_else(|| {
                 ahead(reached, LOOK_AHEAD) + Vector::Y * self.sim.config.eye_height
             });
-            let angles = self.towards(&start, look_at);
-            let turn = turning(&start, angles);
+            let mut own = start;
+            let turn = self.turn(&mut own, self.towards(&start, look_at));
             let has_arrived = distance(ahead(reached, WALK_AHEAD)) < ARRIVED;
-            if has_arrived && start.grounded && turn == Frame::default() {
+            if has_arrived && start.grounded && turn.is_idle() {
                 break;
             }
 
@@ -646,7 +662,7 @@ impl<'a> Bot<'a> {
                 if way.length() < ARRIVED {
                     break;
                 }
-                let (forward, strafe) = keys(angles.0 + aside, way);
+                let (forward, strafe) = keys(own.yaw + aside, way);
                 let frame = Frame {
                     forward,
                     strafe,
@@ -730,13 +746,17 @@ impl<'a> Bot<'a> {
                         return None;
                     }
                 }
-                let jumps = jump.is_some() && !has_jumped;
+                let mut turned = own;
+                let turn = self.turn(&mut turned, (yaw, own.pitch));
+                // It has no time to lose in the air, so it turns first.
+                let is_ready = !own.grounded || turned.yaw == yaw;
+                let jumps = jump.is_some() && is_ready && !has_jumped;
                 has_jumped |= jumps;
                 let is_high = |rising: f32| !jumps && own.vel_y <= rising;
                 let frame = Frame {
-                    forward: i8::from(jump.is_none_or(is_high)),
+                    forward: i8::from(is_ready && jump.is_none_or(is_high)),
                     jump: jumps,
-                    ..turning(&own, (yaw, own.pitch))
+                    ..turn
                 };
                 ghost.step(frame);
                 frames.push(frame);
@@ -815,13 +835,14 @@ impl<'a> Bot<'a> {
         Some(frames)
     }
 
-    /// The frame of a throw that is going to hurt an enemy who stays where it is, and
-    /// its blast, if there is such a throw.
+    /// The frames of a throw that is going to hurt an enemy who stays where it is, and
+    /// its blast, if there is such a throw. It ends with the frame that throws.
     pub fn throw(&self, enemy: &Player) -> Option<(Vec<Frame>, Blast)> {
         let Sim {
             config, level, nav, ..
         } = self.sim;
-        if self.ticks == 0 || !self.state.can_throw(self.index) {
+        // In the air it would be somewhere else by the time it has turned.
+        if !self.own.grounded || !self.state.can_throw(self.index) {
             return None;
         }
         let (own_feet, enemy_feet) = (Vector::from(self.own.pos), Vector::from(enemy.pos));
@@ -861,11 +882,14 @@ impl<'a> Bot<'a> {
             }
         }
         let (view, blast) = best?;
-        let frame = Frame {
-            throw: true,
-            ..turning(&self.own, view)
-        };
-        Some((vec![frame], blast))
+        // It leaves with the last of the turns, or takes a tick of its own.
+        let mut frames = self.turns(self.own, view, self.ticks);
+        if frames.is_empty() {
+            frames.push(Frame::default());
+        }
+        frames.last_mut()?.throw = true;
+        let end = self.after(&frames).own;
+        ((end.yaw, end.pitch) == view).then_some((frames, blast))
     }
 
     /// The views along which a grenade comes down at `target` with nothing in between,
@@ -974,7 +998,7 @@ impl<'a> Bot<'a> {
             let frame = Frame {
                 forward,
                 strafe,
-                ..turning(&own, self.towards(&own, target))
+                ..self.turn(&mut own.clone(), self.towards(&own, target))
             };
             ghost.step(frame);
             frames.push(frame);

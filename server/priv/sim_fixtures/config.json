@@ -1,6 +1,7 @@
 {
   "action_seconds": 1.0,
   "tick_rate": 60,
+  "turn_rate_deg_per_s": 360.0,
   "move_speed": 7.0,
   "burst_factor": 1.5,
   "jump_velocity": 6.0,

@@ -13,6 +13,7 @@ const ERROR_NAMES: Record<number, string> = {
   7: "plan_too_long",
   8: "plan_bad_move",
   9: "plan_bad_flags",
+  10: "plan_turn_rate",
   11: "bad_player_index",
   12: "plan_bad_zone",
   13: "plan_no_time_for_zone",
@@ -63,6 +64,7 @@ interface SimExports {
     mapLen: number,
   ): number;
   sim_ticks_per_slice(): number;
+  sim_turn_cap(): number;
   sim_arm_ticks(
     statePtr: number,
     stateLen: number,
@@ -99,6 +101,8 @@ interface SimExports {
 export interface Burst {
   /** Banked ticks that the plan has not spent. */
   left: number;
+  /** The largest turn of the next frame, in centidegrees. */
+  turnCap: number;
   /** Ticks that the plan banks for the next slice if nothing is added. */
   banks: number;
 }
@@ -190,8 +194,18 @@ export class Sim {
   }
 
   /**
+   * Largest turn of a tick outside a burst, in centidegrees. 0 before
+   * `init`. `burst` tells that of a certain frame.
+   */
+  turnCap(): number {
+    // Can use all 32 bits, which WASM returns as a signed integer.
+    return this.#exports.sim_turn_cap() >>> 0;
+  }
+
+  /**
    * How long `zone` takes to arm if the player at index `player` places it from where
-   * it is in `state`, which has the zone in it that it would replace.
+   * it is in `state`. One that has not moved since its last zone went up is quicker, also
+   * if it has turned away from that.
    */
   arming(state: Uint8Array, player: number, { anchor, radius }: Zone): Arming {
     const { x, y, z } = anchor;
@@ -305,7 +319,8 @@ export class Sim {
     const view = dataView(this.#outputView());
     return {
       left: view.getUint32(0, true),
-      banks: view.getUint32(4, true),
+      turnCap: view.getUint32(4, true),
+      banks: view.getUint32(8, true),
     };
   }
 

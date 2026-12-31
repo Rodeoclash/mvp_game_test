@@ -4,12 +4,10 @@ import { type Frame, IDLE_FRAME } from "../wire";
 /** The index of the user. Every other player is a dummy. */
 export const PLAYER = 0;
 
-/** Hold some keys for a while, and turn left as the last tick of that begins. */
-interface Step {
-  keys: Partial<Pick<Frame, "forward" | "strafe" | "jump">>;
-  for: number;
-  turnDegrees?: number;
-}
+/** Hold some keys for a while, or turn left on the spot as fast as allowed. */
+type Step =
+  | { keys: Partial<Pick<Frame, "forward" | "strafe" | "jump">>; for: number }
+  | { turnDegrees: number };
 
 /** What each kind of dummy does, over and over. `for` is in seconds. */
 const SCRIPTS = {
@@ -18,7 +16,7 @@ const SCRIPTS = {
     { keys: { strafe: -1 }, for: 1 },
     { keys: { strafe: 1 }, for: 1 },
   ],
-  square: [{ keys: { forward: 1 }, for: 0.65, turnDegrees: 90 }],
+  square: [{ keys: { forward: 1 }, for: 0.65 }, { turnDegrees: 90 }],
   jump: [{ keys: { jump: true }, for: 1 }],
 } satisfies Record<string, readonly Step[]>;
 
@@ -30,15 +28,26 @@ export function isDummyKind(kind: string): kind is DummyKind {
   return Object.hasOwn(SCRIPTS, kind);
 }
 
-/** One round of a dummy's script, a frame per tick. */
-export function scriptFrames(kind: DummyKind, tickRate: number): Frame[] {
+/**
+ * One round of a dummy's script, a frame per tick. `turnCap` is the largest
+ * turn per tick, in centidegrees.
+ */
+export function scriptFrames(
+  kind: DummyKind,
+  tickRate: number,
+  turnCap: number,
+): Frame[] {
   return SCRIPTS[kind].flatMap((step: Step) => {
-    const ticks = Math.round(step.for * tickRate);
-    const yaw = 100 * (step.turnDegrees ?? 0);
+    if ("for" in step) {
+      const ticks = Math.round(step.for * tickRate);
+      return Array<Frame>(ticks).fill({ ...IDLE_FRAME, ...step.keys });
+    }
+    const turn = step.turnDegrees * 100;
+    // Who cannot turn at all just keeps walking.
+    const ticks = turnCap > 0 ? Math.ceil(turn / turnCap) : 0;
     return Array.from({ length: ticks }, (_, tick) => ({
       ...IDLE_FRAME,
-      ...step.keys,
-      yaw: tick === ticks - 1 ? yaw : 0,
+      yaw: Math.min(turnCap, turn - tick * turnCap),
     }));
   });
 }

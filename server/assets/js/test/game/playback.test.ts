@@ -1,9 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
   armedAt,
-  type Bodies,
   bodiesAt,
-  easeViews,
+  easeAims,
   eventsUntil,
   finalVelocities,
   grenadesAt,
@@ -232,7 +231,7 @@ test("a bullet is as far from the muzzle as it has flown", () => {
   expect(metresFlown(ticks, 8, at(9))).toBe(Number.POSITIVE_INFINITY);
 });
 
-describe("easeViews", () => {
+describe("easeAims", () => {
   const TICKS = 20;
   const EASE = 4;
 
@@ -246,8 +245,7 @@ describe("easeViews", () => {
         players: [{ ...base.players[0], pose: pose(index, yaw), aim }],
       };
     });
-    const bodies = [{ pose: pose(0, yaw), health: 100, alive: true }];
-    const eased = easeViews(ticks, EASE, bodies, bodies);
+    const eased = easeAims(ticks, EASE);
     // Nobody moves for it.
     expect(eased.map(({ players }) => players[0].pose.x)).toEqual([
       ...ticks.keys(),
@@ -269,25 +267,6 @@ describe("easeViews", () => {
       1100,
       ...Array(4).fill(1000),
     ]);
-  });
-
-  test("a planned turn takes as long, and ends in time", () => {
-    const from = [{ pose: pose(0, 35_900), health: 100, alive: true }];
-    const to = [{ pose: pose(0, 300), health: 100, alive: true }];
-    const ticks = Array.from({ length: 6 }, () => {
-      const base = tick([]);
-      const aim = { yaw: 35_900, pitch: 0 };
-      return { ...base, players: [{ ...base.players[0], aim }] };
-    });
-    const yaws = (after: Bodies) =>
-      easeViews(ticks, EASE, from, after).map(
-        ({ players }) => players[0].pose.yaw,
-      );
-    // One that comes after the last tick.
-    expect(yaws(to)).toEqual([35_900, 35_900, 0, 100, 200, 300]);
-    // Somebody who is dead by then starts somewhere else.
-    ticks[5].players[0].alive = false;
-    expect(yaws(to)).toEqual(Array(6).fill(35_900));
   });
 
   test("never jumps, and ends on the planned view", () => {

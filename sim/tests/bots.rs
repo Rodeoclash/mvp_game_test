@@ -77,13 +77,12 @@ impl Bots {
 
 #[test]
 fn bots_of_every_style_play_valid_matches_on_every_map() {
-    let mut bursts = 0;
     for map in MAPS {
         let sim = sim_on(map);
         let mut state = State::decode(&sim.initial_state(6, 3).unwrap()).unwrap();
         let (mut bots, mut again) = (Bots::new(6), Bots::new(6));
         let (mut shots, mut kills, mut blast_hits) = (0, 0, 0);
-        let (mut throwers, mut heights) = (0, [0; 2]);
+        let (mut throwers, mut bursts, mut heights) = (0, 0, [0; 2]);
         // By style, the slices in which it puts up a zone, and in which it holds one.
         let mut zones = [[0; 2]; Style::ALL.len()];
         for slice in 0..60 {
@@ -124,8 +123,9 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
         // The camper leaves its zone be while nothing changes.
         assert!(zones[Style::Camper as usize][1] > 0, "{map}: {zones:?}");
         assert!(
-            shots > 50 && kills > 5,
-            "{map}: {shots} shots, {kills} kills"
+            // Whoever watches banks nothing.
+            shots > 50 && kills > 5 && bursts > 5,
+            "{map}: {shots} shots, {kills} kills, {bursts} bursts"
         );
         assert!(
             throwers > 0 && (map == CAMPUS || blast_hits > 0),
@@ -137,8 +137,6 @@ fn bots_of_every_style_play_valid_matches_on_every_map() {
             "{map}: {heights:?}"
         );
     }
-    // Whoever watches banks nothing.
-    assert!(bursts > 0, "{bursts}");
 }
 
 #[test]
@@ -148,6 +146,7 @@ fn bots_get_around_the_headquarters() {
         HEADQUARTERS,
         &[
             ("move_speed", 10.5),
+            ("turn_rate_deg_per_s", 720.0),
             ("bullet_speed", 400.0),
             ("bullet_damage", 40.0),
         ],
@@ -198,7 +197,10 @@ fn bots_get_around_the_headquarters() {
 #[test]
 fn plans_are_valid_whatever_the_constants() {
     for constants in [
-        &[("burst_factor", 1.0)][..],
+        // No turning at all, then as fast as a plan can say.
+        &[("turn_rate_deg_per_s", 0.5)][..],
+        &[("turn_rate_deg_per_s", 1e9)],
+        &[("burst_factor", 1.0)],
         &[("burst_factor", 50.0)],
         &[("zone_min_radius", 3.0), ("zone_max_radius", 3.5)],
         &[("zone_max_radius", 0.7)],
@@ -740,7 +742,8 @@ fn an_adaptive_bot_beats_the_plain_styles() {
 }
 
 /// The constants of the test config with fights as quick as in the game.
-const QUICK: [(&str, f64); 3] = [
+const QUICK: [(&str, f64); 4] = [
+    ("turn_rate_deg_per_s", 720.0),
     ("move_speed", 10.5),
     ("bullet_speed", 400.0),
     ("bullet_damage", 40.0),

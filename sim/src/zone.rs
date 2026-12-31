@@ -59,8 +59,9 @@ pub fn half_width(radius: f32, distance: f32) -> f32 {
     libm::atan2f(radius, distance) * (180.0 / PI)
 }
 
-/// What `player` has up once it places `zone`. If it has one up already, it has stood
-/// still since that was placed, and only has to move its aim: that takes the part of the
+/// What `player` has up once it places `zone`. If it has one up already, or has only turned
+/// away from one, it has stood still since that was placed, and only has to move its aim:
+/// that takes the part of the
 /// whole arm time that the angle between the two is of `aim_adjust_deg`. What the old one
 /// still lacked comes on top, and what the new one takes for its width more than the old
 /// one. It never takes longer than without the old one, and is then as old as if it had
@@ -72,7 +73,7 @@ pub fn place(player: &Player, zone: Zone, config: &Config) -> Watch {
     let distance = new.length();
     let width = half_width(zone.radius, distance);
     let arm = config.arm_ticks(width, distance);
-    let left = player.watch.map_or(arm, |watch| {
+    let left = player.watch.or(player.lowered).map_or(arm, |watch| {
         let old = offset(&watch.zone);
         let angle = libm::atan2f(old.cross(new).length(), old.dot(new)) * (180.0 / PI);
         let lacks = f32::from(watch.arm - watch.age) / f32::from(watch.arm);
@@ -103,9 +104,9 @@ pub struct Cone {
 }
 
 impl Cone {
-    /// The cone of a zone that the player has up if it is live: the player is alive, and
-    /// no geometry hides the anchor. Where the player looks does not matter, as it could
-    /// turn there at once.
+    /// The cone of a zone that the player has up if it is live: the player is alive, the
+    /// anchor is in view and no geometry hides it. The view is taken as a circle
+    /// of `fov_deg` across, whatever the shape of the screen.
     pub fn live(player: &Player, zone: &Zone, config: &Config, level: &Level) -> Option<Cone> {
         if !player.is_alive() {
             return None;
@@ -114,10 +115,16 @@ impl Cone {
         let offset = Vector::from(zone.anchor) - eye;
         let axis = offset.try_normalize()?;
         let length = offset.length();
-        let blocked = level
-            .cast_ray(eye, axis, length)
-            .is_some_and(|distance| distance < length - ANCHOR_TOLERANCE);
-        (!blocked).then_some(Cone {
+        let view = view_direction(player);
+        // Unlike the arc cosine, this is precise for small angles.
+        let off_centre = libm::atan2f(view.cross(axis).length(), view.dot(axis));
+        let in_view = off_centre <= config.half_fov();
+        let blocked = || {
+            level
+                .cast_ray(eye, axis, length)
+                .is_some_and(|distance| distance < length - ANCHOR_TOLERANCE)
+        };
+        (in_view && !blocked()).then_some(Cone {
             eye,
             axis,
             length,

@@ -7,10 +7,13 @@
 //! - per player `pos: 3 x f32` (feet), `vel_y: f32`, `yaw: i32`, `pitch: i32`,
 //!   `health: u32`, `frags: i32`, `cooldown: u16` in ticks, `banked: u16` in
 //!   ticks, `flags: u8` (bit 0 = grounded, bit 1 = alive, which is set exactly when
-//!   `health` is not 0, bit 3 = it has a zone up), `zone_anchor: 3 x f32`,
+//!   `health` is not 0, bit 2 = it had a zone up as the slice began and has only turned
+//!   away from it since, bit 3 = it has a zone up, never both), `zone_anchor: 3 x f32`,
 //!   `zone_radius: f32`, `zone_age: u16`, `zone_arm: u16`. The zone stays up until its
 //!   player does something, drops it, or places another one. Its age is the ticks since it
-//!   was placed, which stop at its arm time. Then it is armed, and fires. All that is 0
+//!   was placed, which stop at its arm time. Then it is armed, and fires. With bit 2
+//!   instead of bit 3, the zone is down and does not grow older, and is only there so that
+//!   the next one arms sooner. A state between two slices never has that. All that is 0
 //!   without a zone,
 //! - per bullet in flight, oldest first, `id: u32`, `pos: 3 x f32`,
 //!   `vel: 3 x f32`, `owner: u8`,
@@ -32,18 +35,19 @@ use crate::map::Spawn;
 use crate::plan::Zone;
 use crate::rng::Rng;
 
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 pub const HEADER_LEN: usize = 24;
 pub const PLAYER_LEN: usize = 57;
 pub const BULLET_LEN: usize = 29;
 pub const GRENADE_LEN: usize = 43;
-/// The end of a player: what there is to a zone that is up.
+/// The end of a player: what there is to a zone that is up or was lowered.
 const WATCH_LEN: usize = 20;
 /// Of one player in [`State::scores`].
 pub const SCORE_LEN: usize = 9;
 
 pub const GROUNDED: u8 = 1;
 pub const ALIVE: u8 = 2;
+const LOWERED: u8 = 4;
 const WATCHES: u8 = 8;
 
 /// The longest fuse that a config can hold. After the blast it stops counting at the
@@ -84,6 +88,9 @@ pub struct Player {
     pub banked: u16,
     /// The zone that it has up.
     pub watch: Option<Watch>,
+    /// The one that it had up as the slice began, if all that it has done since is to turn.
+    /// Only without a zone that is up.
+    pub lowered: Option<Watch>,
 }
 
 /// A zone that is up.
@@ -148,9 +155,13 @@ impl State {
             bytes.extend(player.banked.to_le_bytes());
             let grounded = if player.grounded { GROUNDED } else { 0 };
             let alive = if player.is_alive() { ALIVE } else { 0 };
-            let watches = if player.watch.is_some() { WATCHES } else { 0 };
-            bytes.push(grounded | alive | watches);
-            if let Some(Watch { zone, age, arm }) = player.watch {
+            let (watch, kind) = match (player.watch, player.lowered) {
+                (Some(watch), _) => (Some(watch), WATCHES),
+                (None, Some(watch)) => (Some(watch), LOWERED),
+                (None, None) => (None, 0),
+            };
+            bytes.push(grounded | alive | kind);
+            if let Some(Watch { zone, age, arm }) = watch {
                 put_vector(&mut bytes, zone.anchor);
                 bytes.extend(zone.radius.to_le_bytes());
                 bytes.extend(age.to_le_bytes());
@@ -285,6 +296,7 @@ impl Player {
             cooldown: 0,
             banked: 0,
             watch: None,
+            lowered: None,
         }
     }
 
@@ -309,12 +321,11 @@ impl Player {
         let float = |index: usize| f32::from_le_bytes(words[index]);
         let int = |index: usize| i32::from_le_bytes(words[index]);
         let [cooldown0, cooldown1, banked0, banked1] = words[8];
-        let watch = if flags & WATCHES != 0 {
-            Some(Watch::decode(watch)?)
-        } else if watch.iter().all(|byte| *byte == 0) {
-            None
-        } else {
-            return None;
+        let (watch, lowered) = match flags & (WATCHES | LOWERED) {
+            0 if watch.iter().all(|byte| *byte == 0) => (None, None),
+            WATCHES => (Some(Watch::decode(watch)?), None),
+            LOWERED => (None, Some(Watch::decode(watch)?)),
+            _ => return None,
         };
         let player = Player {
             pos: [float(0), float(1), float(2)],
@@ -326,13 +337,14 @@ impl Player {
             cooldown: u16::from_le_bytes([cooldown0, cooldown1]),
             banked: u16::from_le_bytes([banked0, banked1]),
             watch,
+            lowered,
             grounded: flags & GROUNDED != 0,
         };
         let valid = player.pos.iter().all(|value| value.is_finite())
             && player.vel_y.is_finite()
             && YAW_RANGE.contains(&player.yaw)
             && PITCH_RANGE.contains(&player.pitch)
-            && flags & !(GROUNDED | ALIVE | WATCHES) == 0
+            && flags & !(GROUNDED | ALIVE | WATCHES | LOWERED) == 0
             && (flags & ALIVE != 0) == player.is_alive();
         valid.then_some(player)
     }
@@ -453,6 +465,7 @@ mod tests {
                         age: 0x090a,
                         arm: 0x0b0c,
                     }),
+                    lowered: None,
                 },
                 Player {
                     pos: [-0.0, 3.0, 16.0],
@@ -465,6 +478,7 @@ mod tests {
                     cooldown: 0,
                     banked: 0,
                     watch: None,
+                    lowered: None,
                 },
             ],
             bullets: vec![Bullet {
@@ -519,7 +533,7 @@ mod tests {
     fn layout_is_fixed() {
         let bytes = state().encode();
         assert_eq!(bytes.len(), GRENADES + 43 * 2);
-        assert_eq!(bytes[..7], [11, 0, 2, 4, 3, 2, 1]);
+        assert_eq!(bytes[..7], [12, 0, 2, 4, 3, 2, 1]);
         assert_eq!(bytes[7..15], 0x1112_1314_1516_1718u64.to_le_bytes());
         assert_eq!(bytes[15..19], 0x2122_2324u32.to_le_bytes());
         assert_eq!(bytes[19..23], 1u32.to_le_bytes());
@@ -613,7 +627,12 @@ mod tests {
 
     #[test]
     fn flags_must_be_known_and_agree_with_the_health() {
-        assert!(decode_with(60, &[0b1011]).is_ok());
+        let decoded = decode_with(60, &[0b1011]).unwrap();
+        // One that was lowered stands in the same place.
+        let lowered = decode_with(60, &[0b111]).unwrap();
+        assert_eq!(lowered.players[0].watch, None);
+        assert_eq!(lowered.players[0].lowered, decoded.players[0].watch);
+        assert_eq!(State::decode(&lowered.encode()).unwrap(), lowered);
         for flags in [0b1000, 0b1001, 0b1110, 0b11010] {
             assert_eq!(decode_with(60, &[flags]), Err(SimError::BadState));
         }

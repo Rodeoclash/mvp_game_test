@@ -179,7 +179,8 @@ export function viewsApart(a: number[], b: number[]): number {
 }
 
 /**
- * Turns the view, in degrees, and waits until it is there.
+ * Turns the view, in degrees, and waits until it is there. On the spot, that takes
+ * a tick for each full turn cap.
  */
 export async function look(
   page: Page,
