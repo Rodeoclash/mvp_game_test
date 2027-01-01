@@ -474,7 +474,7 @@ A playtest needs steps 1 to 5. Step 6 follows the first playtest.
 
 ## 12. Risks and open questions
 
-Numbers here come from matches between bots, under older rules: before zones had to arm, and before trails. None has been measured again since. They compare rules and levels, and do not say how people play. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
+Numbers here come from matches between bots, under older rules: before zones had to arm, and before trails. None has been measured again since. They compare rules and levels, and do not say how people play. Section 12.1 has what was measured last, and where the design stands. How far each style of bot is from people is to be measured with `just demostats` once matches with people are recorded.
 
 - **Very little game time per match.** With 20 s of planning and 3 s of playback, a 10-minute match is 26 slices if everyone uses all the time, and 86 if they are ready after 4 s. That is 39 to 129 seconds of game time. Between bots, two make about 5 kills in 80 slices of 1 s in the office, 13 on the arena, and 2 on the campus. Six make about 42, 70, and 19. So a duel of 26 slices of 1.5 s may end with 2 or 3 frags in the office, and with one on the campus. The levers are `PLANNING_SECONDS`, `ACTION_SECONDS`, `MATCH_SECONDS`, `BULLET_DAMAGE`, `ARENA_SCALE`, and the level. Check this in the first playtest.
 - **Turtling.** A zone holds without any input, one that is held is armed and fires at once at whoever comes into it, and whoever stands still leaves no trail. What speaks against it is that it banks nothing, that a small zone covers one way only, and grenades. Whether that is enough is open. The numbers that follow are from before arming and trails, when shots scattered, and have not been measured again. The wait before a zone fires, the spread of large zones, the slower fire, and slices of 1 s have taken most of the advantage of that between bots (10 matches of 80 slices for each pair). Camper against rusher is 32:35 frags in the office, 116:101 on the arena, and 12:16 on the campus, where it was 145:14, 245:91, and 20:0 with slices of 2 s and none of the rest. The camper still wins its duels in the office (188:155 against all others), but in matches of more players it does worse there than a peeker. On the arena (347:868) and on the campus (44:63) it loses them. The adaptive bot beats it on the arena (312:49) and on the campus (11:7), but not in the office (26:37). If camping dominates between people, the levers are the `AIM_` constants, `TRAIL_MIN_DISTANCE`, a slice limit on re-use, or an objective.
@@ -491,6 +491,47 @@ Numbers here come from matches between bots, under older rules: before zones had
 - **Level size.** Unknown; tied to move speed and slice length. At 10.5 m/s a slice crosses a quarter of the office, and a burst more than a third. The campus is nearly three times as large, and for two players probably too large.
 - **Banked time.** Whether people notice what they have banked and use it on purpose is unknown. If it is too strong or too weak, `BURST_FACTOR` is the lever.
 - **Six players.** A single slow player sets the pace for the room up to the timer.
+
+### 12.1 Where the design stands
+
+What the owner wants of the game, in his words from the playtests:
+
+- The fun is to out-predict the other player. For that a player needs to know something of what the other intends, and a guess that comes true has to be rewarded with a kill: fast bullets, few hits, as in Counter-Strike.
+- The zone is what a player focuses on. A small one is quick, a wide one slow. Placing it trades time for firepower.
+- This is a game about gun mechanics, so levels are open, like Dust, and not made for fights at arm's length.
+- Grenades flush somebody out of a position. The choice that they force is how to get away. Whether they kill does not matter.
+- The core has to feel good before more is added. Waiting for that: smoke grenades and flashbangs as answers to overwatch, sounds, teams, and the flag that `office02` is made for.
+
+What was tried and taken out again, so that nobody builds it twice without a reason:
+
+|Tried|Why it went|
+|---|---|
+|Slices of 2 s with a kill in 0.2 s|Fights were over before anybody could answer|
+|Free and instant turns|Turning got its cost back twice; it is 720 degrees a second now|
+|Power of a throw on the mouse wheel|Two inputs for one throw were confusing; only the pitch decides|
+|Random spread on every shot|A right guess has to hit. Only a moving target still scatters shots (`spread_target_speed_deg`)|
+|A wait before firing that counts how long a target is in the zone|A zone now arms after it is placed, by its size and distance, and then fires at once|
+|Several windows of a zone in one plan, raised and lowered|Too complex to plan|
+|Walking at half speed with the zone up|Placing a zone ends the movement of a plan; that felt natural|
+|A zone that arms faster the more of the slice is left for it|Went with the arming by size|
+|A far end of the zone, one radius behind its anchor|Zones on an edge did not fire at people seen through the ring|
+|Trails of everybody everywhere|Only what a player had in line of sight|
+|Small rooms on `office02`|Opened up into three wide lanes|
+
+What was measured last:
+
+- **Bots, 290 matches of 80 slices on each map,** under the rules before arming: one could walk at half speed under a zone, and a zone fired once a target had been in it for its aim time. A held zone won in tight places: the camper made 587:43 frags in its duels on `office01`, and 106:7 against the rusher. On `office02` nobody found it in its car park (2:0). Of those killed, 65 to 75% were unhurt when the slice began, and a fight took one slice. Nearly every shot hit (94 to 99%). Bots began 88% of their slices with nobody in view, 47% on the arena. Bursts were 2% of the ticks. The human bot won most duels (504:219 on `office02`) but lost to the adaptive one on three of four maps. Nothing of this has been run under the rules of today.
+- **Two matches of the owner against human bots on `office02`.** In the first (build unknown, ABI 15) he won 17:2 from one line of 30 m onto the east car park, with zones of 3.5 m at 39 m. In the second (ABI 18, with arming, free turns, and spread on moving targets) he won 13:6, moved half as much again, used zones of 2 m, and threw no grenade; shots from over 30 m hit half the time, and three of his six deaths came from somebody he had not seen. The human bot's plans were about as close to his as doing nothing (0.44 to 0.42, 1 is the same), and it places zones in 76% of its slices at 17.5 m, he in 41% at 31.5 m.
+- No match between two people has been measured.
+
+What is open:
+
+- **Holding may be too cheap.** A held zone stays armed for nothing. Candidates: let it wear off unless it is placed again, or let a zone placed on a target in view arm sooner.
+- **A line from the fronts of the building into the car parks of `office02`.** The owner wants the map left as it is for now.
+- **A measure for grenades that flush:** how often a throw makes a holder give up a position, and what becomes of them in the next slices. `just selfplay` counts only hits and kills.
+- **The human bot** holds closer and more often than the owner, and is tuned on two demos only.
+- **A viewer for demos** is not built. Whether trails clutter the view is for the owner to say.
+- **Small things seen at the client:** the number for a re-aim leaves out the ticks already turned, and the message that a turn drops the held zone shows also when the next zone will be quick.
 
 ## 13. Decisions made while writing this spec
 

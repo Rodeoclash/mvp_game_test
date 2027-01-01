@@ -163,6 +163,22 @@ Both the server and the client read the built WASM file. `just start` and the te
 
 Image builds that fail with `UnknownIssuer` or another certificate error mean TLS inspection (Cloudflare Gateway/WARP) is active: OrbStack does not pass its CA into builds. Turn the inspection off for the build; do not disable certificate checks in a Dockerfile.
 
+## How Work Is Done Here
+
+The owner plays a build, says what to change, and plays again. What he has asked for, and how:
+
+- **A round is a branch.** Build on a branch, run `just check` and `just test-all`, merge to `main` with a fast-forward only if both pass, push, and delete the branch. `main` is the only branch that stays. A push that changes only Markdown does not deploy.
+- **A deploy ends every match in progress.** Do not push while he plays. After a push, wait for the CD run (`gh run watch`) and check the live site: `curl -s https://mvp-fps.richardson.co.nz/api/selfcheck | jq .abi_version`, and `/api/sandbox` for the constants.
+- **Regular tests always, play tests on request.** The four suites run before every merge. `just selfplay` runs only when he asks for it: he is not sure that it measures the right thing. Bots are no measure of fun, and grenades are meant to make somebody move, not to kill, so do not judge them by kills.
+- **A rule change has three parts,** which have been given to three agents at a time: the core (with `just sim-bless`, and the layouts written down for the others), the server, and the client. The client's agent runs `just e2e` last, when the other two are final, as the suites share the built WASM file and the containers.
+- **Nothing but `git`, `just`, `docker`, `gh`, and `curl` runs on the Mac.** Besides the rule on browsers above: do not use a tool that starts an interpreter of the host, such as an `eval` tool with Homebrew's `python3`. Santa most likely blocked that one with a dialog, which the owner does not want to see again. Commit with plain `git`. Tell every subagent.
+- **The Mac sleeps.** A long run fails when it does. `caffeinate -ims -t 3500 &` keeps it awake for the run; end it afterwards. When a browser test fails, look at the load of the host (`uptime`) before the game, and run that spec again.
+- **Tests that count on live values** are loosened when a rule change asks for it, never the rule. Say which in the report.
+- **Demos of the owner's matches** are in `demos/`, which git ignores. He downloads them from `/demos` (any user name; the password is `DEMOS_PASSWORD` in Coolify only) into `~/Downloads` and names the file. A demo replays only on the commit that recorded it, which it names as `build`: measure it with `just demostats` before the next deploy of a rule change, or check that commit out.
+- **Reports to him** are short and plain: what is live, what was and was not verified, then what to watch for when playing.
+
+Where the design stands, what was tried and dropped, and what is open, is in `SPEC.md` section 12.1.
+
 ## Code Conventions & Common Patterns
 
 The reference guides are `~/Sites/code/CLAUDE.md`, `~/Sites/code/.claude/rules/elixir.md`, and `~/Sites/code/super_api/CLAUDE.md`. The points below are the ones that apply here.
